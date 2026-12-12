@@ -35,7 +35,7 @@
 1. USB を挿してマウント後、バンドルからコードを展開し既存の `~/ai-cleangate/`（`.venv/` 保持）へ反映：
    ```bash
    git clone /run/media/$USER/*/UPDATE/ai-cleangate.bundle ~/ai-cleangate-repo
-   cp -r ~/ai-cleangate-repo/{app.py,src,config,scripts,tests,pyproject.toml} ~/ai-cleangate/
+   cp -r ~/ai-cleangate-repo/{app.py,src,config,scripts,tests,pyproject.toml,.streamlit} ~/ai-cleangate/
    ```
 2. ユニットテストの実行（`Presidio` + `ja_core_news_md` 含むフル環境確認）：
    ```bash

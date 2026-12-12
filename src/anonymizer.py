@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from src.dictionary import LocalDictionary, load_local_dictionary  # noqa: F401
 
 
 @dataclass
@@ -29,7 +30,7 @@ class AnonymizeResult:
     engine_mode: str = "presidio+spacy"
 
 
-# 日本語向けルールベース正規表現定義
+# 日本語向けルールベース正規表現定義（モジュールロード時に事前コンパイル）
 JP_REGEX_PATTERNS: list[tuple[str, str, float]] = [
     (
         "EMAIL_ADDRESS",
@@ -63,23 +64,14 @@ JP_REGEX_PATTERNS: list[tuple[str, str, float]] = [
     ),
 ]
 
-
-def load_local_dictionary(dict_path: Path) -> dict[str, list[str]]:
-    """地元辞書 JSON を読み込む."""
-    if not dict_path.exists():
-        return {}
-    data = json.loads(dict_path.read_text(encoding="utf-8"))
-    categories = data.get("categories", {})
-    cleaned: dict[str, list[str]] = {}
-    for cat, terms in categories.items():
-        if isinstance(terms, list):
-            cleaned[cat] = [str(t).strip() for t in terms if str(t).strip()]
-    return cleaned
+_COMPILED_JP_PATTERNS: list[tuple[str, re.Pattern[str], float]] = [
+    (ent_name, re.compile(regex_str), score)
+    for ent_name, regex_str, score in JP_REGEX_PATTERNS
+]
 
 
 def _resolve_overlaps(matches: list[SpanMatch]) -> list[SpanMatch]:
     """重複・包含するスパンを、長いスパン優先・高スコア優先で重複排除する."""
-    # start 昇順、同一 start なら長さ降順、さらにスコア降順
     ordered = sorted(
         matches,
         key=lambda m: (m.start, -(m.end - m.start), -m.score),
@@ -91,26 +83,27 @@ def _resolve_overlaps(matches: list[SpanMatch]) -> list[SpanMatch]:
         if not selected:
             selected.append(m)
             continue
+
         last = selected[-1]
         if m.start >= last.end:
             selected.append(m)
-        else:
-            # 重複している場合：より長い、または同長でより高スコアなら差し替え
-            last_len = last.end - last.start
-            cur_len = m.end - m.start
-            if cur_len > last_len or (cur_len == last_len and m.score > last.score):
-                # 既存の直前要素とさらに前の要素との干渉がないか確認して置換
-                if len(selected) == 1 or m.start >= selected[-2].end:
-                    selected[-1] = m
+            continue
+
+        # 重複している場合：より長い、または同長でより高スコアなら差し替え
+        last_len = last.end - last.start
+        cur_len = m.end - m.start
+        if cur_len > last_len or (cur_len == last_len and m.score > last.score):
+            if len(selected) == 1 or m.start >= selected[-2].end:
+                selected[-1] = m
     return selected
 
 
 class JapaneseAnonymizer:
-    """Presidio + spaCy(ja_core_news_md) + 日本語正規表現 + 地元辞書による匿名化エンジン."""
+    """Presidio + spaCy(ja_core_news_md) + 事前コンパイル正規表現 + 地元辞書による匿名化エンジン."""
 
     def __init__(self, local_dict_path: Path, use_presidio: bool = True) -> None:
         self.local_dict_path = local_dict_path
-        self.local_dict = load_local_dictionary(local_dict_path)
+        self.dictionary = LocalDictionary(local_dict_path)
         self.use_presidio = use_presidio
         self._analyzer: Any = None
         self.engine_mode = "regex+dict_only"
@@ -118,10 +111,13 @@ class JapaneseAnonymizer:
         if use_presidio:
             self._init_presidio()
 
+    @property
+    def local_dict(self) -> dict[str, list[str]]:
+        """後方互換プロパティ：カテゴリ別語句一覧を返す."""
+        return self.dictionary.categories
+
     def reload_dictionary(self) -> None:
-        self.local_dict = load_local_dictionary(self.local_dict_path)
-        if self.use_presidio:
-            self._init_presidio()
+        self.dictionary.reload()
 
     def _init_presidio(self) -> None:
         try:
@@ -142,8 +138,7 @@ class JapaneseAnonymizer:
             nlp_engine = provider.create_engine()
 
             registry = RecognizerRegistry(supported_languages=["ja"])
-            spacy_rec = SpacyRecognizer(supported_language="ja")
-            registry.add_recognizer(spacy_rec)
+            registry.add_recognizer(SpacyRecognizer(supported_language="ja"))
 
             self._analyzer = AnalyzerEngine(
                 nlp_engine=nlp_engine,
@@ -157,8 +152,8 @@ class JapaneseAnonymizer:
 
     def _detect_with_regex_and_dict(self, text: str) -> list[SpanMatch]:
         matches: list[SpanMatch] = []
-        for ent_name, regex_str, score in JP_REGEX_PATTERNS:
-            for m in re.finditer(regex_str, text):
+        for ent_name, pattern, score in _COMPILED_JP_PATTERNS:
+            for m in pattern.finditer(text):
                 matches.append(
                     SpanMatch(
                         start=m.start(),
@@ -170,20 +165,18 @@ class JapaneseAnonymizer:
                     )
                 )
 
-        for cat, terms in self.local_dict.items():
-            # 長い語句から優先マッチさせる
-            for term in sorted(terms, key=len, reverse=True):
-                for m in re.finditer(re.escape(term), text):
-                    matches.append(
-                        SpanMatch(
-                            start=m.start(),
-                            end=m.end(),
-                            entity_type=cat,
-                            score=0.95,
-                            text=m.group(0),
-                            source="local_dict",
-                        )
+        for cat, pattern in self.dictionary.compiled_patterns().items():
+            for m in pattern.finditer(text):
+                matches.append(
+                    SpanMatch(
+                        start=m.start(),
+                        end=m.end(),
+                        entity_type=cat,
+                        score=0.95,
+                        text=m.group(0),
+                        source="local_dict",
                     )
+                )
         return matches
 
     def analyze(self, text: str, score_threshold: float = 0.5) -> list[SpanMatch]:
@@ -209,22 +202,19 @@ class JapaneseAnonymizer:
                     )
                 )
 
-        # 日本語正規表現と地元辞書は Presidio 側の境界制約を受けないよう必ず直接検出して統合する
+        # 日本語正規表現と地元辞書は境界制約を避けるため必ず直接検出して統合する
         raw_matches.extend(self._detect_with_regex_and_dict(text))
-
         return _resolve_overlaps(raw_matches)
 
     def anonymize(self, text: str, score_threshold: float = 0.5) -> AnonymizeResult:
         matches = self.analyze(text, score_threshold=score_threshold)
 
-        # 一貫した仮名化（同じ元文字列＋カテゴリには同じタグを割り当て）
         value_to_tag: dict[tuple[str, str], str] = {}
         tag_to_value: dict[str, str] = {}
         type_counters: dict[str, int] = {}
         entity_counts: dict[str, int] = {}
-
-        # 前から順番にタグ番号を振る
         replacements: list[tuple[int, int, str]] = []
+
         for m in matches:
             key = (m.entity_type, m.text)
             if key not in value_to_tag:

@@ -1,0 +1,620 @@
+"""AI CleanGate モダン UI コンポーネント（完全オフライン対応：インライン SVG + CSS）."""
+
+from __future__ import annotations
+
+import html
+from typing import Any
+
+# エンティティ種別ごとのハイライト配色（背景色・文字色・表示ラベル）
+ENTITY_STYLES: dict[str, tuple[str, str, str]] = {
+    "PERSON": ("#DBEAFE", "#1E40AF", "氏名"),
+    "JP_PHONE": ("#F3E8FF", "#6B21A8", "電話"),
+    "EMAIL_ADDRESS": ("#FCE7F3", "#9D174D", "メール"),
+    "JP_POSTAL_CODE": ("#FEF3C7", "#92400E", "〒"),
+    "JP_ADDRESS": ("#FFEDD5", "#9A3412", "住所"),
+    "JP_MY_NUMBER": ("#FEE2E2", "#991B1B", "個人番号"),
+    "JP_DATE": ("#E0F2FE", "#075985", "日付"),
+    "LOCAL_FACILITY": ("#FEF9C3", "#854D0E", "施設"),
+    "LOCAL_ORG": ("#ECFCCB", "#3F6212", "団体"),
+    "LOCAL_AREA": ("#DCFCE7", "#166534", "地域"),
+    "LOCATION": ("#FFEDD5", "#9A3412", "場所"),
+    "ORG": ("#E0E7FF", "#3730A3", "組織"),
+    "ORGANIZATION": ("#E0E7FF", "#3730A3", "組織"),
+}
+
+# インライン SVG アイコン（完全オフラインで鮮明に表示）
+SVG_ICONS: dict[str, str] = {
+    "shield": (
+        '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'
+        '<path d="m9 12 2 2 4-4"/></svg>'
+    ),
+    "usb": (
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="10" cy="7" r="1"/><circle cx="4" cy="20" r="1"/>'
+        '<path d="M4.7 19.3 19 5"/><path d="m21 3-3 1 2 2Z"/>'
+        '<path d="M9.26 7.68 5 12l2 5"/><path d="m10 14 5 2 3.5-3.5"/>'
+        '<path d="m18 12 1-1 1 1-1 1Z"/></svg>'
+    ),
+    "spark": (
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/>'
+        "</svg>"
+    ),
+    "eye": (
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>'
+        '<circle cx="12" cy="12" r="3"/></svg>'
+    ),
+    "export": (
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
+        '<polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>'
+    ),
+    "check": (
+        '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="20 6 9 17 4 12"/></svg>'
+    ),
+    "arrow": (
+        '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<line x1="5" x2="19" y1="12" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>'
+    ),
+    "warn": (
+        '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>'
+        '<line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>'
+    ),
+}
+
+MODERN_CSS = """
+<style>
+/* ===== Base Typography & Layout ===== */
+.stApp {
+    background-color: #F8FAFC;
+    color: #0F172A;
+}
+.block-container {
+    padding-top: 1.4rem !important;
+    padding-bottom: 2.5rem !important;
+    max-width: 1280px !important;
+}
+html, body, [class*="css"] {
+    font-family: "Noto Sans CJK JP", "Ubuntu", "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif;
+    font-size: 17px;
+    color: #0F172A;
+}
+
+/* ===== Header Bar ===== */
+.cg-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
+    color: #F8FAFC;
+    padding: 16px 24px;
+    border-radius: 16px;
+    margin-bottom: 18px;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+}
+.cg-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.cg-brand-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #3B82F6 0%, #2563EB 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #FFFFFF;
+}
+.cg-brand-title {
+    font-size: 1.45rem;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    line-height: 1.2;
+}
+.cg-brand-sub {
+    font-size: 0.82rem;
+    color: #94A3B8;
+    margin-top: 2px;
+}
+.cg-header-badges {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.cg-pill-safe {
+    background: rgba(16, 185, 129, 0.18);
+    border: 1px solid rgba(52, 211, 153, 0.45);
+    color: #6EE7B7;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 0.82rem;
+    font-weight: 700;
+}
+.cg-pill-ver {
+    background: rgba(148, 163, 184, 0.16);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    color: #CBD5E1;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    font-family: monospace;
+}
+
+/* ===== Visual 4-Step Stepper ===== */
+.cg-stepper {
+    display: flex;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+.cg-step-card {
+    flex: 1;
+    border-radius: 14px;
+    padding: 14px 16px;
+    border: 2px solid #E2E8F0;
+    background: #FFFFFF;
+    transition: all 0.2s ease;
+    position: relative;
+}
+.cg-step-card.is-done {
+    border-color: #6EE7B7;
+    background: #ECFDF5;
+}
+.cg-step-card.is-recommended {
+    border-color: #2563EB;
+    background: #EFF6FF;
+    box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.14);
+}
+.cg-step-card.is-viewing {
+    border-width: 3px;
+}
+.cg-step-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+}
+.cg-step-num {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.82rem;
+    font-weight: 800;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: #E2E8F0;
+    color: #334155;
+}
+.is-done .cg-step-num {
+    background: #10B981;
+    color: #FFFFFF;
+}
+.is-recommended .cg-step-num {
+    background: #2563EB;
+    color: #FFFFFF;
+}
+.cg-step-count {
+    font-size: 0.9rem;
+    font-weight: 800;
+    color: #0F172A;
+    background: #F1F5F9;
+    padding: 2px 10px;
+    border-radius: 999px;
+}
+.is-recommended .cg-step-count {
+    background: #DBEAFE;
+    color: #1D4ED8;
+}
+.is-done .cg-step-count {
+    background: #D1FAE5;
+    color: #047857;
+}
+.cg-step-body {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.cg-step-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #F1F5F9;
+    color: #475569;
+    flex-shrink: 0;
+}
+.is-recommended .cg-step-icon {
+    background: #2563EB;
+    color: #FFFFFF;
+}
+.is-done .cg-step-icon {
+    background: #10B981;
+    color: #FFFFFF;
+}
+.cg-step-title {
+    font-size: 1.08rem;
+    font-weight: 800;
+    color: #0F172A;
+    line-height: 1.25;
+}
+.cg-step-hint {
+    font-size: 0.82rem;
+    color: #475569;
+    margin-top: 2px;
+}
+.is-recommended .cg-step-hint {
+    color: #1D4ED8;
+    font-weight: 700;
+}
+.cg-step-arrow {
+    display: flex;
+    align-items: center;
+    color: #94A3B8;
+    padding: 0 2px;
+}
+
+/* ===== Next Action Banner ===== */
+.cg-action-banner {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 20px;
+    border-radius: 12px;
+    margin: 12px 0 18px 0;
+    font-weight: 700;
+    font-size: 1.06rem;
+}
+.cg-banner-next {
+    background: #EFF6FF;
+    border: 2px solid #93C5FD;
+    color: #1E3A8A;
+}
+.cg-banner-ok {
+    background: #ECFDF5;
+    border: 2px solid #6EE7B7;
+    color: #065F46;
+}
+.cg-banner-warn {
+    background: #FFFBEB;
+    border: 2px solid #FCD34D;
+    color: #92400E;
+}
+
+/* ===== Visual Flow Strip inside Workspace ===== */
+.cg-flow-strip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    background: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 12px;
+    padding: 14px 18px;
+    margin: 10px 0 18px 0;
+    flex-wrap: wrap;
+}
+.cg-flow-node {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: #FFFFFF;
+    border: 1.5px solid #CBD5E1;
+    border-radius: 10px;
+    padding: 8px 14px;
+    font-weight: 700;
+    font-size: 0.96rem;
+    color: #0F172A;
+}
+.cg-flow-node.accent {
+    border-color: #3B82F6;
+    background: #EFF6FF;
+    color: #1D4ED8;
+}
+.cg-flow-node.success {
+    border-color: #10B981;
+    background: #ECFDF5;
+    color: #047857;
+}
+
+/* ===== Status & Result Cards ===== */
+.cg-usb-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    border-radius: 14px;
+    margin: 12px 0;
+}
+.cg-usb-connected {
+    background: #ECFDF5;
+    border: 2px solid #6EE7B7;
+    color: #065F46;
+}
+.cg-usb-waiting {
+    background: #F1F5F9;
+    border: 2px dashed #94A3B8;
+    color: #334155;
+}
+.cg-chip-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0;
+}
+.cg-file-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #FFFFFF;
+    border: 1.5px solid #CBD5E1;
+    border-radius: 999px;
+    padding: 5px 14px;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: #1E293B;
+}
+.cg-warn-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #FEF2F2;
+    border: 1.5px solid #FCA5A5;
+    border-radius: 999px;
+    padding: 5px 14px;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: #991B1B;
+}
+
+/* ===== Highlighted Original Preview Box ===== */
+.cg-preview-box {
+    background: #FFFFFF;
+    border: 1.5px solid #CBD5E1;
+    border-radius: 10px;
+    padding: 14px 16px;
+    height: 400px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 1.02rem;
+    line-height: 1.75;
+    color: #0F172A;
+}
+.cg-hl {
+    padding: 2px 6px;
+    border-radius: 6px;
+    font-weight: 700;
+    margin: 0 1px;
+}
+.cg-hl-tag {
+    font-size: 0.72rem;
+    font-weight: 800;
+    opacity: 0.85;
+    margin-left: 4px;
+}
+
+/* ===== Recheck Verdict Card ===== */
+.cg-verdict-pass {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: #ECFDF5;
+    border: 2px solid #10B981;
+    border-radius: 12px;
+    padding: 14px 18px;
+    color: #065F46;
+    font-weight: 800;
+    font-size: 1.05rem;
+    margin: 12px 0;
+}
+.cg-verdict-warn {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: #FFFBEB;
+    border: 2px solid #F59E0B;
+    border-radius: 12px;
+    padding: 14px 18px;
+    color: #92400E;
+    font-weight: 800;
+    font-size: 1.05rem;
+    margin: 12px 0;
+}
+
+/* ===== Complete Hero Card ===== */
+.cg-complete-hero {
+    text-align: center;
+    background: linear-gradient(180deg, #ECFDF5 0%, #FFFFFF 100%);
+    border: 2px solid #10B981;
+    border-radius: 16px;
+    padding: 28px 20px;
+    margin: 14px 0;
+}
+.cg-complete-title {
+    font-size: 1.4rem;
+    font-weight: 800;
+    color: #065F46;
+    margin-top: 8px;
+}
+.cg-complete-sub {
+    font-size: 1.0rem;
+    color: #047857;
+    margin-top: 6px;
+}
+
+/* ===== Streamlit Widget Overrides ===== */
+.stButton > button {
+    border-radius: 10px !important;
+    font-size: 1.04rem !important;
+    font-weight: 700 !important;
+    padding: 0.6rem 1.2rem !important;
+    transition: transform 0.08s ease, box-shadow 0.15s ease !important;
+}
+.stButton > button:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 10px rgba(15, 23, 42, 0.08);
+}
+textarea {
+    font-size: 1.02rem !important;
+    line-height: 1.7 !important;
+    border-radius: 10px !important;
+    background-color: #FFFFFF !important;
+    color: #0F172A !important;
+}
+div[data-testid="stVerticalBlockBorderWrapper"] {
+    background: #FFFFFF !important;
+    border-radius: 16px !important;
+    border: 1.5px solid #E2E8F0 !important;
+    box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04) !important;
+    padding: 8px !important;
+}
+</style>
+"""
+
+
+def render_header(version: str, build_ts: str, engine_mode: str) -> str:
+    return f"""
+    <div class="cg-header">
+      <div class="cg-brand">
+        <div class="cg-brand-icon">{SVG_ICONS["shield"]}</div>
+        <div>
+          <div class="cg-brand-title">AI CleanGate</div>
+          <div class="cg-brand-sub">オフライン個人情報 匿名化ゲートウェイ</div>
+        </div>
+      </div>
+      <div class="cg-header-badges">
+        <span class="cg-pill-safe">● OFFLINE SAFE</span>
+        <span class="cg-pill-ver">{html.escape(version)} ｜ {html.escape(build_ts)}</span>
+      </div>
+    </div>
+    """
+
+
+def render_stepper(
+    *,
+    active_step: int,
+    recommended_step: int,
+    raw_count: int,
+    pending_count: int,
+    clean_count: int,
+    just_completed: bool = False,
+) -> str:
+    steps = [
+        (1, "USB 取込", "usb", f"{raw_count} 件", "USB を挿して取込"),
+        (2, "AI 匿名化", "spark", f"{raw_count} 件待ち", "自動で一括マスク"),
+        (3, "目視確認", "eye", f"{pending_count} 件待ち", "ハイライト確認・承認"),
+        (4, "USB 搬出", "export", f"{clean_count} 件", "USB へ書き出し完了"),
+    ]
+
+    parts: list[str] = ['<div class="cg-stepper">']
+    for idx, (num, title, icon_key, count_badge, default_hint) in enumerate(steps):
+        if just_completed:
+            state_cls = "is-done"
+            num_badge = f"✓ STEP {num}"
+            hint = "完了"
+        elif num == recommended_step:
+            state_cls = "is-recommended"
+            num_badge = f"▶ STEP {num}"
+            hint = "次に行う操作"
+        elif num < recommended_step:
+            state_cls = "is-done"
+            num_badge = "✓ 完了"
+            hint = "済"
+        else:
+            state_cls = ""
+            num_badge = f"STEP {num}"
+            hint = default_hint
+
+        viewing_cls = " is-viewing" if active_step == num else ""
+        icon_svg = SVG_ICONS["check"] if state_cls == "is-done" else SVG_ICONS[icon_key]
+
+        parts.append(
+            f"""
+            <div class="cg-step-card {state_cls}{viewing_cls}">
+              <div class="cg-step-top">
+                <span class="cg-step-num">{num_badge}</span>
+                <span class="cg-step-count">{html.escape(count_badge)}</span>
+              </div>
+              <div class="cg-step-body">
+                <div class="cg-step-icon">{icon_svg}</div>
+                <div>
+                  <div class="cg-step-title">{html.escape(title)}</div>
+                  <div class="cg-step-hint">{html.escape(hint)}</div>
+                </div>
+              </div>
+            </div>
+            """
+        )
+        if idx < len(steps) - 1:
+            parts.append(f'<div class="cg-step-arrow">{SVG_ICONS["arrow"]}</div>')
+
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def render_highlighted_original(text: str, matches: list[dict[str, Any]]) -> str:
+    """原文の検出箇所をカテゴリ別の色付きハイライト HTML に変換する（XSS 安全）."""
+    if not text:
+        return '<div class="cg-preview-box">(空)</div>'
+
+    ordered = sorted(matches, key=lambda m: int(m.get("start", 0)))
+    chunks: list[str] = []
+    cursor = 0
+    text_len = len(text)
+
+    for m in ordered:
+        start = max(0, min(text_len, int(m.get("start", 0))))
+        end = max(start, min(text_len, int(m.get("end", start))))
+        if start < cursor or end <= start:
+            continue
+
+        if start > cursor:
+            chunks.append(html.escape(text[cursor:start]))
+
+        ent = str(m.get("entity_type", "PII"))
+        bg, fg, label = ENTITY_STYLES.get(ent, ("#E2E8F0", "#1E293B", ent))
+        snippet = html.escape(text[start:end])
+        chunks.append(
+            f'<mark class="cg-hl" style="background:{bg};color:{fg};">'
+            f'{snippet}<span class="cg-hl-tag">{html.escape(label)}</span></mark>'
+        )
+        cursor = end
+
+    if cursor < text_len:
+        chunks.append(html.escape(text[cursor:]))
+
+    return f'<div class="cg-preview-box">{"".join(chunks)}</div>'
+
+
+def render_legend_chips(entity_counts: dict[str, int]) -> str:
+    """検出されたエンティティ種別のカラー凡例チップを描画する."""
+    if not entity_counts:
+        return ""
+    chips: list[str] = ['<div class="cg-chip-wrap">']
+    for ent, cnt in entity_counts.items():
+        bg, fg, label = ENTITY_STYLES.get(ent, ("#E2E8F0", "#1E293B", ent))
+        chips.append(
+            f'<span style="background:{bg};color:{fg};border-radius:999px;'
+            f'padding:4px 12px;font-size:0.86rem;font-weight:800;">'
+            f"{html.escape(label)} × {cnt}</span>"
+        )
+    chips.append("</div>")
+    return "".join(chips)

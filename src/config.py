@@ -3,26 +3,17 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
-APP_VERSION = "0.3.0-mvp"
-BUILD_TIMESTAMP = "2026-12-12 18:22 JST"
+APP_VERSION = "0.4.1-mvp"
+BUILD_TIMESTAMP = "2026-12-12 19:00 JST"
 
 # プロジェクトルート（src/ の親ディレクトリ）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # 作業用 DATA ルート（環境変数 CLEANGATE_DATA_DIR で上書き可能）
 DATA_ROOT = Path(os.environ.get("CLEANGATE_DATA_DIR", str(PROJECT_ROOT / "DATA")))
-
-DIR_RAW = DATA_ROOT / "01_RawData"
-DIR_PROCESSING = DATA_ROOT / "02_Processing"
-DIR_ANONYMIZED = DATA_ROOT / "03_Anonymized"
-DIR_CLEAN = DATA_ROOT / "04_CleanData"
-DIR_ERROR = DATA_ROOT / "05_Error_Files"
-
-# ローカル専用：監査ログ DB・対照表（USB には絶対に書き出さない）
-AUDIT_DB_PATH = DIR_PROCESSING / "audit_log.db"
-MAPPING_DIR = DIR_PROCESSING / "mappings"
 
 # 地元辞書パス
 LOCAL_DICT_PATH = PROJECT_ROOT / "config" / "local_dictionary.json"
@@ -31,10 +22,61 @@ LOCAL_DICT_PATH = PROJECT_ROOT / "config" / "local_dictionary.json"
 SUPPORTED_EXTENSIONS = {".txt", ".csv", ".docx", ".xlsx", ".pdf"}
 
 
+@dataclass(frozen=True)
+class DataPaths:
+    """DATA 配下の 5 フォルダおよび内部管理領域のパス群をカプセル化する."""
+
+    root: Path
+
+    @property
+    def raw(self) -> Path:
+        return self.root / "01_RawData"
+
+    @property
+    def processing(self) -> Path:
+        return self.root / "02_Processing"
+
+    @property
+    def anonymized(self) -> Path:
+        return self.root / "03_Anonymized"
+
+    @property
+    def clean(self) -> Path:
+        return self.root / "04_CleanData"
+
+    @property
+    def error(self) -> Path:
+        return self.root / "05_Error_Files"
+
+    @property
+    def mappings(self) -> Path:
+        return self.processing / "mappings"
+
+    @property
+    def audit_db(self) -> Path:
+        return self.processing / "audit_log.db"
+
+    def ensure_dirs(self) -> None:
+        """DATA 配下の 5 フォルダと内部管理ディレクトリを作成する."""
+        for d in (self.raw, self.processing, self.anonymized, self.clean, self.error, self.mappings):
+            d.mkdir(parents=True, exist_ok=True)
+
+
+DEFAULT_PATHS = DataPaths(DATA_ROOT)
+
+# 後方互換用定数
+DIR_RAW = DEFAULT_PATHS.raw
+DIR_PROCESSING = DEFAULT_PATHS.processing
+DIR_ANONYMIZED = DEFAULT_PATHS.anonymized
+DIR_CLEAN = DEFAULT_PATHS.clean
+DIR_ERROR = DEFAULT_PATHS.error
+MAPPING_DIR = DEFAULT_PATHS.mappings
+AUDIT_DB_PATH = DEFAULT_PATHS.audit_db
+
+
 def ensure_data_dirs() -> None:
-    """DATA 配下の 5 フォルダと内部管理ディレクトリを作成する."""
-    for d in (DIR_RAW, DIR_PROCESSING, DIR_ANONYMIZED, DIR_CLEAN, DIR_ERROR, MAPPING_DIR):
-        d.mkdir(parents=True, exist_ok=True)
+    """既定の DATA 配下ディレクトリを作成する."""
+    DEFAULT_PATHS.ensure_dirs()
 
 
 def find_usb_data_roots() -> list[Path]:
@@ -45,7 +87,11 @@ def find_usb_data_roots() -> list[Path]:
         base = Path(base_str)
         if not base.is_dir():
             continue
-        for mount in sorted(base.iterdir()):
+        try:
+            mounts = sorted(base.iterdir())
+        except OSError:
+            continue
+        for mount in mounts:
             if mount.is_dir():
                 data_dir = mount / "DATA"
                 if data_dir.is_dir():

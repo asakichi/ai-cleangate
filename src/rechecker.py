@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.anonymizer import load_local_dictionary
+from src.dictionary import LocalDictionary
 
 
 @dataclass
@@ -18,7 +18,7 @@ class RecheckWarning:
     message: str
 
 
-# 匿名化エンジンとは独立した厳格チェックパターン
+# 匿名化エンジンとは独立した厳格チェックパターン（事前コンパイル）
 RECHECK_PATTERNS: list[tuple[str, str, str]] = [
     (
         "REMAINING_PHONE",
@@ -52,13 +52,23 @@ RECHECK_PATTERNS: list[tuple[str, str, str]] = [
     ),
 ]
 
+_COMPILED_RECHECK_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
+    (rule_name, re.compile(pattern), msg)
+    for rule_name, pattern, msg in RECHECK_PATTERNS
+]
 
-def recheck_anonymized_text(text: str, local_dict_path: Path) -> list[RecheckWarning]:
+
+def recheck_anonymized_text(
+    text: str,
+    local_dict_source: Path | LocalDictionary,
+) -> list[RecheckWarning]:
     """匿名化済みテキストに対して独立方式の再検査を実施し、警告リストを返す."""
-    warnings: list[RecheckWarning] = []
+    if not text:
+        return []
 
-    for rule_name, pattern, msg in RECHECK_PATTERNS:
-        for m in re.finditer(pattern, text):
+    warnings: list[RecheckWarning] = []
+    for rule_name, pattern, msg in _COMPILED_RECHECK_PATTERNS:
+        for m in pattern.finditer(text):
             warnings.append(
                 RecheckWarning(
                     rule_name=rule_name,
@@ -69,19 +79,22 @@ def recheck_anonymized_text(text: str, local_dict_path: Path) -> list[RecheckWar
                 )
             )
 
-    local_dict = load_local_dictionary(local_dict_path)
-    for cat, terms in local_dict.items():
-        for term in terms:
-            for m in re.finditer(re.escape(term), text):
-                warnings.append(
-                    RecheckWarning(
-                        rule_name=f"REMAINING_LOCAL_DICT({cat})",
-                        matched_text=m.group(0),
-                        start=m.start(),
-                        end=m.end(),
-                        message=f"地元辞書の語句（{cat}）が残存しています。",
-                    )
+    dictionary = (
+        local_dict_source
+        if isinstance(local_dict_source, LocalDictionary)
+        else LocalDictionary(local_dict_source)
+    )
+    for cat, pattern in dictionary.compiled_patterns().items():
+        for m in pattern.finditer(text):
+            warnings.append(
+                RecheckWarning(
+                    rule_name=f"REMAINING_LOCAL_DICT({cat})",
+                    matched_text=m.group(0),
+                    start=m.start(),
+                    end=m.end(),
+                    message=f"地元辞書の語句（{cat}）が残存しています。",
                 )
+            )
 
     warnings.sort(key=lambda w: w.start)
     return warnings
