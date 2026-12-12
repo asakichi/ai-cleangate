@@ -154,14 +154,21 @@ class JapaneseAnonymizer:
                 )
                 registry.add_recognizer(rec)
 
-            # 地元辞書 Recognizer 群を登録
+            # 地元辞書 Recognizer 群を登録（日本語はスペース区切りが無いため deny_list ではなく正規表現で確実に一致させる）
             for cat, terms in self.local_dict.items():
                 if terms:
+                    sorted_terms = sorted(terms, key=len, reverse=True)
+                    joined_regex = "|".join(re.escape(t) for t in sorted_terms)
                     rec = PatternRecognizer(
                         supported_entity=cat,
                         supported_language="ja",
-                        deny_list=terms,
-                        deny_list_score=0.95,
+                        patterns=[
+                            Pattern(
+                                name=f"{cat.lower()}_regex",
+                                regex=joined_regex,
+                                score=0.95,
+                            )
+                        ],
                     )
                     registry.add_recognizer(rec)
 
