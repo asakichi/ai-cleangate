@@ -129,7 +129,7 @@ with tab1:
             else:
                 st.warning(f"`{usb_raw_dir}` フォルダが見つかりません。")
         else:
-            st.info("現在 USB メモリは検出されていません（挿してから再読み込みしてください）。")
+            st.info("規定の `DATA/` フォルダを含む USB メモリは検出されていません（Windows 側の `init-usb-data.bat` で準備した USB を挿して再読み込みしてください）。")
 
     with col2:
         st.markdown("**📄 ローカルファイルを追加（ドラッグ＆ドロップ）**")
@@ -282,6 +282,21 @@ with tab3:
         st.subheader("⚠️ 隔離済みファイル（05_Error_Files）")
         for ef in error_files:
             st.write(f"- `{ef.name}`")
+        usb_roots_err = find_usb_data_roots()
+        err_col1, err_col2 = st.columns(2)
+        with err_col1:
+            if usb_roots_err and st.button("📤 エラーファイルを USB の 05_Error_Files へ書き出す"):
+                err_dest = usb_roots_err[0] / "05_Error_Files"
+                err_dest.mkdir(parents=True, exist_ok=True)
+                for ef in error_files:
+                    shutil.copy2(ef, err_dest / ef.name)
+                st.success(f"{len(error_files)} 件を `{err_dest}` へ書き出しました。")
+        with err_col2:
+            if st.button("🧹 Ubuntu 本体の 05_Error_Files を消去する"):
+                for ef in error_files:
+                    ef.unlink(missing_ok=True)
+                st.success("Ubuntu 側の `05_Error_Files` を消去しました。")
+                st.rerun()
 
 # ==============================================================================
 # タブ 4: 地元辞書 ＆ 監査ログ

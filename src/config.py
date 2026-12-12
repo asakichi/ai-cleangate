@@ -47,7 +47,4 @@ def find_usb_data_roots() -> list[Path]:
                 data_dir = mount / "DATA"
                 if data_dir.is_dir():
                     candidates.append(data_dir)
-                else:
-                    # DATA フォルダがまだ無ければマウントルート自体も候補に含める
-                    candidates.append(mount)
     return candidates
