@@ -11,7 +11,9 @@ import streamlit as st
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger
 from src.config import (
+    APP_VERSION,
     AUDIT_DB_PATH,
+    BUILD_TIMESTAMP,
     DIR_RAW,
     LOCAL_DICT_PATH,
     SUPPORTED_EXTENSIONS,
@@ -36,6 +38,37 @@ st.set_page_config(
     layout="wide",
 )
 
+# 画面全体の文字サイズを大きく読みやすく調整（caption は控えめなまま維持）
+st.markdown(
+    """
+    <style>
+    html, body, [class*="css"] {
+        font-size: 18px;
+    }
+    .stMarkdown p, .stMarkdown li, label, .stCheckbox label p, .stSelectbox label p {
+        font-size: 1.08rem !important;
+        line-height: 1.6;
+    }
+    button[data-baseweb="tab"] p {
+        font-size: 1.12rem !important;
+        font-weight: 600 !important;
+    }
+    .stButton button {
+        font-size: 1.08rem !important;
+        padding: 0.5rem 1.1rem !important;
+    }
+    textarea {
+        font-size: 1.08rem !important;
+        line-height: 1.6 !important;
+    }
+    [data-testid="stMetricLabel"] p {
+        font-size: 1.02rem !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 ensure_data_dirs()
 
 
@@ -52,7 +85,16 @@ anonymizer = get_anonymizer()
 logger = get_logger()
 
 st.title("🛡️ AI CleanGate（ローカル安全化・匿名化ゲートウェイ）")
-st.caption(f"動作エンジン: `{anonymizer.engine_mode}` ｜ 出力形式: `UTF-8 (BOMなし) / LF`")
+st.caption(
+    f"Version: `{APP_VERSION}` (Build: `{BUILD_TIMESTAMP}`) ｜ "
+    f"動作エンジン: `{anonymizer.engine_mode}` ｜ 出力形式: `UTF-8 (BOMなし) / LF`"
+)
+
+# rerun をまたいで完了メッセージを表示
+if "flash_success" in st.session_state:
+    st.success(st.session_state.pop("flash_success"))
+if "flash_warning" in st.session_state:
+    st.warning(st.session_state.pop("flash_warning"))
 
 # 現在の件数を取得
 raw_files = list_raw_files()
@@ -83,6 +125,7 @@ with st.sidebar:
         help="下げるほど多く検出（安全側）、上げるほど誤検出を抑制します。",
     )
     st.info("完全オフライン（ローカル専用）で動作しています。")
+    st.caption(f"AI CleanGate `{APP_VERSION}`  \nBuild: `{BUILD_TIMESTAMP}`")
 
 tab1, tab2, tab3, tab4, tab5 = st.tabs(
     [
@@ -130,24 +173,12 @@ with tab1:
                     shutil.copy2(src, DIR_RAW / src.name)
                     if remove_from_usb:
                         src.unlink(missing_ok=True)
-                st.success(f"{len(usb_raw_files)} 件を取り込みました。次は **「ステップ 2：匿名化実行」** タブへ進んでください。")
+                st.session_state["flash_success"] = f"{len(usb_raw_files)} 件を取り込みました。次は「ステップ 2：匿名化実行」タブへ進んでください。"
                 st.rerun()
         else:
             st.warning(f"`{usb_raw_dir}` フォルダが見つかりません。")
     else:
         st.info("現在、対象 USB（`DATA/` フォルダ付き）は接続されていません。USB を挿入してから上の「🔄 USB の接続状態を再確認」を押してください。")
-
-    with st.expander("📄（テスト・補助用）PC 内のファイルを直接追加する場合"):
-        uploaded = st.file_uploader(
-            "対応形式: .txt, .csv, .docx, .xlsx, .pdf",
-            type=["txt", "csv", "docx", "xlsx", "pdf"],
-            accept_multiple_files=True,
-        )
-        if uploaded and st.button("選択ファイルを 01_RawData へ保存"):
-            for uf in uploaded:
-                (DIR_RAW / uf.name).write_bytes(uf.getvalue())
-            st.success(f"{len(uploaded)} 件を保存しました。次は **「ステップ 2：匿名化実行」** タブへ進んでください。")
-            st.rerun()
 
 # ==============================================================================
 # ステップ 2: 匿名化実行
@@ -239,12 +270,12 @@ with tab3:
         with btn_col1:
             if st.button("✅ 承認して 04_CleanData へ確定出力", type="primary", key=f"approve_{item_id}"):
                 out_path = approve_to_clean(item_id, edited_text, logger)
-                st.success(f"確定出力しました: `{out_path.name}`。すべての確認が終わったら **「ステップ 4：USB 搬出・完了」** タブへ進んでください。")
+                st.session_state["flash_success"] = f"確定出力しました: `{out_path.name}`。確認が終わったら「ステップ 4：USB 搬出・完了」タブへ進んでください。"
                 st.rerun()
         with btn_col2:
             if st.button("🚫 NG として 05_Error_Files へ隔離", key=f"ng_{item_id}"):
                 quarantine_item(item_id, "目視確認により隔離（NG判定）", logger)
-                st.warning("`05_Error_Files` へ隔離しました。")
+                st.session_state["flash_warning"] = "`05_Error_Files` へ隔離しました。"
                 st.rerun()
 
 # ==============================================================================
