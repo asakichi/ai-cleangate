@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shutil
-from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -13,8 +12,6 @@ from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger
 from src.config import (
     AUDIT_DB_PATH,
-    DIR_CLEAN,
-    DIR_ERROR,
     DIR_RAW,
     LOCAL_DICT_PATH,
     SUPPORTED_EXTENSIONS,
@@ -57,20 +54,24 @@ logger = get_logger()
 st.title("🛡️ AI CleanGate（ローカル安全化・匿名化ゲートウェイ）")
 st.caption(f"動作エンジン: `{anonymizer.engine_mode}` ｜ 出力形式: `UTF-8 (BOMなし) / LF`")
 
-# サイドバー：状態サマリー
-with st.sidebar:
-    st.header("📊 現在のキュー状況")
-    raw_files = list_raw_files()
-    pending_items = list_pending_reviews()
-    clean_files = list_clean_files()
-    error_files = list_error_files()
+# 現在の件数を取得
+raw_files = list_raw_files()
+pending_items = list_pending_reviews()
+clean_files = list_clean_files()
+error_files = list_error_files()
 
-    col_a, col_b = st.columns(2)
-    col_a.metric("01_RawData", len(raw_files))
-    col_b.metric("03_確認待ち", len(pending_items))
-    col_c, col_d = st.columns(2)
-    col_c.metric("04_CleanData", len(clean_files))
-    col_d.metric("05_Error", len(error_files))
+# 全体フローの進捗ガイド（迷わないよう順序と件数を常時表示）
+g1, g2, g3, g4 = st.columns(4)
+g1.metric("ステップ 1・2：処理待ち (01_RawData)", f"{len(raw_files)} 件")
+g2.metric("ステップ 3：目視確認待ち (03_Anonymized)", f"{len(pending_items)} 件")
+g3.metric("ステップ 4：搬出待ち (04_CleanData)", f"{len(clean_files)} 件")
+g4.metric("隔離済み (05_Error_Files)", f"{len(error_files)} 件")
+
+# サイドバー：設定とローカル状態
+with st.sidebar:
+    st.header("⚙️ 設定・状態")
+    if st.button("🔄 USB・画面を最新状態に更新", use_container_width=True):
+        st.rerun()
 
     st.divider()
     score_threshold = st.slider(
@@ -83,56 +84,60 @@ with st.sidebar:
     )
     st.info("完全オフライン（ローカル専用）で動作しています。")
 
-tab1, tab2, tab3, tab4 = st.tabs(
+tab1, tab2, tab3, tab4, tab5 = st.tabs(
     [
-        "1️⃣ 取込 ＆ 匿名化実行",
-        "2️⃣ 目視確認 ＆ 承認",
-        "3️⃣ USB 搬出 ＆ クリーンアップ",
-        "4️⃣ 地元辞書 ＆ 監査ログ",
+        "ステップ 1：USB 取込",
+        "ステップ 2：匿名化実行",
+        "ステップ 3：目視確認・承認",
+        "ステップ 4：USB 搬出・完了",
+        "管理：地元辞書・監査ログ",
     ]
 )
 
 # ==============================================================================
-# タブ 1: 取込 ＆ 匿名化実行
+# ステップ 1: USB 取込
 # ==============================================================================
 with tab1:
-    st.subheader("USB またはファイル選択から生データを取り込む")
+    st.subheader("ステップ 1：USB メモリから生データを取り込む")
+    st.markdown("1. `DATA/01_RawData` を含む USB メモリを PC に挿入してください（アプリ起動後に挿しても問題ありません）。")
+    st.markdown("2. 認識されない場合は下の **「🔄 USB の接続状態を再確認」** を押してください。")
+
+    if st.button("🔄 USB の接続状態を再確認", key="refresh_usb_import"):
+        st.rerun()
+
     usb_roots = find_usb_data_roots()
-
-    col1, col2 = st.columns(2)
-    with col1:
-        st.markdown("**🔌 USB メモリから取込（`01_RawData`）**")
-        if usb_roots:
-            selected_usb = st.selectbox(
-                "検出された USB",
-                options=usb_roots,
-                format_func=lambda p: str(p),
+    if usb_roots:
+        selected_usb = st.selectbox(
+            "検出された USB（DATA フォルダ）",
+            options=usb_roots,
+            format_func=lambda p: str(p),
+        )
+        usb_raw_dir = selected_usb / "01_RawData"
+        if usb_raw_dir.is_dir():
+            usb_raw_files = sorted(
+                p for p in usb_raw_dir.iterdir()
+                if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
             )
-            usb_raw_dir = selected_usb / "01_RawData"
-            if usb_raw_dir.is_dir():
-                usb_raw_files = sorted(
-                    p for p in usb_raw_dir.iterdir()
-                    if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
-                )
-                st.write(f"取込対象ファイル数: **{len(usb_raw_files)} 件**")
-                remove_from_usb = st.checkbox(
-                    "取込後に USB 側の元ファイルを削除する（推奨）",
-                    value=True,
-                )
-                if st.button("USB から 01_RawData へ取り込む", disabled=len(usb_raw_files) == 0):
-                    for src in usb_raw_files:
-                        shutil.copy2(src, DIR_RAW / src.name)
-                        if remove_from_usb:
-                            src.unlink(missing_ok=True)
-                    st.success(f"{len(usb_raw_files)} 件を取り込みました。")
-                    st.rerun()
-            else:
-                st.warning(f"`{usb_raw_dir}` フォルダが見つかりません。")
+            st.write(f"USB 内の取込対象ファイル数: **{len(usb_raw_files)} 件**")
+            if usb_raw_files:
+                st.write("対象:", ", ".join(p.name for p in usb_raw_files))
+            remove_from_usb = st.checkbox(
+                "取込後に USB 側の元ファイルを削除する（推奨：生データ残存防止）",
+                value=True,
+            )
+            if st.button("📥 USB から検証環境へ取り込む", type="primary", disabled=len(usb_raw_files) == 0):
+                for src in usb_raw_files:
+                    shutil.copy2(src, DIR_RAW / src.name)
+                    if remove_from_usb:
+                        src.unlink(missing_ok=True)
+                st.success(f"{len(usb_raw_files)} 件を取り込みました。次は **「ステップ 2：匿名化実行」** タブへ進んでください。")
+                st.rerun()
         else:
-            st.info("規定の `DATA/` フォルダを含む USB メモリは検出されていません（Windows 側の `init-usb-data.bat` で準備した USB を挿して再読み込みしてください）。")
+            st.warning(f"`{usb_raw_dir}` フォルダが見つかりません。")
+    else:
+        st.info("現在、対象 USB（`DATA/` フォルダ付き）は接続されていません。USB を挿入してから上の「🔄 USB の接続状態を再確認」を押してください。")
 
-    with col2:
-        st.markdown("**📄 ローカルファイルを追加（ドラッグ＆ドロップ）**")
+    with st.expander("📄（テスト・補助用）PC 内のファイルを直接追加する場合"):
         uploaded = st.file_uploader(
             "対応形式: .txt, .csv, .docx, .xlsx, .pdf",
             type=["txt", "csv", "docx", "xlsx", "pdf"],
@@ -141,14 +146,20 @@ with tab1:
         if uploaded and st.button("選択ファイルを 01_RawData へ保存"):
             for uf in uploaded:
                 (DIR_RAW / uf.name).write_bytes(uf.getvalue())
-            st.success(f"{len(uploaded)} 件を 01_RawData に保存しました。")
+            st.success(f"{len(uploaded)} 件を保存しました。次は **「ステップ 2：匿名化実行」** タブへ進んでください。")
             st.rerun()
 
-    st.divider()
-    st.subheader("⚙️ 匿名化処理の実行（01_RawData ➔ 03_Anonymized）")
+# ==============================================================================
+# ステップ 2: 匿名化実行
+# ==============================================================================
+with tab2:
+    st.subheader("ステップ 2：取り込んだデータの匿名化を実行する")
     raw_files = list_raw_files()
     if raw_files:
-        st.write("処理待ちファイル:", ", ".join(p.name for p in raw_files))
+        st.write(f"処理待ちファイル（**{len(raw_files)} 件**）:")
+        for rf in raw_files:
+            st.write(f"- 📄 `{rf.name}` ({rf.stat().st_size} bytes)")
+
         if st.button("🚀 すべての待機ファイルを匿名化する", type="primary"):
             progress = st.progress(0.0)
             outcomes = []
@@ -159,7 +170,7 @@ with tab1:
 
             ok_cnt = sum(1 for o in outcomes if o.success)
             ng_cnt = len(outcomes) - ok_cnt
-            st.success(f"処理完了: 成功 {ok_cnt} 件 / エラー隔離 {ng_cnt} 件")
+            st.success(f"処理完了: 成功 {ok_cnt} 件 / エラー隔離 {ng_cnt} 件。次は **「ステップ 3：目視確認・承認」** タブへ進んでください。")
             for o in outcomes:
                 if o.success:
                     warn_txt = f"（再検査警告 {len(o.recheck_warnings)} 件）" if o.recheck_warnings else "（再検査 PASS）"
@@ -167,17 +178,17 @@ with tab1:
                 else:
                     st.error(f"- ❌ `{o.filename}` — {o.error_message}")
     else:
-        st.info("`01_RawData` に処理待ちファイルはありません。")
+        st.info("処理待ちのファイルはありません。まず **「ステップ 1：USB 取込」** でデータを取り込んでください。")
 
 # ==============================================================================
-# タブ 2: 目視確認 ＆ 承認
+# ステップ 3: 目視確認・承認
 # ==============================================================================
-with tab2:
-    st.subheader("目視確認・手動修正・承認（03_Anonymized ➔ 04_CleanData）")
+with tab3:
+    st.subheader("ステップ 3：匿名化結果を目視確認し、承認する")
     pending_items = list_pending_reviews()
 
     if not pending_items:
-        st.info("現在、目視確認待ちのファイルはありません。")
+        st.info("目視確認待ちのファイルはありません。**「ステップ 2：匿名化実行」** を終えるとここに表示されます。")
     else:
         selected_idx = st.selectbox(
             "確認するファイルを選択",
@@ -190,12 +201,10 @@ with tab2:
         item = pending_items[selected_idx]
         item_id = item["item_id"]
 
-        # 検出サマリー
         st.markdown(f"**ファイル名**: `{item['filename']}` ｜ **SHA-256**: `{item['file_sha256'][:12]}...`")
         if item.get("entity_counts"):
             st.write("検出内訳:", item["entity_counts"])
 
-        # 原文 vs 匿名化テキスト 並列比較
         left_col, right_col = st.columns(2)
         with left_col:
             st.markdown("**📄 原文（抽出テキスト・ローカル確認用）**")
@@ -218,7 +227,6 @@ with tab2:
                 label_visibility="collapsed",
             )
 
-        # 出力前再検査（編集内容に対してリアルタイム実施）
         current_warnings = recheck_anonymized_text(edited_text, LOCAL_DICT_PATH)
         if current_warnings:
             st.warning(f"⚠️ 出力前再検査で {len(current_warnings)} 件の残存疑いが検出されました：")
@@ -227,12 +235,11 @@ with tab2:
         else:
             st.success("✅ 出力前再検査 PASS：個人情報の残存パターンは検出されませんでした。")
 
-        # 確定アクション
         btn_col1, btn_col2, _ = st.columns([2, 2, 4])
         with btn_col1:
             if st.button("✅ 承認して 04_CleanData へ確定出力", type="primary", key=f"approve_{item_id}"):
                 out_path = approve_to_clean(item_id, edited_text, logger)
-                st.success(f"確定出力しました: `{out_path.name}`")
+                st.success(f"確定出力しました: `{out_path.name}`。すべての確認が終わったら **「ステップ 4：USB 搬出・完了」** タブへ進んでください。")
                 st.rerun()
         with btn_col2:
             if st.button("🚫 NG として 05_Error_Files へ隔離", key=f"ng_{item_id}"):
@@ -241,12 +248,16 @@ with tab2:
                 st.rerun()
 
 # ==============================================================================
-# タブ 3: USB 搬出 ＆ クリーンアップ
+# ステップ 4: USB 搬出・完了
 # ==============================================================================
-with tab3:
-    st.subheader("承認済み安全データ（04_CleanData）の USB 搬出")
+with tab4:
+    st.subheader("ステップ 4：承認済みデータを USB へ書き出し、作業を完了する")
+    if st.button("🔄 USB の接続状態を再確認", key="refresh_usb_export"):
+        st.rerun()
+
     clean_files = list_clean_files()
     if clean_files:
+        st.write(f"搬出対象ファイル（**{len(clean_files)} 件**）:")
         for cf in clean_files:
             st.write(f"- 📄 `{cf.name}` ({cf.stat().st_size} bytes)")
 
@@ -263,9 +274,9 @@ with tab3:
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 for cf in clean_files:
                     shutil.copy2(cf, dest_dir / cf.name)
-                st.success(f"{len(clean_files)} 件を `{dest_dir}` へ書き出しました。サイドバーのUSB右クリック➔「取り外し」で抜去してください。")
+                st.success(f"{len(clean_files)} 件を `{dest_dir}` へ書き出しました。サイドバーの USB アイコン右クリック ➔「取り外し」で抜去してください。")
         else:
-            st.info("書き出し先 USB が見つかりません。")
+            st.info("書き出し先の USB（`DATA/` フォルダ付き）が検出されていません。USB を挿入して上の「🔄 USB の接続状態を再確認」を押してください。")
 
         st.divider()
         if st.button("🧹 搬出完了後に Ubuntu 本体の 04_CleanData を消去する"):
@@ -274,7 +285,7 @@ with tab3:
             st.success("Ubuntu 側の `04_CleanData` を消去しました。")
             st.rerun()
     else:
-        st.info("`04_CleanData` にファイルはありません。")
+        st.info("`04_CleanData` に搬出待ちファイルはありません。")
 
     error_files = list_error_files()
     if error_files:
@@ -299,9 +310,9 @@ with tab3:
                 st.rerun()
 
 # ==============================================================================
-# タブ 4: 地元辞書 ＆ 監査ログ
+# 管理: 地元辞書・監査ログ
 # ==============================================================================
-with tab4:
+with tab5:
     col_dict, col_log = st.columns([1, 2])
     with col_dict:
         st.subheader("📖 地元辞書（カスタム登録）")
