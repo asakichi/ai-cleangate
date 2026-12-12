@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=安全にシャットダウン
+Comment=確認ダイアログを表示して PC をシャットダウンします
+Exec=gnome-session-quit --power-off
+Icon=system-shutdown
+Terminal=false
+Categories=System;
+StartupNotify=true

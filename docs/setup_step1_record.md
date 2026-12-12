@@ -48,6 +48,10 @@
   - Ubuntu ローカル側フォルダ：`01_RawData/`・`02_Processing/`・`03_Anonymized/`・`04_CleanData/`・`05_Error_Files/`
   - オフラインコード更新手法：`git bundle`（認証情報レス）または直接コピー（`UPDATE/` フォルダ分離）
 
+### 2.5 デスクトップ操作性・運用補助（サイドバーアイコン設置）
+- USB の安全な取り外しは Ubuntu 標準の「右クリック ➔ 取り外し」を利用。
+- 誤操作防止の確認ダイアログ付きで PC を終了できる「安全にシャットダウン」アイコン（`gnome-session-quit --power-off`）を [cleangate-shutdown.desktop](../scripts/desktop/cleangate-shutdown.desktop) として作成し、[install-desktop-shortcuts.sh](../scripts/install-desktop-shortcuts.sh)（および `gsettings set org.gnome.shell favorite-apps`）によりサイドバーへ設置完了。
+
 ---
 
 ## 3. Step 1 成果物一覧（リポジトリ内）
@@ -57,6 +61,8 @@
 - [docs/setup_step1_record.md](setup_step1_record.md)（本ファイル）
 - [scripts/cleangate-airgap.sh](../scripts/cleangate-airgap.sh)
 - [scripts/reload-touchpad.service](../scripts/reload-touchpad.service)
+- [scripts/desktop/cleangate-shutdown.desktop](../scripts/desktop/cleangate-shutdown.desktop)
+- [scripts/install-desktop-shortcuts.sh](../scripts/install-desktop-shortcuts.sh)
 
 ---
 
