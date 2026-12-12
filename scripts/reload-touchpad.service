@@ -1,0 +1,10 @@
+[Unit]
+Description=Reload i2c_hid_acpi for FTCS1000 TouchPad
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'modprobe -r i2c_hid_acpi && sleep 1 && modprobe i2c_hid_acpi'
+
+[Install]
+WantedBy=multi-user.target

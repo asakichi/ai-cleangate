@@ -1,0 +1,71 @@
+# AI CleanGate セットアップ記録：Step 1（評価環境構築・ハードニング・運用基盤整備）
+
+本ドキュメントは、AI CleanGate 評価検証機（iiyama `NS70MU` / Ubuntu Desktop 26.04.1 LTS）における **セットアップ Step 1** の完了記録である。
+続く MVP（最小試作）の構築・オフライン評価は **セットアップ Step 2** として記録する。
+
+---
+
+## 1. 対象環境・前提
+
+- **評価検証機**: MouseComputer（iiyama）`NS70MU`（Core i7-1165G7 / RAM 32.0 GB / NVMe SSD 512GB）
+- **OS**: Ubuntu Desktop 26.04.1 LTS（LVM + LUKS パスフレーズ暗号化、BIOS ネットワークブート無効化済み）
+- **構築方針**: **案 A（オンライン先行）** — パッケージおよび日本語 NER モデルを先行導入した上で、自動更新停止・通信完全遮断（エアギャップ化）を実施。
+- **参照ドキュメント**:
+  - [ubuntu_install_guide.md](ubuntu_install_guide.md)
+  - [handover_20261212.md](handover_20261212.md)
+  - [data_exchange_spec.md](data_exchange_spec.md)
+
+---
+
+## 2. Step 1 完了事項（実機確認済み）
+
+### 2.1 タッチパッド（`FTCS1000:00 2808:0102`）2 本指スクロール安定化
+- `hid-multitouch` にバインドされているものの、起動時等の初期化タイミングで 2 本指スクロールが外れる特性を確認。
+- `gsettings` 設定（`two-finger-scrolling-enabled true` / `edge-scrolling-enabled false`）に加え、起動時に `i2c_hid_acpi` を再読み込みする [reload-touchpad.service](../scripts/reload-touchpad.service) を `/etc/systemd/system/reload-touchpad.service` に配置・有効化。
+- **確認結果**: 再起動後も 2 本指スクロールが正常動作することを確認済み。
+
+### 2.2 評価環境パッケージ・日本語 NER モデルの導入
+- **OS パッケージ（`apt`）**:
+  - `git`, `curl`, `wget`, `build-essential`, `python3-venv`, `python3-pip`, `python3-dev`, `sqlite3`, `libinput-tools`, `exfatprogs`, `dos2unix`（`universe` 有効化後に導入）
+- **Python 仮想環境（`~/ai-cleangate/.venv`）**:
+  - `presidio-analyzer`, `presidio-anonymizer`, `spacy`, `streamlit`, `python-docx`, `openpyxl`, `pypdf`, `pytest`
+  - 日本語 NER モデル `ja_core_news_md` を導入し、`spacy.load('ja_core_news_md')` ➔ `OK: core_news_md` を確認済み。
+
+### 2.3 エアギャップ・自動更新停止切り替えスクリプトの導入
+- 評価検証機でのメンテナンス性と厳格な遮断を両立するため、切り替えスクリプト [cleangate-airgap.sh](../scripts/cleangate-airgap.sh) を `/usr/local/sbin/cleangate-airgap` に設置。
+- 主な機能：
+  - `sudo cleangate-airgap on`：`rfkill block all`、自動更新タイマー・ネットワーク系サービスの停止＆マスク、通信カーネルモジュール（`iwlwifi` / `btusb` / `r8169` / `e1000e` 等）の blacklist 化、`initramfs` 更新
+  - `sudo cleangate-airgap off`：オンライン検証モードへの復帰
+  - `sudo cleangate-airgap status`：現在の遮断状態・`ip -br addr`・`lsmod`・各サービス状態の確認
+- **確認結果**: `sudo cleangate-airgap on` 実行および `sudo reboot` 後、エアギャップ ON 状態を確認済み。
+
+### 2.4 Windows ⇔ Ubuntu データ受け渡し・コード更新仕様の策定
+- [.gitattributes](../.gitattributes) を追加し、テキストファイル・スクリプトの改行コードを `LF` に統一。
+- [data_exchange_spec.md](data_exchange_spec.md) を作成し、以下を規定：
+  - 媒体フォーマット：`exFAT`、文字コード：`UTF-8（BOM なし）`、改行コード：`LF`
+  - Ubuntu 26.04 実機での USB マウント先：`/run/media/$USER/` 配下（実機確認済み）
+  - USB メモリ側フォルダ（最小構成）：`DATA/01_RawData/`・`DATA/04_CleanData/`
+  - Ubuntu ローカル側フォルダ：`01_RawData/`・`02_Processing/`・`03_Anonymized/`・`04_CleanData/`・`05_Error_Files/`
+  - オフラインコード更新手法：`git bundle`（認証情報レス）または直接コピー（`UPDATE/` フォルダ分離）
+
+---
+
+## 3. Step 1 成果物一覧（リポジトリ内）
+
+- [.gitattributes](../.gitattributes)
+- [docs/data_exchange_spec.md](data_exchange_spec.md)
+- [docs/setup_step1_record.md](setup_step1_record.md)（本ファイル）
+- [scripts/cleangate-airgap.sh](../scripts/cleangate-airgap.sh)
+- [scripts/reload-touchpad.service](../scripts/reload-touchpad.service)
+
+---
+
+## 4. 次回作業：セットアップ Step 2（予定）
+
+1. **最小試作（MVP）の実装**（仕様書 8.2.4 準拠）
+   - `DATA/01_RawData` 〜 `05_Error_Files` に対応した匿名化エンジン（Presidio + `ja_core_news_md` + 正規表現・地元辞書）
+   - 別方式による出力前再検査、SQLite 監査ログ、Streamlit ローカル Web UI
+2. **オフライン搬入・実機動作確認**
+   - `git bundle`（または USB コピー）により、`cleangate-airgap on` のまま評価機へ MVP を搬入し動作検証
+3. **日本語ダミーデータでの精度・速度評価**
+   - 検出漏れ率・誤検出率・CPU 処理時間の測定（仕様書 8.2.5 / 8.2.6）
