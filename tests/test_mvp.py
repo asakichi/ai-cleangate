@@ -76,6 +76,17 @@ def test_rechecker_detects_remaining_pii() -> None:
     assert "REMAINING_HONORIFIC_NAME" in rule_names
     assert any(r.startswith("REMAINING_LOCAL_DICT") for r in rule_names)
 
+    # スペース区切りの氏名・敬称（「山崎剛 様」「山田 太郎 様」）も捕捉し、マスク済みタグ「[PERSON_001] 様」は誤検出しない
+    spaced_dirty = "相談者: 山崎剛 様 / 保護者: 山田 太郎 様 / 確認済み: [PERSON_001] 様"
+    spaced_warns = [
+        w.matched_text
+        for w in recheck_anonymized_text(spaced_dirty, LOCAL_DICT_PATH)
+        if w.rule_name == "REMAINING_HONORIFIC_NAME"
+    ]
+    assert "山崎剛 様" in spaced_warns
+    assert "山田 太郎 様" in spaced_warns
+    assert len(spaced_warns) == 2
+
 
 def test_utf8_no_bom_and_lf_output(tmp_path: Path) -> None:
     out_file = tmp_path / "sample.txt"
