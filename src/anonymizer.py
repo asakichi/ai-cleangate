@@ -125,7 +125,7 @@ class JapaneseAnonymizer:
 
     def _init_presidio(self) -> None:
         try:
-            from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer, RecognizerRegistry
+            from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
             from presidio_analyzer.nlp_engine import NlpEngineProvider
             from presidio_analyzer.predefined_recognizers import SpacyRecognizer
         except ImportError:
@@ -145,39 +145,12 @@ class JapaneseAnonymizer:
             spacy_rec = SpacyRecognizer(supported_language="ja")
             registry.add_recognizer(spacy_rec)
 
-            # 日本語正規表現 Recognizer 群を登録
-            for ent_name, regex_str, score in JP_REGEX_PATTERNS:
-                rec = PatternRecognizer(
-                    supported_entity=ent_name,
-                    supported_language="ja",
-                    patterns=[Pattern(name=ent_name.lower(), regex=regex_str, score=score)],
-                )
-                registry.add_recognizer(rec)
-
-            # 地元辞書 Recognizer 群を登録（日本語はスペース区切りが無いため deny_list ではなく正規表現で確実に一致させる）
-            for cat, terms in self.local_dict.items():
-                if terms:
-                    sorted_terms = sorted(terms, key=len, reverse=True)
-                    joined_regex = "|".join(re.escape(t) for t in sorted_terms)
-                    rec = PatternRecognizer(
-                        supported_entity=cat,
-                        supported_language="ja",
-                        patterns=[
-                            Pattern(
-                                name=f"{cat.lower()}_regex",
-                                regex=joined_regex,
-                                score=0.95,
-                            )
-                        ],
-                    )
-                    registry.add_recognizer(rec)
-
             self._analyzer = AnalyzerEngine(
                 nlp_engine=nlp_engine,
                 registry=registry,
                 supported_languages=["ja"],
             )
-            self.engine_mode = "presidio+spacy(ja_core_news_md)"
+            self.engine_mode = "presidio+spacy(ja_core_news_md)+regex+dict"
         except Exception as exc:
             self._analyzer = None
             self.engine_mode = f"regex+dict_fallback({type(exc).__name__})"
@@ -225,7 +198,6 @@ class JapaneseAnonymizer:
                 score_threshold=score_threshold,
             )
             for r in results:
-                # 誤検出しやすい DATE_TIME 等の汎用低スコアを抑制したい場合はここで調整可能
                 raw_matches.append(
                     SpanMatch(
                         start=r.start,
@@ -236,8 +208,9 @@ class JapaneseAnonymizer:
                         source="presidio",
                     )
                 )
-        else:
-            raw_matches.extend(self._detect_with_regex_and_dict(text))
+
+        # 日本語正規表現と地元辞書は Presidio 側の境界制約を受けないよう必ず直接検出して統合する
+        raw_matches.extend(self._detect_with_regex_and_dict(text))
 
         return _resolve_overlaps(raw_matches)
 
