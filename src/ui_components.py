@@ -854,6 +854,16 @@ html, body, [class*="css"] {
     border-left: 4px solid #F59E0B;
     padding-left: 12px;
 }
+.cg-conv-note {
+    font-size: 0.76rem;
+    color: #64748B;
+    margin-top: 3px;
+    padding-left: 2px;
+}
+.cg-conv-note.is-converted {
+    color: #1D4ED8;
+    font-weight: 600;
+}
 
 /* ===== Guides & Notices ===== */
 .cg-guide-warn {
@@ -1083,14 +1093,23 @@ def render_status_badge(status: str) -> str:
     return '<span class="cg-badge cg-badge-auto">✓ 自動チェック済</span>'
 
 
-def render_file_row_label(filename: str, status: str) -> str:
-    """一覧画面の1行（状態バッジ＋ファイル名）を描画する."""
+def render_file_row_label(
+    filename: str,
+    status: str,
+    conversion_summary: str = "",
+    *,
+    converted: bool = False,
+) -> str:
+    """一覧画面の1行（状態バッジ＋ファイル名＋控えめな文字コード・改行変換表示）を描画する."""
     wrap_cls = "cg-row-label cg-row-warn-bar" if status == "warn" else "cg-row-label"
+    conv_text = conversion_summary.strip() or "入力: UTF-8 / LF（変換なし）"
+    conv_cls = "cg-conv-note is-converted" if converted else "cg-conv-note"
     return (
         f'<div class="{wrap_cls}">'
         f"{render_status_badge(status)}"
         f'<span class="cg-row-filename">{html.escape(filename)}</span>'
         "</div>"
+        f'<div class="{conv_cls}">{html.escape(conv_text)}</div>'
     )
 
 

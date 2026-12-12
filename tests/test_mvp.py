@@ -10,7 +10,7 @@ from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger
 from src.config import LOCAL_DICT_PATH, USB_ERROR_DIRNAME, USB_OUTPUT_DIRNAME, DataPaths, find_usb_mounts
 from src.dictionary import LocalDictionary
-from src.loaders import extract_text, write_utf8_lf
+from src.loaders import extract_text, extract_text_with_info, write_utf8_lf
 from src.pipeline import (
     approve_to_clean,
     discard_pending_items,
@@ -369,3 +369,66 @@ def test_fallback_download_discard_quarantine_and_usb_env(tmp_path: Path) -> Non
     assert discard_pending_items(paths) == 1
     assert list_pending_reviews(paths) == []
     assert len(logger.fetch_recent(20)) >= 3
+
+
+def test_sjis_crlf_and_bom_conversion_metadata(tmp_path: Path) -> None:
+    """Shift-JIS / CRLF および UTF-8 BOM からの変換判定・控えめ表示文言を検証."""
+    paths = DataPaths(tmp_path / "LOCAL_DATA")
+    engine = JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=False)
+    logger = AuditLogger(paths.audit_db)
+
+    # 1. Shift-JIS + CRLF
+    sjis_bytes = "担当者: 鈴木一郎\r\n電話: 090-1234-5678\r\n".encode("cp932")
+    o_sjis = ingest_uploaded_file("sjis_crlf.txt", sjis_bytes, engine, logger, paths=paths)
+    assert o_sjis.success
+    assert "Shift-JIS → UTF-8" in o_sjis.conversion_summary
+    assert "CRLF → LF" in o_sjis.conversion_summary
+
+    pending = {it["item_id"]: it for it in list_pending_reviews(paths)}
+    assert pending[o_sjis.item_id]["encoding_converted"] is True
+    assert pending[o_sjis.item_id]["newline_converted"] is True
+    assert "\r" not in pending[o_sjis.item_id]["anonymized_text"]
+
+    # 2. UTF-8 BOM あり + LF
+    bom_file = tmp_path / "bom.txt"
+    bom_file.write_bytes(b"\xef\xbb\xbf" + "テスト行1\nテスト行2\n".encode("utf-8"))
+    info_bom = extract_text_with_info(bom_file)
+    assert info_bom.encoding_converted is True
+    assert info_bom.newline_converted is False
+    assert "UTF-8 (BOM)" in info_bom.conversion_summary
+
+    # 3. 変換なし (UTF-8 BOMなし + LF)
+    clean_file = tmp_path / "clean.txt"
+    write_utf8_lf(clean_file, "テスト行1\nテスト行2\n")
+    info_clean = extract_text_with_info(clean_file)
+    assert info_clean.encoding_converted is False
+    assert info_clean.newline_converted is False
+    assert "変換なし" in info_clean.conversion_summary
+
+
+def test_five_format_sample_files_integrity() -> None:
+    """tests/sample_data の 5 形式サンプルが UTF-8(BOMなし)/LF かつ読み込み可能であることを検証."""
+    sample_dir = Path(__file__).resolve().parent / "sample_data"
+    for name in ("sample_01_consultation.txt", "sample_02_report.csv"):
+        raw = (sample_dir / name).read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf"), f"BOM found in {name}"
+        assert b"\r" not in raw, f"CR found in {name}"
+        raw.decode("utf-8")
+
+    for name in (
+        "sample_01_consultation.txt",
+        "sample_02_report.csv",
+        "sample_03_interview.xlsx",
+        "sample_04_record.docx",
+    ):
+        doc = extract_text_with_info(sample_dir / name)
+        assert doc.text.strip(), f"Empty text extracted from {name}"
+
+    pdf_path = sample_dir / "sample_05_notice.pdf"
+    assert pdf_path.exists() and pdf_path.read_bytes().startswith(b"%PDF-1.4")
+    try:
+        import pypdf  # type: ignore  # noqa: F401
+        pdf_doc = extract_text_with_info(pdf_path)
+        assert "宝塚NPOセンター" in pdf_doc.text
+    except ImportError:
+        pass

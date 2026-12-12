@@ -183,11 +183,15 @@ def show_detail_dialog(
         return
 
     status = _item_status(item)
+    conv_summary = str(item.get("conversion_summary") or "入力: UTF-8 / LF（変換なし）")
+    converted = bool(item.get("encoding_converted") or item.get("newline_converted"))
+    conv_cls = "cg-conv-note is-converted" if converted else "cg-conv-note"
     st.markdown(
-        f'<div class="cg-row-label" style="margin-bottom:6px;">'
+        f'<div class="cg-row-label" style="margin-bottom:2px;">'
         f'{render_status_badge(status)}'
         f'<span style="font-size:1.15rem;font-weight:800;">{html.escape(item["filename"])}</span>'
-        f"</div>",
+        f"</div>"
+        f'<div class="{conv_cls}" style="margin-bottom:8px;">{html.escape(conv_summary)}</div>',
         unsafe_allow_html=True,
     )
 
@@ -396,7 +400,17 @@ def render_list_screen(
             status = _item_status(item)
             col_l, col_r = st.columns([6.5, 1.5], vertical_alignment="center")
             with col_l:
-                st.markdown(render_file_row_label(item["filename"], status), unsafe_allow_html=True)
+                conv_summary = str(item.get("conversion_summary") or "入力: UTF-8 / LF（変換なし）")
+                converted = bool(item.get("encoding_converted") or item.get("newline_converted"))
+                st.markdown(
+                    render_file_row_label(
+                        item["filename"],
+                        status,
+                        conv_summary,
+                        converted=converted,
+                    ),
+                    unsafe_allow_html=True,
+                )
             with col_r:
                 if st.button("詳細", key=f"detail_btn_{item_id}", use_container_width=True):
                     st.session_state[f"edit_{item_id}"] = item["anonymized_text"]

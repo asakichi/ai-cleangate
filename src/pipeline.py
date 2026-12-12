@@ -20,7 +20,7 @@ from src.config import (
     DataPaths,
 )
 from src.dictionary import LocalDictionary
-from src.loaders import DocumentLoadError, extract_text, write_utf8_lf
+from src.loaders import DocumentLoadError, extract_text_with_info, write_utf8_lf
 from src.rechecker import RecheckWarning, recheck_anonymized_text
 
 
@@ -33,6 +33,7 @@ class ProcessOutcome:
     entity_counts: dict[str, int]
     processing_ms: int
     error_message: str = ""
+    conversion_summary: str = ""
 
 
 @dataclass
@@ -195,7 +196,8 @@ def process_raw_file(
 
     try:
         shutil.copy2(raw_path, proc_copy)
-        original_text = extract_text(proc_copy)
+        extracted = extract_text_with_info(proc_copy)
+        original_text = extracted.text
         result = anonymizer.anonymize(original_text, score_threshold=score_threshold)
         warnings = recheck_anonymized_text(result.anonymized_text, anonymizer.dictionary)
 
@@ -212,6 +214,11 @@ def process_raw_file(
             "filename": raw_path.name,
             "file_sha256": file_hash,
             "engine_mode": result.engine_mode,
+            "source_encoding": extracted.source_encoding,
+            "source_newline": extracted.source_newline,
+            "encoding_converted": extracted.encoding_converted,
+            "newline_converted": extracted.newline_converted,
+            "conversion_summary": extracted.conversion_summary,
             "original_text": result.original_text,
             "entity_counts": result.entity_counts,
             "matches": [
@@ -250,7 +257,7 @@ def process_raw_file(
             entity_counts=result.entity_counts,
             recheck_warnings_count=len(warnings),
             processing_ms=elapsed_ms,
-            note=f"engine={result.engine_mode}",
+            note=f"engine={result.engine_mode}; {extracted.conversion_summary}",
         )
         return ProcessOutcome(
             filename=raw_path.name,
@@ -259,6 +266,7 @@ def process_raw_file(
             recheck_warnings=warnings,
             entity_counts=result.entity_counts,
             processing_ms=elapsed_ms,
+            conversion_summary=extracted.conversion_summary,
         )
 
     except (DocumentLoadError, Exception) as exc:

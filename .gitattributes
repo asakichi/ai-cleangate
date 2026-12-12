@@ -19,3 +19,4 @@
 *.pdf  binary
 *.docx binary
 *.xlsx binary
+tests/sample_data/sample_06_sjis_crlf.txt binary
