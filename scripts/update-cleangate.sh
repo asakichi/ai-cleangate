@@ -46,6 +46,11 @@ if command -v dos2unix >/dev/null 2>&1; then
 fi
 chmod +x "$APP_DIR/scripts/"*.sh 2>/dev/null || true
 
+# デスクトップアイコン・ランチャーが設置済みなら最新へ同期
+if [ -d "$HOME/.local/share/applications" ] && [ -f "$APP_DIR/scripts/install-desktop-shortcuts.sh" ]; then
+  bash "$APP_DIR/scripts/install-desktop-shortcuts.sh" >/dev/null 2>&1 || true
+fi
+
 echo "[3/4] 起動中の AI CleanGate (Streamlit) を安全に停止しています..."
 pkill -f "streamlit run.*app\.py" 2>/dev/null || true
 

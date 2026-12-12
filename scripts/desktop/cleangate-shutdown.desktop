@@ -1,9 +1,9 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=安全にシャットダウン
-Comment=確認ダイアログを表示して PC をシャットダウンします
-Exec=gnome-session-quit --power-off
+Name=電源オフ / 再起動
+Comment=電源オフまたは再起動を選択して実行します
+Exec=/home/$USER/.local/bin/cleangate-power-menu.sh
 Icon=system-shutdown
 Terminal=false
 Categories=System;

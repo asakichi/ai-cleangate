@@ -10,19 +10,22 @@ APP_DIR="$HOME/.local/share/applications"
 mkdir -p "$BIN_DIR" "$APP_DIR"
 
 # ランチャー配置
-cp "$SCRIPT_DIR/launch-cleangate-ui.sh" "$BIN_DIR/launch-cleangate-ui.sh"
-if command -v dos2unix >/dev/null 2>&1; then
-  dos2unix "$BIN_DIR/launch-cleangate-ui.sh" >/dev/null 2>&1 || true
-fi
-chmod +x "$BIN_DIR/launch-cleangate-ui.sh"
+for script_name in launch-cleangate-ui.sh cleangate-power-menu.sh; do
+  cp "$SCRIPT_DIR/$script_name" "$BIN_DIR/$script_name"
+  if command -v dos2unix >/dev/null 2>&1; then
+    dos2unix "$BIN_DIR/$script_name" >/dev/null 2>&1 || true
+  fi
+  chmod +x "$BIN_DIR/$script_name"
+done
 
-# .desktop 配置
-sed "s|/home/\$USER|$HOME|g" "$SCRIPT_DIR/desktop/cleangate-ui.desktop" > "$APP_DIR/cleangate-ui.desktop"
-cp "$SCRIPT_DIR/desktop/cleangate-shutdown.desktop" "$APP_DIR/cleangate-shutdown.desktop"
-if command -v dos2unix >/dev/null 2>&1; then
-  dos2unix "$APP_DIR/cleangate-ui.desktop" "$APP_DIR/cleangate-shutdown.desktop" >/dev/null 2>&1 || true
-fi
-chmod +x "$APP_DIR/cleangate-ui.desktop" "$APP_DIR/cleangate-shutdown.desktop"
+# .desktop 配置（$HOME 展開）
+for desk_name in cleangate-ui.desktop cleangate-shutdown.desktop; do
+  sed "s|/home/\$USER|$HOME|g" "$SCRIPT_DIR/desktop/$desk_name" > "$APP_DIR/$desk_name"
+  if command -v dos2unix >/dev/null 2>&1; then
+    dos2unix "$APP_DIR/$desk_name" >/dev/null 2>&1 || true
+  fi
+  chmod +x "$APP_DIR/$desk_name"
+done
 
 # GNOME Dock（お気に入り）へ追加
 python3 - << 'PYEOF'
@@ -46,4 +49,4 @@ subprocess.run(
 print("Dock updated:", cur)
 PYEOF
 
-echo "[完了] サイドバー（Dock）に「AI CleanGate」と「安全にシャットダウン」を登録しました。"
+echo "[完了] サイドバー（Dock）に「AI CleanGate」と「電源オフ / 再起動」を登録しました。"
