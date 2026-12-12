@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=AI CleanGate
+Comment=オフライン匿名化・安全化ゲートウェイを起動します
+Exec=/home/$USER/.local/bin/launch-cleangate-ui.sh
+Icon=security-high
+Terminal=false
+Categories=Office;Utility;
+StartupNotify=true
