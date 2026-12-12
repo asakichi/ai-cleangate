@@ -15,6 +15,8 @@ from src.config import (
     DEFAULT_PATHS,
     LOCAL_DICT_PATH,
     SUPPORTED_EXTENSIONS,
+    USB_ERROR_DIRNAME,
+    USB_OUTPUT_DIRNAME,
     DataPaths,
 )
 from src.dictionary import LocalDictionary
@@ -31,6 +33,14 @@ class ProcessOutcome:
     entity_counts: dict[str, int]
     processing_ms: int
     error_message: str = ""
+
+
+@dataclass
+class ExportSummary:
+    exported_count: int
+    dest_dir: Path
+    exported_names: list[str]
+    deleted_source_count: int = 0
 
 
 def _meta_path(item_id: str, paths: DataPaths) -> Path:
@@ -57,7 +67,7 @@ def list_raw_files(paths: DataPaths = DEFAULT_PATHS) -> list[Path]:
 
 
 def list_pending_reviews(paths: DataPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
-    """03_Anonymized にあり、目視確認待ちのアイテム一覧を返す."""
+    """03_Anonymized にあり、確認・保存待ちのアイテム一覧を返す."""
     paths.ensure_dirs()
     items: list[dict[str, Any]] = []
     for meta_file in sorted(paths.processing.glob("*.meta.json")):
@@ -66,8 +76,14 @@ def list_pending_reviews(paths: DataPaths = DEFAULT_PATHS) -> list[dict[str, Any
         anon_file = _anonymized_path(item_id, paths)
         if anon_file.exists():
             data["anonymized_text"] = anon_file.read_text(encoding="utf-8")
+            data.setdefault("reviewed", False)
             items.append(data)
     return items
+
+
+def item_needs_attention(item: dict[str, Any]) -> bool:
+    """警告が残っており、かつ人間による確認OKがまだ完了していないかを判定する."""
+    return bool(item.get("recheck_warnings")) and not bool(item.get("reviewed", False))
 
 
 def list_clean_files(paths: DataPaths = DEFAULT_PATHS) -> list[Path]:
@@ -217,6 +233,7 @@ def process_raw_file(
                 }
                 for w in warnings
             ],
+            "reviewed": False,
         }
         write_utf8_lf(_meta_path(item_id, paths), json.dumps(meta, ensure_ascii=False, indent=2))
 
@@ -358,3 +375,259 @@ def quarantine_item(
         status="NG_QUARANTINED",
         note=reason,
     )
+
+
+# ==============================================================================
+# シンプル UI 用パイプライン（フォルダ不問・即時匿名化・詳細再編集・一括出力）
+# ==============================================================================
+def ingest_uploaded_file(
+    filename: str,
+    data: bytes,
+    anonymizer: JapaneseAnonymizer,
+    logger: AuditLogger,
+    *,
+    score_threshold: float = 0.5,
+    paths: DataPaths = DEFAULT_PATHS,
+) -> ProcessOutcome:
+    """画面から投入されたファイル（バイト列）をローカル作業領域へ受け取り、即座に匿名化・再検査する."""
+    paths.ensure_dirs()
+    safe_name = Path(filename).name
+    if not safe_name or safe_name in {".", ".."}:
+        safe_name = "uploaded.txt"
+    raw_dest = paths.raw / safe_name
+    raw_dest.write_bytes(data)
+    return process_raw_file(raw_dest, anonymizer, logger, score_threshold=score_threshold, paths=paths)
+
+
+def save_item_review(
+    item_id: str,
+    edited_text: str,
+    *,
+    local_dict_source: Path | LocalDictionary = LOCAL_DICT_PATH,
+    paths: DataPaths = DEFAULT_PATHS,
+) -> list[RecheckWarning]:
+    """詳細ウィンドウでの確認・手動修正内容を保存し、確認済フラグを立てる（保存前なら再編集可能）."""
+    meta_file = _meta_path(item_id, paths)
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    warnings = recheck_anonymized_text(edited_text, local_dict_source)
+
+    write_utf8_lf(_anonymized_path(item_id, paths), edited_text)
+    meta["recheck_warnings"] = [
+        {
+            "rule_name": w.rule_name,
+            "matched_text": w.matched_text,
+            "message": w.message,
+        }
+        for w in warnings
+    ]
+    meta["reviewed"] = True
+    write_utf8_lf(meta_file, json.dumps(meta, ensure_ascii=False, indent=2))
+    return warnings
+
+
+def _unique_dest_path(dest_dir: Path, orig_filename: str) -> Path:
+    """出力先に同名ファイルがある場合は連番を付与し、上書き事故を防ぐ."""
+    stem = Path(orig_filename).stem or "document"
+    candidate = dest_dir / f"{stem}_安全化.txt"
+    if not candidate.exists():
+        return candidate
+    idx = 2
+    while True:
+        candidate = dest_dir / f"{stem}_安全化_{idx}.txt"
+        if not candidate.exists():
+            return candidate
+        idx += 1
+
+
+def delete_matching_usb_sources(
+    usb_mount: Path,
+    targets: list[tuple[str, str]],
+) -> int:
+    """USB 内から (ファイル名, SHA-256) が完全一致する元ファイルのみを安全に削除する."""
+    if not targets or not usb_mount.is_dir():
+        return 0
+
+    target_map: dict[str, set[str]] = {}
+    for fname, sha in targets:
+        if fname and sha:
+            target_map.setdefault(fname, set()).add(sha)
+    if not target_map:
+        return 0
+
+    excluded_dirs = {USB_OUTPUT_DIRNAME, USB_ERROR_DIRNAME, "04_CleanData", "05_Error_Files"}
+    deleted = 0
+
+    def _walk(directory: Path) -> None:
+        nonlocal deleted
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                if entry.name in excluded_dirs:
+                    continue
+                _walk(entry)
+            elif entry.is_file() and entry.name in target_map:
+                try:
+                    if compute_sha256(entry) in target_map[entry.name]:
+                        entry.unlink(missing_ok=True)
+                        deleted += 1
+                except OSError:
+                    continue
+
+    _walk(usb_mount)
+    return deleted
+
+
+def finalize_and_export_to_usb(
+    usb_mount: Path,
+    logger: AuditLogger,
+    *,
+    local_dict_source: Path | LocalDictionary = LOCAL_DICT_PATH,
+    delete_usb_source: bool = False,
+    paths: DataPaths = DEFAULT_PATHS,
+) -> ExportSummary:
+    """確認待ちアイテムを一括承認して USB/安全化済み へ書き出し、ローカル一時データを消去する."""
+    paths.ensure_dirs()
+    dest_dir = usb_mount / USB_OUTPUT_DIRNAME
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    pending = list_pending_reviews(paths)
+    exported_names: list[str] = []
+    source_targets: list[tuple[str, str]] = []
+
+    for item in pending:
+        item_id = item["item_id"]
+        orig_filename = item["filename"]
+        final_text = item["anonymized_text"]
+        reviewed_tag = "manual" if item.get("reviewed") else "auto"
+
+        warnings = recheck_anonymized_text(final_text, local_dict_source)
+        out_path = _unique_dest_path(dest_dir, orig_filename)
+        write_utf8_lf(out_path, final_text)
+        exported_names.append(out_path.name)
+        source_targets.append((orig_filename, item.get("file_sha256", "")))
+
+        # ローカル一時データと元ファイルコピーを完全消去
+        _anonymized_path(item_id, paths).unlink(missing_ok=True)
+        (paths.processing / orig_filename).unlink(missing_ok=True)
+        _meta_path(item_id, paths).unlink(missing_ok=True)
+
+        logger.log_event(
+            filename=orig_filename,
+            file_sha256=item.get("file_sha256", ""),
+            action="APPROVE",
+            status="APPROVED_WITH_WARN" if warnings else "APPROVED",
+            entity_counts=item.get("entity_counts", {}),
+            recheck_warnings_count=len(warnings),
+            note=f"output={out_path.name};review={reviewed_tag}",
+        )
+
+    # 旧フロー等で 04_CleanData に残っていたファイルがあれば併せて搬出・消去
+    for cf in list_clean_files(paths):
+        dest_file = dest_dir / cf.name
+        if dest_file.exists():
+            dest_file = _unique_dest_path(dest_dir, cf.name)
+        shutil.copy2(cf, dest_file)
+        cf.unlink(missing_ok=True)
+        exported_names.append(dest_file.name)
+
+    deleted_src = 0
+    if delete_usb_source and source_targets:
+        deleted_src = delete_matching_usb_sources(usb_mount, source_targets)
+
+    return ExportSummary(
+        exported_count=len(exported_names),
+        dest_dir=dest_dir,
+        exported_names=exported_names,
+        deleted_source_count=deleted_src,
+    )
+
+
+def finalize_and_collect_downloads(
+    logger: AuditLogger,
+    *,
+    local_dict_source: Path | LocalDictionary = LOCAL_DICT_PATH,
+    paths: DataPaths = DEFAULT_PATHS,
+) -> list[tuple[str, bytes]]:
+    """USB 未接続時のフォールバック: 一括承認してダウンロード用 (ファイル名, UTF-8バイト列) を返す."""
+    paths.ensure_dirs()
+    pending = list_pending_reviews(paths)
+    results: list[tuple[str, bytes]] = []
+    used_names: set[str] = set()
+
+    for item in pending:
+        item_id = item["item_id"]
+        orig_filename = item["filename"]
+        final_text = item["anonymized_text"]
+        reviewed_tag = "manual" if item.get("reviewed") else "auto"
+
+        warnings = recheck_anonymized_text(final_text, local_dict_source)
+        normalized = final_text.replace("\r\n", "\n").replace("\r", "\n")
+
+        stem = Path(orig_filename).stem or "document"
+        out_name = f"{stem}_安全化.txt"
+        idx = 2
+        while out_name in used_names:
+            out_name = f"{stem}_安全化_{idx}.txt"
+            idx += 1
+        used_names.add(out_name)
+
+        results.append((out_name, normalized.encode("utf-8")))
+
+        _anonymized_path(item_id, paths).unlink(missing_ok=True)
+        (paths.processing / orig_filename).unlink(missing_ok=True)
+        _meta_path(item_id, paths).unlink(missing_ok=True)
+
+        logger.log_event(
+            filename=orig_filename,
+            file_sha256=item.get("file_sha256", ""),
+            action="APPROVE",
+            status="APPROVED_WITH_WARN" if warnings else "APPROVED",
+            entity_counts=item.get("entity_counts", {}),
+            recheck_warnings_count=len(warnings),
+            note=f"download={out_name};review={reviewed_tag}",
+        )
+
+    return results
+
+
+def export_quarantined_to_usb_root(
+    usb_mount: Path,
+    *,
+    paths: DataPaths = DEFAULT_PATHS,
+) -> tuple[int, Path]:
+    """ローカル 05_Error_Files の隔離ファイルを USB/要確認_隔離 へ書き出す."""
+    err_files = list_error_files(paths)
+    dest_dir = usb_mount / USB_ERROR_DIRNAME
+    if not err_files:
+        return 0, dest_dir
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for ef in err_files:
+        shutil.copy2(ef, dest_dir / ef.name)
+    return len(err_files), dest_dir
+
+
+def discard_pending_items(paths: DataPaths = DEFAULT_PATHS) -> int:
+    """保存前の処理待ち一時ファイル（生データ・仮匿名化・メタ）を破棄して初期状態へ戻す."""
+    paths.ensure_dirs()
+    count = 0
+    for meta_file in list(paths.processing.glob("*.meta.json")):
+        try:
+            data = json.loads(meta_file.read_text(encoding="utf-8"))
+            item_id = data.get("item_id", "")
+            orig_filename = data.get("filename", "")
+            if item_id:
+                _anonymized_path(item_id, paths).unlink(missing_ok=True)
+            if orig_filename:
+                (paths.processing / orig_filename).unlink(missing_ok=True)
+            meta_file.unlink(missing_ok=True)
+            count += 1
+        except OSError:
+            continue
+    for rf in list_raw_files(paths):
+        rf.unlink(missing_ok=True)
+    return count

@@ -3,25 +3,40 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger
-from src.config import LOCAL_DICT_PATH, DataPaths
+from src.config import LOCAL_DICT_PATH, USB_ERROR_DIRNAME, USB_OUTPUT_DIRNAME, DataPaths, find_usb_mounts
 from src.dictionary import LocalDictionary
 from src.loaders import extract_text, write_utf8_lf
 from src.pipeline import (
     approve_to_clean,
+    discard_pending_items,
     export_clean_to_usb,
     export_errors_to_usb,
+    export_quarantined_to_usb_root,
+    finalize_and_collect_downloads,
+    finalize_and_export_to_usb,
     import_from_usb,
+    ingest_uploaded_file,
+    item_needs_attention,
     list_clean_files,
+    list_pending_reviews,
     list_raw_files,
     process_raw_file,
     quarantine_item,
+    save_item_review,
 )
 from src.rechecker import recheck_anonymized_text
-from src.ui_components import render_highlighted_anonymized, render_highlighted_original, render_stepper
+from src.ui_components import (
+    render_complete_card,
+    render_file_row_label,
+    render_highlighted_anonymized,
+    render_highlighted_original,
+    render_stepper,
+)
 
 
 def test_regex_and_local_dict_anonymization() -> None:
@@ -193,3 +208,164 @@ def test_ui_highlight_escapes_html_and_marks_entities() -> None:
     assert "cg-hl-masked" in anon_html
     assert "cg-hl-danger" in anon_html
     assert "&lt;tag&gt;" in anon_html
+
+    row_html = render_file_row_label("報告<1>.txt", "warn")
+    assert "要確認" in row_html
+    assert "&lt;1&gt;" in row_html
+
+    done_html = render_complete_card(2, "USB / 安全化済み", deleted_src=1)
+    assert "保存しました" in done_html
+    assert "2件" in done_html
+    assert "1 件" in done_html
+
+
+def test_minimal_ingest_review_reedit_and_folder_free_usb_export(tmp_path: Path) -> None:
+    """ドロップ投入 ➔ 詳細確認・再修正 ➔ フォルダ不問 USB 出力の一貫フローを検証."""
+    paths = DataPaths(tmp_path / "LOCAL_DATA")
+    usb_mount = tmp_path / "PLAIN_USB"
+    usb_mount.mkdir()  # DATA/ フォルダは一切作らない
+
+    engine = JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=False)
+    logger = AuditLogger(paths.audit_db)
+
+    # 1. 警告が出るファイル（敬称付き人名が残存）と自動PASSファイルの2件を投入
+    o1 = ingest_uploaded_file(
+        "相談記録.txt",
+        "同席した 佐藤さん に連絡: 090-1234-5678".encode("utf-8"),
+        engine,
+        logger,
+        paths=paths,
+    )
+    o2 = ingest_uploaded_file(
+        "議事録.txt",
+        "場所: 宝塚NPOセンター / 電話: 080-5555-6666".encode("utf-8"),
+        engine,
+        logger,
+        paths=paths,
+    )
+    assert o1.success and o2.success
+
+    pending = {it["item_id"]: it for it in list_pending_reviews(paths)}
+    assert item_needs_attention(pending[o1.item_id]) is True
+    assert item_needs_attention(pending[o2.item_id]) is False
+
+    # 2. 詳細ウィンドウで手動修正 ➔ 確認OK（警告解消）
+    warns = save_item_review(
+        o1.item_id,
+        "同席した [PERSON_001] に連絡: [JP_PHONE_001]",
+        local_dict_source=engine.dictionary,
+        paths=paths,
+    )
+    assert warns == []
+
+    # 3. 自動PASSファイルも保存前なら詳細確認・再修正できる
+    save_item_review(
+        o2.item_id,
+        "場所: [LOCAL_FACILITY_001]（目視確認追記） / 電話: [JP_PHONE_001]",
+        local_dict_source=engine.dictionary,
+        paths=paths,
+    )
+
+    pending_after = {it["item_id"]: it for it in list_pending_reviews(paths)}
+    assert item_needs_attention(pending_after[o1.item_id]) is False
+    assert pending_after[o1.item_id]["reviewed"] is True
+    assert "目視確認追記" in pending_after[o2.item_id]["anonymized_text"]
+
+    # 4. 既存同名ファイルを置いて衝突回避（連番付与）も検証
+    out_dir = usb_mount / USB_OUTPUT_DIRNAME
+    out_dir.mkdir(parents=True)
+    write_utf8_lf(out_dir / "相談記録_安全化.txt", "既存ファイル")
+
+    summary = finalize_and_export_to_usb(
+        usb_mount,
+        logger,
+        local_dict_source=engine.dictionary,
+        delete_usb_source=False,
+        paths=paths,
+    )
+    assert summary.exported_count == 2
+    assert summary.dest_dir == out_dir
+    assert (out_dir / "相談記録_安全化.txt").read_text(encoding="utf-8") == "既存ファイル"
+    assert (out_dir / "相談記録_安全化_2.txt").exists()
+    assert "目視確認追記" in (out_dir / "議事録_安全化.txt").read_text(encoding="utf-8")
+    # 保存後はローカル一時ファイルが完全消去されていること
+    assert list_pending_reviews(paths) == []
+
+
+def test_usb_source_auto_delete_requires_exact_hash_match(tmp_path: Path) -> None:
+    """元ファイル自動削除ON時、同名かつSHA-256一致ファイルのみが削除されることを検証."""
+    paths = DataPaths(tmp_path / "LOCAL_DATA")
+    usb_mount = tmp_path / "USB_ROOT"
+    sub_match = usb_mount / "2026案件"
+    sub_other = usb_mount / "別案件"
+    sub_match.mkdir(parents=True)
+    sub_other.mkdir(parents=True)
+
+    source_bytes = "電話: 090-7777-8888 / 施設: 逆瀬川駅".encode("utf-8")
+    matched_file = sub_match / "memo.txt"
+    matched_file.write_bytes(source_bytes)
+    same_name_diff_content = sub_other / "memo.txt"
+    same_name_diff_content.write_bytes("別の内容です".encode("utf-8"))
+
+    engine = JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=False)
+    logger = AuditLogger(paths.audit_db)
+
+    out = ingest_uploaded_file("memo.txt", source_bytes, engine, logger, paths=paths)
+    assert out.success
+
+    summary = finalize_and_export_to_usb(
+        usb_mount,
+        logger,
+        local_dict_source=engine.dictionary,
+        delete_usb_source=True,
+        paths=paths,
+    )
+    assert summary.exported_count == 1
+    assert summary.deleted_source_count == 1
+    assert not matched_file.exists()
+    assert same_name_diff_content.exists()
+    assert (usb_mount / USB_OUTPUT_DIRNAME / "memo_安全化.txt").exists()
+
+
+def test_fallback_download_discard_quarantine_and_usb_env(tmp_path: Path) -> None:
+    """ダウンロードフォールバック・やり直し破棄・隔離USB書き出し・USB環境変数検出を検証."""
+    paths = DataPaths(tmp_path / "LOCAL_DATA")
+    usb_mount = tmp_path / "MOCK_USB"
+    usb_mount.mkdir()
+
+    prev_env = os.environ.get("CLEANGATE_USB_ROOT")
+    try:
+        os.environ["CLEANGATE_USB_ROOT"] = str(usb_mount)
+        assert find_usb_mounts() == [usb_mount]
+    finally:
+        if prev_env is None:
+            os.environ.pop("CLEANGATE_USB_ROOT", None)
+        else:
+            os.environ["CLEANGATE_USB_ROOT"] = prev_env
+
+    engine = JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=False)
+    logger = AuditLogger(paths.audit_db)
+
+    # ダウンロードフォールバック
+    o1 = ingest_uploaded_file("dl_test.txt", "連絡先: 090-0000-1111".encode("utf-8"), engine, logger, paths=paths)
+    assert o1.success
+    downloads = finalize_and_collect_downloads(logger, local_dict_source=engine.dictionary, paths=paths)
+    assert len(downloads) == 1
+    assert downloads[0][0] == "dl_test_安全化.txt"
+    assert b"090-0000-1111" not in downloads[0][1]
+    assert list_pending_reviews(paths) == []
+
+    # 隔離 ➔ USB/要確認_隔離 へ書き出し
+    o2 = ingest_uploaded_file("ng_case.txt", "担当: 山田太郎さん".encode("utf-8"), engine, logger, paths=paths)
+    quarantine_item(o2.item_id, "テスト隔離", logger, paths=paths)
+    cnt, err_dest = export_quarantined_to_usb_root(usb_mount, paths=paths)
+    assert cnt == 3
+    assert err_dest == usb_mount / USB_ERROR_DIRNAME
+    assert (err_dest / f"{o2.item_id}_raw.txt").exists()
+
+    # やり直し破棄（隔離ファイルと監査ログは保持）
+    o3 = ingest_uploaded_file("discard_me.txt", "テスト本文".encode("utf-8"), engine, logger, paths=paths)
+    assert o3.success
+    assert discard_pending_items(paths) == 1
+    assert list_pending_reviews(paths) == []
+    assert len(logger.fetch_recent(20)) >= 3

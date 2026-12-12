@@ -73,6 +73,12 @@ SVG_ICONS: dict[str, str] = {
         '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>'
         '<line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>'
     ),
+    "upload": (
+        '<svg width="34" height="34" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
+        '<polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>'
+    ),
 }
 
 MODERN_CSS = """
@@ -693,3 +699,429 @@ def render_legend_chips(entity_counts: dict[str, int]) -> str:
         )
     chips.append("</div>")
     return "".join(chips)
+
+
+# ==============================================================================
+# 極限シンプル UI スタイル・コンポーネント (v0.5+)
+# ==============================================================================
+MINIMAL_CSS = """
+<style>
+/* ===== Base Layout & Chrome Hiding ===== */
+.stApp {
+    background-color: #F8FAFC;
+    color: #0F172A;
+}
+[data-testid="stHeader"],
+[data-testid="stToolbar"],
+[data-testid="stDeployButton"],
+[data-testid="collapsedControl"],
+footer {
+    display: none !important;
+}
+.block-container {
+    padding-top: 1.4rem !important;
+    padding-bottom: 2.5rem !important;
+    max-width: 820px !important;
+}
+html, body, [class*="css"] {
+    font-family: "Noto Sans CJK JP", "Yu Gothic UI", "Meiryo", "Ubuntu", sans-serif;
+    font-size: 16px;
+    color: #0F172A;
+}
+
+/* ===== Minimal Top Bar ===== */
+.cg-min-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 0;
+}
+.cg-min-brand-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: #2563EB;
+    color: #FFFFFF;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+.cg-min-brand-icon svg {
+    width: 20px;
+    height: 20px;
+}
+.cg-min-brand-name {
+    font-size: 1.25rem;
+    font-weight: 800;
+    color: #0F172A;
+    letter-spacing: -0.01em;
+}
+.cg-min-divider {
+    border: none;
+    border-top: 1px solid #E2E8F0;
+    margin: 8px 0 36px 0;
+}
+
+/* ===== Dropzone Hero ===== */
+.cg-drop-hero {
+    text-align: center;
+    padding: 22px 16px 8px 16px;
+}
+.cg-drop-icon {
+    width: 68px;
+    height: 68px;
+    border-radius: 18px;
+    background: #EFF6FF;
+    color: #2563EB;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 14px;
+}
+.cg-drop-title {
+    font-size: 1.45rem;
+    font-weight: 800;
+    color: #0F172A;
+    margin-bottom: 4px;
+}
+.cg-ext-hint {
+    text-align: center;
+    font-size: 0.84rem;
+    color: #94A3B8;
+    letter-spacing: 0.05em;
+    margin-top: 10px;
+    padding-bottom: 12px;
+}
+
+/* File uploader polish */
+[data-testid="stFileUploader"] {
+    padding: 4px 12px;
+}
+[data-testid="stFileUploaderDropzone"] {
+    background: #F8FAFC !important;
+    border: 2px dashed #CBD5E1 !important;
+    border-radius: 16px !important;
+    padding: 28px 20px !important;
+    transition: border-color 0.15s ease, background-color 0.15s ease !important;
+}
+[data-testid="stFileUploaderDropzone"]:hover {
+    border-color: #2563EB !important;
+    background: #EFF6FF !important;
+}
+[data-testid="stFileUploaderDropzoneInstructions"] small {
+    display: none !important;
+}
+
+/* ===== File List Row ===== */
+.cg-row-label {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 40px;
+    flex-wrap: wrap;
+}
+.cg-row-filename {
+    font-size: 1.02rem;
+    font-weight: 700;
+    color: #0F172A;
+    word-break: break-all;
+}
+.cg-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 0.82rem;
+    font-weight: 800;
+    white-space: nowrap;
+}
+.cg-badge-warn {
+    background: #FEF3C7;
+    color: #92400E;
+    border: 1px solid #FCD34D;
+}
+.cg-badge-auto {
+    background: #ECFDF5;
+    color: #065F46;
+}
+.cg-badge-done {
+    background: #D1FAE5;
+    color: #064E3B;
+}
+.cg-row-warn-bar {
+    border-left: 4px solid #F59E0B;
+    padding-left: 12px;
+}
+
+/* ===== Guides & Notices ===== */
+.cg-guide-warn {
+    text-align: center;
+    font-size: 0.94rem;
+    font-weight: 700;
+    color: #92400E;
+    margin: 6px 0 10px 0;
+}
+.cg-dest-note {
+    text-align: center;
+    font-size: 0.86rem;
+    color: #64748B;
+    margin-top: 6px;
+}
+.cg-error-strip {
+    background: #FEF2F2;
+    border: 1px solid #FECACA;
+    color: #991B1B;
+    border-radius: 12px;
+    padding: 10px 14px;
+    font-size: 0.9rem;
+    font-weight: 600;
+    margin-bottom: 14px;
+}
+
+/* ===== Complete Card ===== */
+.cg-done-wrap {
+    text-align: center;
+    padding: 28px 16px 18px 16px;
+}
+.cg-done-circle {
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    background: #D1FAE5;
+    color: #059669;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 14px;
+}
+.cg-done-circle svg {
+    width: 36px;
+    height: 36px;
+}
+.cg-done-title {
+    font-size: 1.55rem;
+    font-weight: 800;
+    color: #0F172A;
+    margin-bottom: 10px;
+}
+.cg-done-dest {
+    display: inline-block;
+    background: #F1F5F9;
+    color: #475569;
+    padding: 6px 18px;
+    border-radius: 999px;
+    font-size: 0.92rem;
+    font-weight: 700;
+}
+.cg-done-sub {
+    font-size: 0.86rem;
+    color: #64748B;
+    margin-top: 10px;
+}
+
+/* ===== Shared Highlight / Modal Styles ===== */
+.cg-chip-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 8px 0 12px 0;
+}
+.cg-file-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: #1E293B;
+}
+.cg-warn-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #FEF2F2;
+    border: 1px solid #FCA5A5;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: #991B1B;
+}
+.cg-preview-box {
+    background: #F8FAFC;
+    border: 1px solid #CBD5E1;
+    border-radius: 12px;
+    padding: 14px 16px;
+    height: 360px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 0.96rem;
+    line-height: 1.8;
+    color: #0F172A;
+}
+.cg-hl {
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-weight: 700;
+    margin: 0 1px;
+}
+.cg-hl-tag {
+    font-size: 0.7rem;
+    font-weight: 800;
+    opacity: 0.85;
+    margin-left: 4px;
+}
+.cg-hl-danger {
+    background: #FEE2E2;
+    color: #991B1B;
+    border: 1.5px solid #EF4444;
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-weight: 800;
+    margin: 0 1px;
+}
+.cg-hl-masked {
+    background: #E2E8F0;
+    color: #334155;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-weight: 700;
+    font-family: Consolas, monospace;
+    font-size: 0.9em;
+}
+.cg-verdict-pass {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: #ECFDF5;
+    border: 1px solid #6EE7B7;
+    border-radius: 10px;
+    padding: 10px 14px;
+    color: #065F46;
+    font-weight: 700;
+    font-size: 0.92rem;
+    margin: 12px 0;
+}
+.cg-verdict-warn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: #FEF3C7;
+    border: 1px solid #FCD34D;
+    border-radius: 10px;
+    padding: 10px 14px;
+    color: #92400E;
+    font-weight: 700;
+    font-size: 0.92rem;
+    margin: 12px 0;
+}
+
+/* ===== Widget Polish ===== */
+div[data-testid="stVerticalBlockBorderWrapper"] {
+    background: #FFFFFF !important;
+    border-radius: 20px !important;
+    border: 1px solid #E2E8F0 !important;
+    box-shadow: 0 6px 24px rgba(15, 23, 42, 0.04) !important;
+    padding: 14px 18px !important;
+}
+.stButton > button,
+.stDownloadButton > button {
+    border-radius: 11px !important;
+    font-size: 0.98rem !important;
+    font-weight: 700 !important;
+    padding: 0.55rem 1.1rem !important;
+    transition: transform 0.08s ease, box-shadow 0.15s ease !important;
+}
+.stButton > button[kind="primary"] {
+    background-color: #2563EB !important;
+    border-color: #2563EB !important;
+    color: #FFFFFF !important;
+}
+.stButton > button[kind="primary"]:hover {
+    background-color: #1D4ED8 !important;
+    border-color: #1D4ED8 !important;
+}
+.stButton > button:disabled {
+    background-color: #CBD5E1 !important;
+    border-color: #CBD5E1 !important;
+    color: #64748B !important;
+    opacity: 1 !important;
+}
+textarea {
+    font-size: 0.96rem !important;
+    line-height: 1.75 !important;
+    border-radius: 12px !important;
+    background-color: #FFFFFF !important;
+    color: #0F172A !important;
+}
+</style>
+"""
+
+
+def render_minimal_brand() -> str:
+    """左上の極薄ブランド表示."""
+    return (
+        '<div class="cg-min-brand">'
+        f'<div class="cg-min-brand-icon">{SVG_ICONS["shield"]}</div>'
+        '<span class="cg-min-brand-name">AI CleanGate</span>'
+        "</div>"
+    )
+
+
+def render_status_badge(status: str) -> str:
+    """状態バッジ（warn / auto / done）を返す."""
+    if status == "warn":
+        return '<span class="cg-badge cg-badge-warn">⚠️ 要確認</span>'
+    if status == "done":
+        return '<span class="cg-badge cg-badge-done">✓ 確認済</span>'
+    return '<span class="cg-badge cg-badge-auto">✓ 自動チェック済</span>'
+
+
+def render_file_row_label(filename: str, status: str) -> str:
+    """一覧画面の1行（状態バッジ＋ファイル名）を描画する."""
+    wrap_cls = "cg-row-label cg-row-warn-bar" if status == "warn" else "cg-row-label"
+    return (
+        f'<div class="{wrap_cls}">'
+        f"{render_status_badge(status)}"
+        f'<span class="cg-row-filename">{html.escape(filename)}</span>'
+        "</div>"
+    )
+
+
+def render_drop_hero() -> str:
+    """初期画面のドロップ枠ヘッダ."""
+    return (
+        '<div class="cg-drop-hero">'
+        f'<div class="cg-drop-icon">{SVG_ICONS["upload"]}</div>'
+        '<div class="cg-drop-title">ファイルをここへドロップ</div>'
+        "</div>"
+    )
+
+
+def render_complete_card(
+    exported_count: int,
+    dest_label: str,
+    deleted_src: int = 0,
+    *,
+    title: str = "保存しました",
+) -> str:
+    """保存完了画面のメイン表示."""
+    sub_html = (
+        f'<div class="cg-done-sub">USB 内の元ファイル {deleted_src} 件を自動削除しました</div>'
+        if deleted_src > 0
+        else ""
+    )
+    return (
+        '<div class="cg-done-wrap">'
+        f'<div class="cg-done-circle">{SVG_ICONS["check"]}</div>'
+        f'<div class="cg-done-title">{html.escape(title)}</div>'
+        f'<div class="cg-done-dest">{html.escape(dest_label)}（{exported_count}件）</div>'
+        f"{sub_html}"
+        "</div>"
+    )

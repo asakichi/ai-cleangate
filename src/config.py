@@ -6,8 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-APP_VERSION = "0.4.3-mvp"
-BUILD_TIMESTAMP = "2026-12-12 21:05 JST"
+APP_VERSION = "0.5.0-mvp"
+BUILD_TIMESTAMP = "2026-12-12 21:30 JST"
 
 # プロジェクトルート（src/ の親ディレクトリ）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -20,6 +20,10 @@ LOCAL_DICT_PATH = PROJECT_ROOT / "config" / "local_dictionary.json"
 
 # 対応拡張子（MVP 段階）
 SUPPORTED_EXTENSIONS = {".txt", ".csv", ".docx", ".xlsx", ".pdf"}
+
+# USB 保存時の自動作成フォルダ名（フォルダ前提なし・自動生成）
+USB_OUTPUT_DIRNAME = "安全化済み"
+USB_ERROR_DIRNAME = "要確認_隔離"
 
 
 @dataclass(frozen=True)
@@ -79,8 +83,45 @@ def ensure_data_dirs() -> None:
     DEFAULT_PATHS.ensure_dirs()
 
 
+def find_usb_mounts() -> list[Path]:
+    """フォルダ構成を問わず、マウント中の書き込み可能な USB ドライブ一覧を返す.
+
+    環境変数 CLEANGATE_USB_ROOT が指定されている場合はそのディレクトリを優先する。
+    """
+    override = os.environ.get("CLEANGATE_USB_ROOT", "").strip()
+    if override:
+        override_path = Path(override)
+        if override_path.is_dir():
+            return [override_path]
+
+    user = os.environ.get("USER", "")
+    seen: set[Path] = set()
+    candidates: list[Path] = []
+    for base_str in (f"/run/media/{user}", f"/media/{user}"):
+        base = Path(base_str)
+        if not base.is_dir():
+            continue
+        try:
+            mounts = sorted(base.iterdir())
+        except OSError:
+            continue
+        for mount in mounts:
+            if not mount.is_dir() or mount.name.startswith("."):
+                continue
+            try:
+                resolved = mount.resolve()
+            except OSError:
+                resolved = mount
+            if resolved in seen:
+                continue
+            if os.access(mount, os.W_OK):
+                seen.add(resolved)
+                candidates.append(mount)
+    return candidates
+
+
 def find_usb_data_roots() -> list[Path]:
-    """Ubuntu (/run/media/$USER/*, /media/$USER/*) 配下の USB DATA フォルダ候補を探索する."""
+    """後方互換用: Ubuntu (/run/media/$USER/*, /media/$USER/*) 配下の USB DATA フォルダ候補を探索する."""
     user = os.environ.get("USER", "")
     candidates: list[Path] = []
     for base_str in (f"/run/media/{user}", f"/media/{user}"):
