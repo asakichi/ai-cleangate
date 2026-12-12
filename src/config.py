@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-APP_VERSION = "0.2.0-mvp"
-BUILD_TIMESTAMP = "2026-12-12 18:05 JST"
+APP_VERSION = "0.3.0-mvp"
+BUILD_TIMESTAMP = "2026-12-12 18:22 JST"
 
 # プロジェクトルート（src/ の親ディレクトリ）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
