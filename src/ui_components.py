@@ -83,9 +83,12 @@ MODERN_CSS = """
     color: #0F172A;
 }
 .block-container {
-    padding-top: 1.4rem !important;
+    padding-top: 3.2rem !important;
     padding-bottom: 2.5rem !important;
     max-width: 1280px !important;
+}
+[data-testid="stDeployButton"] {
+    display: none !important;
 }
 html, body, [class*="css"] {
     font-family: "Noto Sans CJK JP", "Ubuntu", "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif;
