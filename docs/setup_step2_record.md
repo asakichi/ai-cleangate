@@ -35,7 +35,7 @@
 1. USB を挿してマウント後、バンドルからコードを展開し既存の `~/ai-cleangate/`（`.venv/` 保持）へ反映：
    ```bash
    git clone /run/media/$USER/*/UPDATE/ai-cleangate.bundle ~/ai-cleangate-repo
-   cp -r ~/ai-cleangate-repo/{app.py,src,config,scripts,tests} ~/ai-cleangate/
+   cp -r ~/ai-cleangate-repo/{app.py,src,config,scripts,tests,pyproject.toml} ~/ai-cleangate/
    ```
 2. ユニットテストの実行（`Presidio` + `ja_core_news_md` 含むフル環境確認）：
    ```bash
@@ -53,8 +53,9 @@
 
 ## 3. 実機検証チェックリスト（実施後に記録）
 
-- [ ] `pytest -v tests/test_mvp.py` が評価機 `.venv` 上で全件 PASS する
-- [ ] サイドバーの「AI CleanGate」アイコンクリックで Firefox に画面が表示される
-- [ ] `tests/sample_data/`（`.txt`, `.csv`）を `01_RawData` に入れて匿名化・再検査・目視承認・`04_CleanData` 出力ができる
+- [x] `pytest -v tests/test_mvp.py` が評価機 `.venv` 上で全件 PASS する（5 passed 確認済み）
+- [x] サイドバーの「AI CleanGate」アイコンクリックで Firefox に画面が表示される
+- [x] `tests/sample_data/dummy_consultation_01.txt` の匿名化・再検査 PASS を実機で確認済み（`ae35405` ハイブリッド検出修正後）
+- [ ] `dummy_daily_report.csv` 等の別形式・目視承認 ➔ `04_CleanData` 出力を確認する
 - [ ] USB（`DATA/01_RawData` ➔ `DATA/04_CleanData`）の取込・書き出しが画面上から完結する
 - [ ] 出力ファイルが `UTF-8 (BOM なし)`・`LF` になっている
