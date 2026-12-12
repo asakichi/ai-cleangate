@@ -38,6 +38,7 @@ from src.ui_components import (
     MODERN_CSS,
     SVG_ICONS,
     render_header,
+    render_highlighted_anonymized,
     render_highlighted_original,
     render_legend_chips,
     render_stepper,
@@ -293,6 +294,10 @@ def render_step3_review(
     if legend_html:
         st.markdown(legend_html, unsafe_allow_html=True)
 
+    edit_key = f"edit_{item_id}"
+    if edit_key not in st.session_state:
+        st.session_state[edit_key] = item["anonymized_text"]
+
     left_col, right_col = st.columns(2)
     with left_col:
         st.markdown("**📄 原文（色付き箇所がマスク対象）**")
@@ -302,14 +307,26 @@ def render_step3_review(
         )
 
     with right_col:
-        st.markdown("**🛡️ 匿名化後（不足・誤りがあれば直接修正可）**")
-        edited_text = st.text_area(
-            "匿名化後",
-            value=item["anonymized_text"],
-            height=400,
-            key=f"edit_{item_id}",
-            label_visibility="collapsed",
-        )
+        hdr_l, hdr_r = st.columns([2.2, 1.3])
+        with hdr_l:
+            st.markdown("**🛡️ 匿名化後（赤色＝残存疑い）**")
+        with hdr_r:
+            edit_mode = st.toggle("✏️ 直接修正", value=False, key=f"toggle_edit_{item_id}")
+
+        if edit_mode:
+            edited_text = st.text_area(
+                "匿名化後",
+                height=400,
+                key=edit_key,
+                label_visibility="collapsed",
+            )
+        else:
+            edited_text = st.session_state[edit_key]
+            preview_warnings = recheck_anonymized_text(edited_text, anonymizer.dictionary)
+            st.markdown(
+                render_highlighted_anonymized(edited_text, preview_warnings),
+                unsafe_allow_html=True,
+            )
 
     current_warnings = recheck_anonymized_text(edited_text, anonymizer.dictionary)
     if current_warnings:

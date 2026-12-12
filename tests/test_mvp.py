@@ -21,7 +21,7 @@ from src.pipeline import (
     quarantine_item,
 )
 from src.rechecker import recheck_anonymized_text
-from src.ui_components import render_highlighted_original, render_stepper
+from src.ui_components import render_highlighted_anonymized, render_highlighted_original, render_stepper
 
 
 def test_regex_and_local_dict_anonymization() -> None:
@@ -185,3 +185,11 @@ def test_ui_highlight_escapes_html_and_marks_entities() -> None:
     )
     assert "is-recommended" in stepper_html
     assert "3 件" in stepper_html
+
+    anon_html = render_highlighted_anonymized(
+        "担当: [PERSON_001] / 残存: 090-1234-5678 <tag>",
+        recheck_anonymized_text("担当: [PERSON_001] / 残存: 090-1234-5678 <tag>", LOCAL_DICT_PATH),
+    )
+    assert "cg-hl-masked" in anon_html
+    assert "cg-hl-danger" in anon_html
+    assert "&lt;tag&gt;" in anon_html

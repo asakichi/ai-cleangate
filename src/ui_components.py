@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from typing import Any
 
 # エンティティ種別ごとのハイライト配色（背景色・文字色・表示ラベル）
@@ -410,6 +411,25 @@ html, body, [class*="css"] {
     opacity: 0.85;
     margin-left: 4px;
 }
+.cg-hl-danger {
+    background: #FEE2E2;
+    color: #991B1B;
+    border: 1.5px solid #EF4444;
+    padding: 2px 6px;
+    border-radius: 6px;
+    font-weight: 800;
+    margin: 0 1px;
+}
+.cg-hl-masked {
+    background: #ECFDF5;
+    color: #047857;
+    border: 1px solid #A7F3D0;
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-weight: 700;
+    font-family: monospace;
+    font-size: 0.94em;
+}
 
 /* ===== Recheck Verdict Card ===== */
 .cg-verdict-pass {
@@ -599,6 +619,58 @@ def render_highlighted_original(text: str, matches: list[dict[str, Any]]) -> str
         cursor = end
 
     if cursor < text_len:
+        chunks.append(html.escape(text[cursor:]))
+
+    return f'<div class="cg-preview-box">{"".join(chunks)}</div>'
+
+
+_MASK_TAG_RE = re.compile(r"\[[A-Z0-9_]+_\d{3}\]")
+
+
+def render_highlighted_anonymized(text: str, warnings: list[Any]) -> str:
+    """匿名化後テキストのマスク済みタグを緑系、残存疑い箇所を赤色で強調表示する（XSS 安全）."""
+    if not text:
+        return '<div class="cg-preview-box">(空)</div>'
+
+    # 警告スパンを重複排除して整列（赤強調を最優先）
+    spans: list[tuple[int, int, str, str]] = []
+    for w in sorted(warnings, key=lambda x: (int(getattr(x, "start", 0)), -int(getattr(x, "end", 0)))):
+        s = max(0, min(len(text), int(getattr(w, "start", 0))))
+        e = max(s, min(len(text), int(getattr(w, "end", s))))
+        if e <= s:
+            continue
+        if spans and s < spans[-1][1]:
+            continue
+        spans.append((s, e, "danger", str(getattr(w, "rule_name", "WARN"))))
+
+    # マスク済みタグ [XXX_001] は警告スパンと重ならない部分のみ緑バッジ化
+    all_spans = list(spans)
+    for m in _MASK_TAG_RE.finditer(text):
+        s, e = m.start(), m.end()
+        if any(not (e <= ws or s >= we) for ws, we, _, _ in spans):
+            continue
+        all_spans.append((s, e, "masked", ""))
+
+    all_spans.sort(key=lambda x: x[0])
+
+    chunks: list[str] = []
+    cursor = 0
+    for s, e, kind, label in all_spans:
+        if s < cursor:
+            continue
+        if s > cursor:
+            chunks.append(html.escape(text[cursor:s]))
+        snippet = html.escape(text[s:e])
+        if kind == "danger":
+            chunks.append(
+                f'<mark class="cg-hl-danger">⚠️ {snippet}'
+                f'<span class="cg-hl-tag">要確認</span></mark>'
+            )
+        else:
+            chunks.append(f'<span class="cg-hl-masked">{snippet}</span>')
+        cursor = e
+
+    if cursor < len(text):
         chunks.append(html.escape(text[cursor:]))
 
     return f'<div class="cg-preview-box">{"".join(chunks)}</div>'
