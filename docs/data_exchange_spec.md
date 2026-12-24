@@ -74,30 +74,34 @@ Ubuntu 内のローカル作業ディレクトリ（例：`~/ai-cleangate/DATA/`
 > [!IMPORTANT]
 > 業務データ受け渡し用の領域（`DATA/`）とプログラム更新用ファイルは混同しないよう、別 USB または USB 内の別フォルダ（例：`UPDATE/`）で管理する。
 
-### 手法 A：`git bundle` による履歴付きオフライン同期（推奨）
+### 手法 A：ホワイトリスト配布アーカイブによるオフライン更新（推奨・標準）
 
-Git の変更履歴・差分確認（`git diff` / `git log`）を保ったまま、1 ファイルで安全に同期する手法。
+営業資料・スクリーンショット・開発用スクリプト等を除外し、評価機・本番機に必要なファイルのみを `git archive` で固め、SHA-256 整合性検証付きで安全に同期する標準手法。
 
-1. **Windows 側（開発機）でバンドル作成**：
+1. **Windows 側（開発機）で配布アーカイブ作成**：
    ```powershell
-   # 変更をコミットした状態で実行（例：USB ドライブが E: の場合）
-   git bundle create E:\UPDATE\ai-cleangate.bundle --all
+   # 変更をコミットした状態で実行（接続中の USB を自動検出。ドライブ文字指定や -WithBenchmarks も可）
+   .\cleangate-bundle.bat
    ```
-   ※ 必要に応じて `Get-FileHash E:\UPDATE\ai-cleangate.bundle -Algorithm SHA256` でハッシュ値を確認する。
+   USB の `UPDATE/` フォルダへ以下の 4 ファイルが出力される：
+   - `cleangate-release.tar.gz`（ホワイトリスト配布本体）
+   - `cleangate-release.tar.gz.sha256`（改ざん・破損検知用 SHA-256）
+   - `cleangate-install.sh`（初回導入・初回移行時に USB から直接実行するための最新インストーラ）
+   - `RELEASE_INFO.txt`（ビルド日時・HEAD コミット・同梱ファイル一覧）
 
-2. **Ubuntu 側（安全化 PC）での取り込み**：
-   * **初回のみ（`clone`）**：
+2. **Ubuntu 側（安全化 PC）での取り込み・反映**：
+   * **通常の更新（2 回目以降）**：
+     ```bash
+     bash ~/ai-cleangate/cleangate-install.sh
+     ```
+   * **初回導入・旧方式からの初回移行**：
      ```bash
      # Ubuntu 26.04 実機では /run/media/$USER/ 配下にマウントされる（環境により /media/$USER/）
-     git clone /run/media/$USER/<USB名>/UPDATE/ai-cleangate.bundle ~/ai-cleangate-repo
+     bash /run/media/$USER/<USB名>/UPDATE/cleangate-install.sh
      ```
-   * **2 回目以降の更新（`pull`）**：
-     ```bash
-     cd ~/ai-cleangate-repo
-     git pull /run/media/$USER/<USB名>/UPDATE/ai-cleangate.bundle master
-     ```
+   * 実行内容：SHA-256 自動検証 ➔ `.venv/`・`DATA/`・既存 `config/local_dictionary.json` を保護しつつ `src/`・`scripts/`・`tests/` をクリーン同期 ➔ 権限・改行コード整備・Dock 同期 ➔ Streamlit 停止 ➔ `pytest` 実行 ➔ タッチパッド変更検知時の反映案内。
 
-### 手法 B：コードフォルダの直接コピー（簡易方式）
+### 手法 B：コードフォルダの直接コピー（簡易・緊急時）
 
 * USB から Ubuntu 側の作業ディレクトリへ `src/` や `scripts/` などのソースコードのみをコピーする。
 * **注意点**：

@@ -1,39 +1,66 @@
 #!/usr/bin/env bash
-# AI CleanGate 評価機（Ubuntu）用：USB バンドルからのインストール・更新・テスト・タッチパッド反映スクリプト
-# Usage: bash ~/ai-cleangate/cleangate-install.sh
+# AI CleanGate 評価機・本番機（Ubuntu）用：ホワイトリスト配布アーカイブからのインストール・更新・テスト・タッチパッド反映スクリプト
+# Usage:
+#   通常更新: bash ~/ai-cleangate/cleangate-install.sh
+#   初回移行: bash /run/media/$USER/<USB名>/UPDATE/cleangate-install.sh
+#   明示指定: bash ~/ai-cleangate/cleangate-install.sh /path/to/cleangate-release.tar.gz
 
 set -euo pipefail
 
-REPO_DIR="$HOME/ai-cleangate-repo"
 APP_DIR="$HOME/ai-cleangate"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ARCHIVE_NAME="cleangate-release.tar.gz"
+ARCHIVE_PATH="${1:-}"
 
-# 1. USB 内の ai-cleangate.bundle を自動検出
-BUNDLE_PATH=""
-for base in "/run/media/$USER" "/media/$USER"; do
-  if [ -d "$base" ]; then
-    found=$(find "$base" -maxdepth 3 -type f -name "ai-cleangate.bundle" 2>/dev/null | head -n 1 || true)
-    if [ -n "$found" ]; then
-      BUNDLE_PATH="$found"
-      break
-    fi
+# 1. 配布アーカイブの検出（引数 → 同ディレクトリ → USB 自動探索）
+if [ -n "$ARCHIVE_PATH" ]; then
+  if [ ! -f "$ARCHIVE_PATH" ]; then
+    echo "[ERROR] 指定されたアーカイブが見つかりません: $ARCHIVE_PATH" >&2
+    exit 1
   fi
-done
+elif [ -f "$SCRIPT_DIR/$ARCHIVE_NAME" ]; then
+  ARCHIVE_PATH="$SCRIPT_DIR/$ARCHIVE_NAME"
+else
+  for base in "/run/media/$USER" "/media/$USER"; do
+    if [ -d "$base" ]; then
+      found=$(find "$base" -maxdepth 3 -type f -name "$ARCHIVE_NAME" 2>/dev/null | head -n 1 || true)
+      if [ -n "$found" ]; then
+        ARCHIVE_PATH="$found"
+        break
+      fi
+    fi
+  done
+fi
 
-if [ -z "$BUNDLE_PATH" ]; then
-  echo "[ERROR] USB 内に UPDATE/ai-cleangate.bundle が見つかりません。" >&2
-  echo "USB を挿入し、マウントされた状態でもう一度実行してください。" >&2
+if [ -z "$ARCHIVE_PATH" ]; then
+  echo "[ERROR] USB 内に UPDATE/$ARCHIVE_NAME が見つかりません。" >&2
+  echo "Windows 開発機で .\\cleangate-bundle.bat を実行し、USB を挿入した状態でもう一度実行してください。" >&2
   exit 1
 fi
 
-echo "[1/4] バンドルを検出しました: $BUNDLE_PATH"
-if [ -d "$REPO_DIR/.git" ]; then
-  git -C "$REPO_DIR" pull "$BUNDLE_PATH" master
+ARCHIVE_DIR="$(cd "$(dirname "$ARCHIVE_PATH")" && pwd)"
+ARCHIVE_BASE="$(basename "$ARCHIVE_PATH")"
+SHA_PATH="$ARCHIVE_DIR/$ARCHIVE_BASE.sha256"
+
+echo "[1/5] 配布アーカイブを検出しました: $ARCHIVE_PATH"
+if [ -f "$SHA_PATH" ]; then
+  echo "      SHA-256 整合性を検証しています..."
+  (cd "$ARCHIVE_DIR" && sha256sum -c "$ARCHIVE_BASE.sha256")
 else
-  git clone "$BUNDLE_PATH" "$REPO_DIR"
+  echo "[WARN] $SHA_PATH が見つからないため SHA-256 検証をスキップします。"
 fi
 
-echo "[2/4] 最新コードを $APP_DIR へ反映しています（.venv と DATA は保持）..."
-mkdir -p "$APP_DIR"
+# 2. 一時ディレクトリへ展開
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+
+echo "[2/5] アーカイブを展開しています..."
+tar -xzf "$ARCHIVE_PATH" -C "$STAGE_DIR"
+
+if [ ! -f "$STAGE_DIR/app.py" ] || [ ! -d "$STAGE_DIR/src" ]; then
+  echo "[ERROR] アーカイブ内容が不正です（app.py または src/ が見つかりません）。" >&2
+  exit 1
+fi
 
 # タッチパッド関連スクリプトの更新有無を判定するため反映前のハッシュを記録
 _hash_touchpad() {
@@ -46,11 +73,33 @@ _hash_touchpad() {
 }
 BEFORE_TP_HASH="$(_hash_touchpad)"
 
-for target in app.py src config scripts tests pyproject.toml .streamlit cleangate-install.sh; do
-  if [ -e "$REPO_DIR/$target" ]; then
-    cp -r "$REPO_DIR/$target" "$APP_DIR/"
+echo "[3/5] 最新コードを $APP_DIR へクリーン反映しています（.venv・DATA・既存辞書は保持）..."
+mkdir -p "$APP_DIR" "$APP_DIR/config" "$APP_DIR/.streamlit"
+
+# コード・スクリプト・テスト領域は旧不要ファイルが残らないようクリーン同期
+for dir_name in src scripts tests; do
+  if [ -d "$STAGE_DIR/$dir_name" ]; then
+    rm -rf "$APP_DIR/$dir_name"
+    cp -r "$STAGE_DIR/$dir_name" "$APP_DIR/$dir_name"
   fi
 done
+
+# 単体ファイル反映
+for file_name in app.py pyproject.toml cleangate-install.sh .streamlit/config.toml; do
+  if [ -f "$STAGE_DIR/$file_name" ]; then
+    cp "$STAGE_DIR/$file_name" "$APP_DIR/$file_name"
+  fi
+done
+
+# 地元辞書は環境ごとのカスタマイズを消さないよう既存優先で保護
+if [ -f "$STAGE_DIR/config/local_dictionary.json" ]; then
+  if [ -f "$APP_DIR/config/local_dictionary.json" ]; then
+    echo "      既存の $APP_DIR/config/local_dictionary.json を保持しました（上書きスキップ）。"
+  else
+    cp "$STAGE_DIR/config/local_dictionary.json" "$APP_DIR/config/local_dictionary.json"
+    echo "      初期辞書 $APP_DIR/config/local_dictionary.json を配置しました。"
+  fi
+fi
 
 # 念のためスクリプト類の改行コード・実行権限を整える
 if command -v dos2unix >/dev/null 2>&1; then
@@ -69,10 +118,10 @@ if [ -d "$HOME/.local/share/applications" ] && [ -f "$APP_DIR/scripts/install-de
   bash "$APP_DIR/scripts/install-desktop-shortcuts.sh" >/dev/null 2>&1 || true
 fi
 
-echo "[3/4] 起動中の AI CleanGate (Streamlit) を安全に停止しています..."
+echo "[4/5] 起動中の AI CleanGate (Streamlit) を安全に停止しています..."
 pkill -f "streamlit run.*app\.py" 2>/dev/null || true
 
-echo "[4/4] ユニットテストを実行しています..."
+echo "[5/5] ユニットテストを実行しています..."
 if [ -x "$APP_DIR/.venv/bin/python" ]; then
   (cd "$APP_DIR" && .venv/bin/python -m pytest -v)
 else
@@ -81,6 +130,15 @@ fi
 
 echo ""
 echo "[完了] 最新コードへのインストール・更新が完了しました！"
+if [ -f "$ARCHIVE_DIR/RELEASE_INFO.txt" ]; then
+  grep -E "^(Mode|Summary|SHA-256|Files)" "$ARCHIVE_DIR/RELEASE_INFO.txt" | sed 's/^/  /' || true
+fi
+
+if [ -d "$HOME/ai-cleangate-repo" ]; then
+  echo ""
+  echo "[参考] 旧 git bundle 方式の $HOME/ai-cleangate-repo は新方式では不要になりました（必要に応じて手動削除できます）。"
+fi
+
 if [ "$TOUCHPAD_UPDATED" -eq 1 ]; then
   echo ""
   echo "========================================================================"
