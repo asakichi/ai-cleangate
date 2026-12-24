@@ -20,9 +20,10 @@
 ## 2. Step 1 完了事項（実機確認済み）
 
 ### 2.1 タッチパッド（`FTCS1000:00 2808:0102`）2 本指スクロール安定化
-- `hid-multitouch` にバインドされているものの、起動時等の初期化タイミングで 2 本指スクロールが外れる特性を確認。
-- `gsettings` 設定（`two-finger-scrolling-enabled true` / `edge-scrolling-enabled false`）に加え、起動時に `i2c_hid_acpi` を再読み込みする [reload-touchpad.service](../scripts/reload-touchpad.service) を `/etc/systemd/system/reload-touchpad.service` に配置・有効化。
-- **確認結果**: 再起動後も 2 本指スクロールが正常動作することを確認済み。
+- `hid-multitouch` にバインドされているものの、起動時・サスペンド復帰時等の初期化タイミングで 2 本指スクロールが外れる特性を確認。
+- `gsettings` 設定（`two-finger-scrolling-enabled true` / `edge-scrolling-enabled false`）に加え、`i2c_hid_acpi` / `i2c_hid` / `hid_multitouch` の完全リロードを行う [fix-touchpad-permanently.sh](../scripts/fix-touchpad-permanently.sh) および [reload-touchpad.service](../scripts/reload-touchpad.service) により、`/usr/local/sbin/reload-touchpad`・省電力無効化 udev ルール・起動時＆サスペンド復帰時サービスを有効化。
+- **更新時の必須ルール**: `fix-touchpad-permanently.sh` または `reload-touchpad.service` を更新した後は、コード反映（`update-cleangate.sh` 等）だけで終わらせず、**必ず `sudo bash ~/ai-cleangate/scripts/fix-touchpad-permanently.sh` を再実行**してシステム側（`/usr/local/sbin/`・`/etc/systemd/system/`）へ反映する（`update-cleangate.sh` 完了時にも案内を表示する）。
+- **確認結果**: 再起動およびサスペンド復帰時の 2 本指スクロール復帰方法を確認済み。
 
 ### 2.2 評価環境パッケージ・日本語 NER モデルの導入
 - **OS パッケージ（`apt`）**:
