@@ -13,6 +13,7 @@ param(
     [string]$OutDir = "",
     [switch]$WithBenchmarks,
     [switch]$Force,
+    [switch]$NoWait,
     [switch]$Help
 )
 
@@ -24,9 +25,10 @@ if ($Help -or $Drive -in @("-h", "--help", "/?")) {
     Write-Host " AI CleanGate 配布アーカイブ作成 (cleangate-bundle)"
     Write-Host "=================================================================="
     Write-Host "使い方:"
-    Write-Host "  .\cleangate-bundle.bat                  接続中の USB を自動検出して作成"
+    Write-Host "  .\cleangate-bundle.bat                  接続中の USB を自動検出して作成（未挿入時は Enter 待機）"
     Write-Host "  .\cleangate-bundle.bat E                ドライブ文字 (例: E) を指定して作成"
     Write-Host "  .\cleangate-bundle.bat -WithBenchmarks  ベンチマーク一式 (50/300件) も同梱"
+    Write-Host "  .\cleangate-bundle.bat -NoWait          USB 未挿入時に待機せず即終了"
     Write-Host "  .\cleangate-bundle.bat -OutDir <path>   任意フォルダへ出力（テスト・検証用）"
     exit 0
 }
@@ -57,17 +59,37 @@ if ($OutDir) {
     $targetLetter = ""
     if ($Drive) {
         $targetLetter = ($Drive -replace '[:\\/]+$', '').ToUpper()
-        if (-not (Test-Path "${targetLetter}:\")) {
-            Write-Host "[ERROR] 指定されたドライブ ${targetLetter}:\ が見つかりません。" -ForegroundColor Red
-            exit 1
+        while (-not (Test-Path "${targetLetter}:\")) {
+            if ($NoWait) {
+                Write-Host "[ERROR] 指定されたドライブ ${targetLetter}:\ が見つかりません。" -ForegroundColor Red
+                exit 1
+            }
+            Write-Host ""
+            Write-Host "[待機中] 指定されたドライブ ${targetLetter}:\ が見つかりません。" -ForegroundColor Yellow
+            $null = Read-Host "USB メモリを挿入したら Enter キーを押してください（中止は Ctrl+C）"
         }
     } else {
-        $usbVolumes = @(Get-Volume | Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter } | Sort-Object DriveLetter)
-        if ($usbVolumes.Count -eq 0) {
-            Write-Host "[ERROR] リムーバブル USB ドライブが検出されませんでした。" -ForegroundColor Red
-            Write-Host "USB メモリを挿してから再実行するか、ドライブ文字を指定してください（例: .\cleangate-bundle.bat E）。"
-            exit 1
-        } elseif ($usbVolumes.Count -eq 1) {
+        $usbVolumes = @(
+            Get-Volume |
+                Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter -and (Test-Path "$($_.DriveLetter):\") } |
+                Sort-Object DriveLetter
+        )
+        while ($usbVolumes.Count -eq 0) {
+            if ($NoWait) {
+                Write-Host "[ERROR] リムーバブル USB ドライブが検出されませんでした。" -ForegroundColor Red
+                Write-Host "USB メモリを挿してから再実行するか、ドライブ文字を指定してください（例: .\cleangate-bundle.bat E）。"
+                exit 1
+            }
+            Write-Host ""
+            Write-Host "[待機中] USB メモリが挿入されていません。" -ForegroundColor Yellow
+            $null = Read-Host "USB メモリを挿入したら Enter キーを押してください（中止は Ctrl+C）"
+            $usbVolumes = @(
+                Get-Volume |
+                    Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter -and (Test-Path "$($_.DriveLetter):\") } |
+                    Sort-Object DriveLetter
+            )
+        }
+        if ($usbVolumes.Count -eq 1) {
             $v = $usbVolumes[0]
             $targetLetter = [string]$v.DriveLetter
             $label = if ($v.FileSystemLabel) { $v.FileSystemLabel } else { "ラベルなし" }
