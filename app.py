@@ -24,6 +24,7 @@ from src.config import (
     ensure_data_dirs,
     find_usb_mounts,
 )
+from src.network_status import NetworkStatus, check_network_status
 from src.pipeline import (
     clear_error_files,
     discard_pending_items,
@@ -50,6 +51,8 @@ from src.ui_components import (
     render_highlighted_original,
     render_legend_chips,
     render_minimal_brand,
+    render_network_badge,
+    render_network_warning_banner,
     render_status_badge,
 )
 
@@ -282,10 +285,24 @@ def show_detail_dialog(
 def show_settings_dialog(
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
+    net_status: NetworkStatus,
 ) -> None:
     tab_opt, tab_dict, tab_log = st.tabs(["詳細オプション", "地元辞書", "監査ログ"])
 
     with tab_opt:
+        st.markdown("**現在の通信状態**")
+        st.markdown(render_network_badge(net_status.is_isolated), unsafe_allow_html=True)
+        if net_status.is_isolated:
+            st.caption("インターネットおよび社内ネットワークから遮断された安全な状態です。")
+        else:
+            detail_msg = " ／ ".join(net_status.reasons) if net_status.reasons else "通信可能なネットワークを検出しました"
+            st.markdown(
+                f'<div style="color:#DC2626;font-size:0.88rem;font-weight:700;margin-top:6px;">'
+                f"外部と通信できる状態です（{html.escape(detail_msg)}）</div>",
+                unsafe_allow_html=True,
+            )
+        st.divider()
+
         st.slider(
             "AI 検出感度（低いほど厳格）",
             min_value=0.10,
@@ -590,6 +607,7 @@ def main() -> None:
 
     anonymizer = get_anonymizer()
     logger = get_logger()
+    net_status = check_network_status()
 
     # 万一ローカル 01_RawData に未処理ファイルが残っていた場合は自動処理して引き継ぐ
     leftover_raw = list_raw_files()
@@ -598,16 +616,20 @@ def main() -> None:
         for rf in leftover_raw:
             process_raw_file(rf, anonymizer, logger, score_threshold=threshold)
 
-    # 極薄トップバー（ロゴ + 右上設定ボタンのみ）
+    # 極薄トップバー（ロゴ + 外部通信ステータス + 右上設定ボタン）
     top_l, top_r = st.columns([10, 1], vertical_alignment="center")
     with top_l:
-        st.markdown(render_minimal_brand(), unsafe_allow_html=True)
+        st.markdown(render_minimal_brand(is_isolated=net_status.is_isolated), unsafe_allow_html=True)
     with top_r:
         if st.button("⚙️", key="open_settings_btn", help="設定"):
             st.session_state["active_detail_id"] = None
             st.session_state["show_settings"] = True
             st.rerun()
     st.markdown('<hr class="cg-min-divider">', unsafe_allow_html=True)
+
+    # 外部通信が有効な場合は赤文字で明確に警告を表示
+    if not net_status.is_isolated:
+        st.markdown(render_network_warning_banner(net_status.reasons), unsafe_allow_html=True)
 
     # 取り込み時の読み取り失敗があれば簡潔に1行表示
     if "ingest_errors" in st.session_state:
@@ -633,7 +655,7 @@ def main() -> None:
     if active_detail_id:
         show_detail_dialog(active_detail_id, anonymizer, logger)
     elif st.session_state.get("show_settings"):
-        show_settings_dialog(anonymizer, logger)
+        show_settings_dialog(anonymizer, logger, net_status)
 
 
 if __name__ == "__main__":

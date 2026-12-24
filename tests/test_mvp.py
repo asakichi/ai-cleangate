@@ -11,6 +11,7 @@ from src.audit_log import AuditLogger
 from src.config import LOCAL_DICT_PATH, USB_ERROR_DIRNAME, USB_OUTPUT_DIRNAME, DataPaths, find_usb_mounts
 from src.dictionary import LocalDictionary
 from src.loaders import extract_text, extract_text_with_info, write_utf8_lf
+from src.network_status import _check_linux_status, check_network_status
 from src.pipeline import (
     approve_to_clean,
     discard_pending_items,
@@ -35,6 +36,8 @@ from src.ui_components import (
     render_file_row_label,
     render_highlighted_anonymized,
     render_highlighted_original,
+    render_minimal_brand,
+    render_network_warning_banner,
     render_stepper,
 )
 
@@ -443,3 +446,97 @@ def test_five_format_sample_files_integrity() -> None:
         assert "宝塚NPOセンター" in pdf_doc.text
     except ImportError:
         pass
+
+
+def test_linux_network_status_detection_and_header_ui(tmp_path: Path) -> None:
+    """Linux 通信遮断判定・ヘッダ表示・利用者画面への専門用語非露出を検証."""
+    # 1. 完全遮断状態（lo のみ・通信モジュールなし・デフォルトルートなし）
+    net_dir = tmp_path / "sys_net_safe"
+    (net_dir / "lo").mkdir(parents=True)
+    (net_dir / "lo" / "operstate").write_text("unknown\n", encoding="utf-8")
+    mod_safe = tmp_path / "modules_safe"
+    mod_safe.write_text("ext4 1024 1 - Live 0x0\n", encoding="utf-8")
+    route_safe = tmp_path / "route_safe"
+    route_safe.write_text("Iface\tDestination\tGateway\tFlags\n", encoding="utf-8")
+
+    st_safe = _check_linux_status(
+        sys_class_net=net_dir,
+        proc_modules=mod_safe,
+        proc_net_route=route_safe,
+    )
+    assert st_safe.is_isolated is True
+    assert "遮断中" in st_safe.summary
+
+    # 2. NIC が up の場合 ➔ 通信可（要注意）
+    (net_dir / "wlan0").mkdir()
+    (net_dir / "wlan0" / "operstate").write_text("up\n", encoding="utf-8")
+    st_up = _check_linux_status(
+        sys_class_net=net_dir,
+        proc_modules=mod_safe,
+        proc_net_route=route_safe,
+    )
+    assert st_up.is_isolated is False
+    assert any("wlan0" in r for r in st_up.reasons)
+
+    # 3. NIC が down でも通信モジュール（iwlwifi）がロード済み ➔ 通信可（要注意）
+    (net_dir / "wlan0" / "operstate").write_text("down\n", encoding="utf-8")
+    mod_net = tmp_path / "modules_net"
+    mod_net.write_text("iwlwifi 4096 1 iwlmvm, Live 0x0\n", encoding="utf-8")
+    st_mod = _check_linux_status(
+        sys_class_net=net_dir,
+        proc_modules=mod_net,
+        proc_net_route=route_safe,
+    )
+    assert st_mod.is_isolated is False
+    assert any("iwlwifi" in r for r in st_mod.reasons)
+
+    # 4. デフォルトルートあり ➔ 通信可（要注意）
+    route_up = tmp_path / "route_up"
+    route_up.write_text("Iface\tDestination\tGateway\tFlags\neth0\t00000000\t0101A8C0\t0003\n", encoding="utf-8")
+    st_route = _check_linux_status(
+        sys_class_net=net_dir,
+        proc_modules=mod_safe,
+        proc_net_route=route_up,
+    )
+    assert st_route.is_isolated is False
+
+    # 5. 環境変数オーバーライド
+    prev = os.environ.get("CLEANGATE_FORCE_NET_STATUS")
+    try:
+        os.environ["CLEANGATE_FORCE_NET_STATUS"] = "offline"
+        assert check_network_status().is_isolated is True
+        os.environ["CLEANGATE_FORCE_NET_STATUS"] = "online"
+        assert check_network_status().is_isolated is False
+    finally:
+        if prev is None:
+            os.environ.pop("CLEANGATE_FORCE_NET_STATUS", None)
+        else:
+            os.environ["CLEANGATE_FORCE_NET_STATUS"] = prev
+
+    # 6. ヘッダ HTML 表示（遮断中＝緑／通信可＝赤文字・赤警告バー）
+    safe_html = render_minimal_brand(is_isolated=True)
+    assert "cg-net-pill-safe" in safe_html
+    assert "外部通信 遮断中" in safe_html
+    assert "エアギャップ" not in safe_html
+
+    danger_html = render_minimal_brand(is_isolated=False)
+    assert "cg-net-pill-danger" in danger_html
+    assert "外部通信が有効です" in danger_html
+    assert "エアギャップ" not in danger_html
+
+    warn_banner = render_network_warning_banner(["<wlan0> 接続中"])
+    assert "cg-net-alert" in warn_banner
+    assert "&lt;wlan0&gt;" in warn_banner
+    assert "エアギャップ" not in warn_banner
+
+    # 7. 利用者の目に触れる UI コードに「エアギャップ」が含まれていないこと
+    root = Path(__file__).resolve().parent.parent
+    for rel in (
+        "app.py",
+        "src/ui_components.py",
+        "src/network_status.py",
+        "scripts/desktop/cleangate-ui.desktop",
+        "scripts/desktop/cleangate-shutdown.desktop",
+    ):
+        body = (root / rel).read_text(encoding="utf-8")
+        assert "エアギャップ" not in body, f"Client-facing file contains jargon: {rel}"

@@ -530,7 +530,7 @@ def render_header(version: str, build_ts: str, engine_mode: str) -> str:
         </div>
       </div>
       <div class="cg-header-badges">
-        <span class="cg-pill-safe">● OFFLINE SAFE</span>
+        <span class="cg-pill-safe">● 外部通信 遮断中</span>
         <span class="cg-pill-ver">{html.escape(version)} ｜ {html.escape(build_ts)}</span>
       </div>
     </div>
@@ -730,11 +730,18 @@ html, body, [class*="css"] {
 }
 
 /* ===== Minimal Top Bar ===== */
+.cg-min-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 4px 0;
+}
 .cg-min-brand {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 4px 0;
 }
 .cg-min-brand-icon {
     width: 34px;
@@ -757,10 +764,47 @@ html, body, [class*="css"] {
     color: #0F172A;
     letter-spacing: -0.01em;
 }
+.cg-net-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 13px;
+    border-radius: 999px;
+    font-size: 0.86rem;
+    font-weight: 800;
+    white-space: nowrap;
+}
+.cg-net-pill-safe {
+    background: #ECFDF5;
+    border: 1.5px solid #6EE7B7;
+    color: #047857;
+}
+.cg-net-pill-danger {
+    background: #FEF2F2;
+    border: 1.5px solid #EF4444;
+    color: #DC2626;
+}
+.cg-net-alert {
+    background: #FEF2F2;
+    border: 2px solid #EF4444;
+    color: #DC2626;
+    border-radius: 12px;
+    padding: 12px 16px;
+    font-size: 0.94rem;
+    font-weight: 800;
+    line-height: 1.55;
+    margin: -18px 0 22px 0;
+}
+.cg-net-alert-sub {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: #991B1B;
+    margin-top: 4px;
+}
 .cg-min-divider {
     border: none;
     border-top: 1px solid #E2E8F0;
-    margin: 8px 0 36px 0;
+    margin: 8px 0 30px 0;
 }
 
 /* ===== Dropzone Hero ===== */
@@ -1074,12 +1118,45 @@ textarea {
 """
 
 
-def render_minimal_brand() -> str:
-    """左上の極薄ブランド表示."""
+def render_network_badge(is_isolated: bool) -> str:
+    """ヘッダ用の外部通信ステータスバッジを返す（通信可の場合は赤文字で強調）."""
+    if is_isolated:
+        return (
+            '<span class="cg-net-pill cg-net-pill-safe" '
+            'title="インターネットや社内ネットワークから遮断された安全な状態です">'
+            "● 外部通信 遮断中</span>"
+        )
     return (
+        '<span class="cg-net-pill cg-net-pill-danger" '
+        'title="外部と通信できる状態です。管理者へ確認してください">'
+        "⚠️ 外部通信が有効です</span>"
+    )
+
+
+def render_network_warning_banner(reasons: tuple[str, ...] | list[str] = ()) -> str:
+    """通信可状態のときにヘッダ直下へ表示する赤文字警告バーを返す."""
+    detail_html = ""
+    if reasons:
+        joined = " ／ ".join(html.escape(r) for r in reasons)
+        detail_html = f'<div class="cg-net-alert-sub">検出内容：{joined}</div>'
+    return (
+        '<div class="cg-net-alert">'
+        "⚠️ このパソコンは現在、外部と通信できる状態です。"
+        "個人情報を含むファイルを処理する前に、管理者へ通信遮断の確認を依頼してください。"
+        f"{detail_html}"
+        "</div>"
+    )
+
+
+def render_minimal_brand(*, is_isolated: bool = True) -> str:
+    """ヘッダのブランド表示と外部通信ステータスバッジ."""
+    return (
+        '<div class="cg-min-topbar">'
         '<div class="cg-min-brand">'
         f'<div class="cg-min-brand-icon">{SVG_ICONS["shield"]}</div>'
         '<span class="cg-min-brand-name">AI CleanGate</span>'
+        "</div>"
+        f"{render_network_badge(is_isolated)}"
         "</div>"
     )
 
