@@ -989,57 +989,100 @@ def _build_plan_features_slide(
                 C_TEAL_BORDER,
             ),
         ]
+        for x, badge, head, body, bullets, col, bg, border in cards:
+            style_rect(slide, x, 1.52, 5.90, 5.24, fill=bg, border=border, border_pt=1.3, corner_radius=0.04)
+            add_badge(slide, x + 0.28, 1.78, 2.35, 0.42, badge, fill=col, text_color=C_WHITE, border=None, size_pt=14)
+            _, tf = add_textbox(slide, x + 0.28, 2.34, 5.34, 4.22, margin_h=0.0, margin_v=0.0)
+            add_para(tf, head, size_pt=17.5, bold=True, color=col, line_spacing=1.28, space_after_pt=14, first=True)
+            add_para(tf, body, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.42, space_after_pt=18)
+            for b in bullets:
+                add_mixed_para(
+                    tf,
+                    [("✓ ", 14.5, True, col), (b, 14, True, C_TEXT)],
+                    line_spacing=1.38,
+                    space_after_pt=8,
+                )
     else:
         add_chrome(
             slide,
-            "09 / 標準プランの特長（法人・金融機関紹介向け）",
-            "大手法人メーカー統一と長期監査機能で、厳格な調達・監査要件に応えます。",
+            "09 / 標準プランの特長",
+            "厳格な調達・監査要件と5年後の最新化まで見据えた標準プランです。",
             page_num,
         )
-        cards = [
+        # 上部：対象セグメント明示バー
+        style_rect(slide, 0.60, 1.44, 12.13, 0.66, fill=C_DARK_BG, border=None, corner_radius=0.06)
+        _, tf_tgt = add_textbox(slide, 0.84, 1.48, 11.65, 0.58, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+        add_mixed_para(
+            tf_tgt,
+            [
+                ("対象： ", 14.5, True, RGBColor(0x93, 0xC5, 0xFD)),
+                ("金融機関紹介 ／ 金融機関 ／ 医療法人 ／ 行政案件受託NPO ／ 士業法人", 15, True, C_WHITE),
+            ],
+            align=PP_ALIGN.CENTER,
+            line_spacing=1.15,
+            space_after_pt=0,
+            first=True,
+        )
+
+        # 下部：標準プランの3本柱カード（横3列・各幅3.85in）
+        std_cards = [
             (
-                0.60,
                 "ハードウェア基準",
-                "金融機関紹介・士業法人は\nDELL社製に統一",
-                "調達ガバナンスや監査要件を重視する法人様向けに、大手法人メーカー（DELL社製）へ統一してご提供します。",
+                "DELL社製に統一",
+                "調達ガバナンスを重視する法人様向けに大手法人メーカーへ統一します。",
                 [
-                    "社内審査・調達規程に適合しやすい基準",
-                    "メーカー法人保守とのスムーズな連携",
-                    "長期運用を見据えた安定した品質供給",
+                    "社内審査・調達規程に適合",
+                    "メーカー法人保守との連携",
+                    "長期運用の安定した品質供給",
                 ],
                 C_BRAND,
                 C_BRAND_LIGHT,
                 C_BRAND_BORDER,
             ),
             (
-                6.83,
                 "監査機能（準備中）",
-                "5年間分保持を標準搭載",
-                "安全化処理と人間の最終承認ログを長期保管できる監査機能を実装予定です。",
+                "5年間分保持を搭載",
+                "安全化処理と最終承認ログを長期保管できる監査機能を実装予定です。",
                 [
-                    "確認日時・担当者ID・検証結果を自動記録",
-                    "金融機関・士業・行政監査へ長期対応",
-                    "本文データ自体はログに非保存で安心",
+                    "日時・担当者・結果を自動記録",
+                    "金融・医療・行政監査へ対応",
+                    "本文データ自体はログ非保存",
                 ],
                 C_TEAL,
                 C_TEAL_LIGHT,
                 C_TEAL_BORDER,
             ),
+            (
+                "5年経過後プラン",
+                "最新版へアップグレード",
+                "5年経過後、初回構築費と同額（40万円）でAI基盤を最新版へ刷新します。",
+                [
+                    "OS・ローカルAI・辞書を刷新",
+                    "既存端末の継続利用も選択可",
+                    "新端末入替時は端末実費のみ別",
+                ],
+                C_BRAND_DARK,
+                C_WHITE,
+                C_BRAND_BORDER,
+            ),
         ]
-
-    for x, badge, head, body, bullets, col, bg, border in cards:
-        style_rect(slide, x, 1.52, 5.90, 5.24, fill=bg, border=border, border_pt=1.3, corner_radius=0.04)
-        add_badge(slide, x + 0.28, 1.78, 2.35, 0.42, badge, fill=col, text_color=C_WHITE, border=None, size_pt=14)
-        _, tf = add_textbox(slide, x + 0.28, 2.34, 5.34, 4.22, margin_h=0.0, margin_v=0.0)
-        add_para(tf, head, size_pt=17.5, bold=True, color=col, line_spacing=1.28, space_after_pt=14, first=True)
-        add_para(tf, body, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.42, space_after_pt=18)
-        for b in bullets:
-            add_mixed_para(
-                tf,
-                [("✓ ", 14.5, True, col), (b, 14, True, C_TEXT)],
-                line_spacing=1.38,
-                space_after_pt=8,
-            )
+        cw = 3.85
+        cgap = 0.29
+        for i, (badge, head, body, bullets, col, bg, border) in enumerate(std_cards):
+            x = 0.60 + i * (cw + cgap)
+            style_rect(slide, x, 2.28, cw, 4.48, fill=bg, border=border, border_pt=1.3, corner_radius=0.04)
+            style_rect(slide, x, 2.28, cw, 0.08, fill=col, border=None, rounded=False)
+            add_badge(slide, x + 0.22, 2.52, 2.25, 0.40, badge, fill=col, text_color=C_WHITE, border=None, size_pt=14)
+            _, tf = add_textbox(slide, x + 0.22, 3.04, cw - 0.44, 3.56, margin_h=0.0, margin_v=0.0)
+            add_para(tf, head, size_pt=16.5, bold=True, color=col, line_spacing=1.22, space_after_pt=10, first=True)
+            add_para(tf, body, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.34, space_after_pt=12)
+            for b in bullets:
+                add_mixed_para(
+                    tf,
+                    [("✓ ", 14, True, col), (b, 14, True, C_TEXT)],
+                    line_spacing=1.32,
+                    space_after_pt=6,
+                )
 
 
 def _build_pricing_slide(prs: Presentation, *, is_direct: bool, page_num: int) -> None:
@@ -1181,8 +1224,8 @@ def _build_tco_comparison_slide(prs: Presentation, *, is_direct: bool, page_num:
             ("3年 総コスト", "146万円", "約237万円", "約344万円〜", "約167〜550万円", True),
             ("6年 総コスト", "200万円", "約417万円", "約423万円〜", "約329〜1,090万", True),
         ]
-        bottom_head = "法定耐用年数（PC 4年／サーバー 5年）に基づく 5年目端末買替込み試算"
-        bottom_body = "5年目に端末を1回買い替えても、当社（約262〜292万円）は\nA社（約469万円）・B社（423万円〜＋更新費）・C社（329万円〜）を下回ります。"
+        bottom_head = "法定耐用年数（PC 4年／サーバー 5年）と 5年経過後アップグレード込み試算"
+        bottom_body = "5年後に新端末入替＋最新版アップグレード（40万＋52万）を行っても当社292万円（既存継続240万円）。\nA社（約469万円）・B社（423万円〜＋更新費）・C社（329万円〜）を大きく下回ります。"
 
     rows, cols = 6, 5
     tbl_shape = slide.shapes.add_table(rows, cols, Inches(0.60), Inches(1.38), Inches(12.13), Inches(4.18))
@@ -1363,7 +1406,7 @@ def build_slide_15_maintenance(prs: Presentation) -> None:
         "14 / 保守オプション（分離型・任意選択）",
         "必要な項目だけを選べる分離型保守で、故障対策と辞書更新を低負担で支えます。",
         15,
-        note_text="※プラン構成に応じた保守内容の個別調整も承ります。",
+        note_text="※OS・AI基盤の刷新は5年経過後アップグレードプランで対応（標準プラン）。保守の個別調整も承ります。",
     )
 
     # 左カード：保守① 代替機提供保証

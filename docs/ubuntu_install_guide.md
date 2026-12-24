@@ -99,6 +99,11 @@
      gsettings set org.gnome.desktop.peripherals.touchpad two-finger-scrolling-enabled true
      sudo rmmod i2c_hid_acpi && sudo modprobe i2c_hid_acpi
      ```
+6. **日本語入力設定（言語サポート・IBus 確認）**:
+   ※ 追加パッケージの取得を伴うため、オンライン状態（エアギャップ化前）に実施する。
+   1. アプリ一覧（または設定）から **「言語サポート（Language Support）」** を開く。
+   2. **「言語サポートが完全にはインストールされていません」** と表示されたら **「インストール」** をクリックする。
+   3. 画面下部の **「キーボード入力に使うIMシステム」** が **`IBus`** になっていることを確認して閉じる。
 
 ---
 

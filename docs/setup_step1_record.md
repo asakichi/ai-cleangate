@@ -38,6 +38,7 @@
   - `sudo cleangate-airgap off`：オンライン検証モードへの復帰
   - `sudo cleangate-airgap status`：現在の遮断状態・`ip -br addr`・`lsmod`・各サービス状態の確認
 - **確認結果**: `sudo cleangate-airgap on` 実行および `sudo reboot` 後、エアギャップ ON 状態を確認済み。
+- **メンテナンス時の OS 更新手順**: エアギャップ解除〜OS 一括アップグレード〜動作確認〜再遮断の一連手順は末尾の **§5** を参照。
 
 ### 2.4 Windows ⇔ Ubuntu データ受け渡し・コード更新仕様の策定
 - [.gitattributes](../.gitattributes) を追加し、テキストファイル・スクリプトの改行コードを `LF` に統一。
@@ -75,3 +76,46 @@
    - `git bundle`（または USB コピー）により、`cleangate-airgap on` のまま評価機へ MVP を搬入し動作検証
 3. **日本語ダミーデータでの精度・速度評価**
    - 検出漏れ率・誤検出率・CPU 処理時間の測定（仕様書 8.2.5 / 8.2.6）
+
+---
+
+## 5. 運用メンテナンス手順：OS パッケージ一括アップグレード（エアギャップ解除〜再遮断）
+
+メンテナンス等で評価機（Ubuntu）を一時的にオンラインへ復帰し、アップグレード可能な OS パッケージを一括適用してから再び物理エアギャップ（通信完全遮断）へ戻す標準手順。
+
+### 5.1 実行コマンド（Ubuntu 端末）
+
+```bash
+# 1. エアギャップ解除（Wi-Fi 等が認識されない場合はここで sudo reboot）
+sudo cleangate-airgap off
+
+# 2. APT パッケージの全アップグレード ＋ 不要パッケージ整理
+#    ※ 削除対象を事前確認したい場合は先に `sudo apt full-upgrade --dry-run` を実行
+sudo apt update && sudo apt full-upgrade -y && sudo apt autoremove -y
+
+# 3. （必要時）Firefox 等の Snap パッケージも最新化
+sudo snap refresh
+```
+
+カーネル更新が入った場合は、ここで一度 `sudo reboot` を実行してから以下を実施する。
+
+```bash
+# 4. 動作検証（.venv およびユニットテストが正常に通ることを確認）
+cd ~/ai-cleangate && .venv/bin/python -m pytest -v
+
+# 5. エアギャップ再有効化（新カーネルの initramfs にも通信モジュール blacklist を反映）
+sudo cleangate-airgap on
+sudo reboot
+
+# 6. 再起動後、完全遮断を確認
+sudo cleangate-airgap status
+```
+
+> [!NOTE]
+> 万一 `/usr/local/sbin/cleangate-airgap` が見つからない端末では、リポジトリ内のスクリプトを直接指定する：
+> `sudo bash ~/ai-cleangate/scripts/cleangate-airgap.sh {on|off|status}`
+
+### 5.2 実施時の注意点
+
+- **再遮断の順序**: `sudo cleangate-airgap on` は必ず `full-upgrade`（およびカーネル更新時の再起動）の**後**に実行する。新カーネル起動後に `update-initramfs -u` が走ることで、通信カーネルモジュールの blacklist が新カーネルへ確実に反映される。
+- **再起動後の実機確認**: `sudo cleangate-airgap status` による完全遮断確認とあわせ、評価機固有の **2 本指スクロール（`reload-touchpad.service`）** および **AI CleanGate（サイドバーアイコン）の起動** が維持されていることを確認する。
