@@ -10,7 +10,7 @@ AI CleanGate 営業用プレゼンテーション資料（16:9 PowerPoint）自�
   - 技術的な詳細機能名・内部サービス名・OS名・ハード詳細スペックを完全秘匿
   - 顧客にとって重要な「背景・目的・特徴・効果・プラン・価格透明性・長期コスト比較・保守・研修・FAQ」に集中
   - 肯定表現ベース（個別商談用に限り匿名 A社・B社・C社 との客観的コスト比較表を掲載）
-  - 視認性最優先：全テキスト最小 14pt を機械保証し、ゆとりある余白を確保（通常21枚＋直販非表示3枚＝物理24枚）
+  - 視認性最優先：全テキスト最小 14pt を機械保証し、ゆとりある余白を確保（通常23枚＋直販非表示3枚＝物理26枚）
   - 朝吉デザインシステム準拠（清潔感・高コントラスト・十分な呼吸空間）
 """
 
@@ -21,6 +21,7 @@ from typing import Iterable
 
 from pptx import Presentation
 from pptx.dml.color import RGBColor
+from pptx.enum.dml import MSO_LINE_DASH_STYLE
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn
@@ -31,6 +32,7 @@ from pptx.util import Inches, Pt
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_PATH = PROJECT_ROOT / "docs" / "AI_CleanGate_営業提案資料.pptx"
 ASSETS_DIR = PROJECT_ROOT / "docs" / "assets"
+SCREENSHOT_DIR = PROJECT_ROOT / "screen-shot"
 
 # ==============================================================================
 # カラーパレット（朝吉デザインシステム・60-30-10）
@@ -64,12 +66,24 @@ C_AMBER_BORDER = RGBColor(0xFD, 0xE6, 0x8A)
 
 FONT_JP = "Meiryo"
 MIN_FONT_PT = 14.0
-TOTAL_SLIDES = 21
+TOTAL_SLIDES = 23
+
+C_DUMMY_BG = RGBColor(0xF1, 0xF5, 0xF9)      # ダミーイラスト枠の淡い背景
+C_DUMMY_BORDER = RGBColor(0x94, 0xA3, 0xB8)  # ダミーイラスト枠の破線色
 
 
-def add_picture_fitted(slide, image_name: str, left: float, top: float, box_w: float, box_h: float):
+def add_picture_fitted(
+    slide,
+    image_name: str,
+    left: float,
+    top: float,
+    box_w: float,
+    box_h: float,
+    *,
+    base_dir: Path | None = None,
+):
     """アスペクト比を維持したまま指定枠内の中央に画像を配置する."""
-    img_path = ASSETS_DIR / image_name
+    img_path = (base_dir or ASSETS_DIR) / image_name
     if not img_path.exists():
         raise FileNotFoundError(f"Asset not found: {img_path}")
     from PIL import Image as PILImage
@@ -82,6 +96,104 @@ def add_picture_fitted(slide, image_name: str, left: float, top: float, box_w: f
     x = left + (box_w - w) / 2.0
     y = top + (box_h - h) / 2.0
     return slide.shapes.add_picture(str(img_path), Inches(x), Inches(y), width=Inches(w), height=Inches(h))
+
+
+def add_screenshot_fitted(
+    slide,
+    image_name: str,
+    left: float,
+    top: float,
+    box_w: float,
+    box_h: float,
+    *,
+    frame_fill: RGBColor | None = None,
+    frame_border: RGBColor | None = None,
+):
+    """screen-shot/ 配下の実画面スクリーンショットを枠内中央へ美しく配置する."""
+    if frame_fill is not None or frame_border is not None:
+        style_rect(
+            slide,
+            left,
+            top,
+            box_w,
+            box_h,
+            fill=frame_fill,
+            border=frame_border,
+            border_pt=0.9,
+            corner_radius=0.04,
+        )
+        pad = 0.06
+        return add_picture_fitted(
+            slide,
+            image_name,
+            left + pad,
+            top + pad,
+            box_w - pad * 2,
+            box_h - pad * 2,
+            base_dir=SCREENSHOT_DIR,
+        )
+    return add_picture_fitted(slide, image_name, left, top, box_w, box_h, base_dir=SCREENSHOT_DIR)
+
+
+def add_dummy_illustration_box(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+    label: str,
+    motif: str = "",
+    *,
+    accent: RGBColor = C_BRAND,
+):
+    """後からイラストを差し替えやすい破線ダミーボックス（最小14pt厳守）を配置する."""
+    box = style_rect(
+        slide,
+        left,
+        top,
+        width,
+        height,
+        fill=C_DUMMY_BG,
+        border=C_DUMMY_BORDER,
+        border_pt=1.5,
+        rounded=True,
+        corner_radius=0.06,
+    )
+    box.line.dash_style = MSO_LINE_DASH_STYLE.DASH
+
+    _, tf = add_textbox(
+        slide,
+        left + 0.14,
+        top + 0.08,
+        width - 0.28,
+        height - 0.16,
+        margin_h=0.0,
+        margin_v=0.0,
+        anchor=MSO_ANCHOR.MIDDLE,
+    )
+    add_para(
+        tf,
+        f"【イラスト枠】{label}",
+        size_pt=14,
+        bold=True,
+        color=accent,
+        align=PP_ALIGN.CENTER,
+        line_spacing=1.18,
+        space_after_pt=4 if motif else 0,
+        first=True,
+    )
+    if motif:
+        add_para(
+            tf,
+            motif,
+            size_pt=14,
+            bold=False,
+            color=C_TEXT_SUB,
+            align=PP_ALIGN.CENTER,
+            line_spacing=1.22,
+            space_after_pt=0,
+        )
+    return box
 
 
 # ==============================================================================
@@ -562,37 +674,44 @@ def build_slide_03_purpose(prs: Presentation) -> None:
         space_after_pt=0,
     )
 
-    # 3つの目的カード
+    # 3つの目的カード（上部にダミーイラスト枠を配置）
     cards = [
         (
             "目的 01",
-            "生データを外部に出さない\n安全基盤の確立",
-            "外部ネットワークへ送らない独立環境で前処理を行い、社内規程や委託契約の要件に沿った安心の運用基盤を整えます。",
+            "生データを外に出さない\n安全基盤の確立",
+            "外部通信を遮断した独立環境で前処理し、社内規程や委託契約に沿う基盤を整えます。",
+            "安全基盤",
+            "独立端末で情報を保護",
             C_BRAND,
         ),
         (
             "目的 02",
-            "最新の法人向け生成AIを\nそのまま業務に活用",
-            "安全化済みのデータは、ChatGPT・Gemini・Copilot・Claude など、契約中の最新クラウドAIへそのまま投入できます。",
+            "最新の法人向けAIを\nそのまま業務活用",
+            "安全化済みデータは、ChatGPT・Gemini・Copilot・Claude等へそのまま投入できます。",
+            "最新AI活用",
+            "契約中クラウドAIと連携",
             C_TEAL,
         ),
         (
             "目的 03",
-            "高額な専用基盤に頼らない\n現実的な投資で開始",
-            "数千万円規模の専用閉域網を構築せず、中小企業・専門機関・地域団体でも無理なく導入・継続できるコストを実現します。",
+            "高額な専用基盤不要の\n現実的投資で開始",
+            "数千万円規模の閉域網を組まず、中小企業・専門機関でも無理なく継続できます。",
+            "現実的コスト",
+            "低負担で導入・継続",
             C_BRAND_DARK,
         ),
     ]
     card_w = 3.85
     gap = 0.29
-    for i, (badge, title_c, desc_c, color_c) in enumerate(cards):
+    for i, (badge, title_c, desc_c, dummy_lbl, dummy_motif, color_c) in enumerate(cards):
         x = 0.60 + i * (card_w + gap)
-        style_rect(slide, x, 2.86, card_w, 3.92, fill=C_WHITE, border=C_BORDER, border_pt=1.0, corner_radius=0.04)
-        style_rect(slide, x, 2.86, card_w, 0.08, fill=color_c, border=None, rounded=False)
-        add_badge(slide, x + 0.22, 3.12, 1.38, 0.42, badge, fill=color_c, text_color=C_WHITE, border=None, size_pt=14)
-        _, tf_c = add_textbox(slide, x + 0.22, 3.68, card_w - 0.44, 2.96, margin_h=0.0, margin_v=0.0)
-        add_para(tf_c, title_c, size_pt=16, bold=True, color=C_TEXT, line_spacing=1.28, space_after_pt=12, first=True)
-        add_para(tf_c, desc_c, size_pt=14, bold=False, color=C_TEXT_SUB, line_spacing=1.42, space_after_pt=0)
+        style_rect(slide, x, 2.82, card_w, 4.00, fill=C_WHITE, border=C_BORDER, border_pt=1.0, corner_radius=0.04)
+        style_rect(slide, x, 2.82, card_w, 0.08, fill=color_c, border=None, rounded=False)
+        add_badge(slide, x + 0.20, 3.00, 1.32, 0.38, badge, fill=color_c, text_color=C_WHITE, border=None, size_pt=14)
+        add_dummy_illustration_box(slide, x + 0.20, 3.48, card_w - 0.40, 1.12, dummy_lbl, dummy_motif, accent=color_c)
+        _, tf_c = add_textbox(slide, x + 0.20, 4.70, card_w - 0.40, 2.02, margin_h=0.0, margin_v=0.0)
+        add_para(tf_c, title_c, size_pt=15.5, bold=True, color=C_TEXT, line_spacing=1.22, space_after_pt=6, first=True)
+        add_para(tf_c, desc_c, size_pt=14, bold=False, color=C_TEXT_SUB, line_spacing=1.30, space_after_pt=0)
 
 
 def build_slide_04_feature_architecture(prs: Presentation) -> None:
@@ -706,7 +825,7 @@ def build_slide_05_feature_process(prs: Presentation) -> None:
 
 
 def build_slide_06_feature_appliance(prs: Presentation) -> None:
-    """P6：専用端末完結・シンプル運用（対応ファイル形式はP8へ分離し余白を最大化）."""
+    """P6：専用端末完結・シンプル運用（実画面スクリーンショットを組み込み）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
@@ -715,59 +834,216 @@ def build_slide_06_feature_appliance(prs: Presentation) -> None:
         6,
     )
 
-    top_cards = [
-        (
-            0.60,
-            "POINT 01",
-            "既存PCを流用しない\n「専用端末」での一式納品",
-            "汎用PCの流用では、意図しない通信復帰・設定変更・不要ソフト混入といった人的リスクが残ります。新規専用端末に一式を構築してお届けします。",
-            [
-                "外部通信経路を端末レベルで遮断",
-                "業務利用アカウントと管理権限を分離",
-                "電源投入から専用運用まで一貫品質",
-            ],
-            C_BRAND_LIGHT,
-            C_BRAND_BORDER,
-            C_BRAND,
-        ),
-        (
-            6.83,
-            "POINT 02",
-            "IT専任者がいない現場でも\n迷わないシンプル1画面運用",
-            "専門知識や複雑な設定作業を不要にし、日常業務の延長で誰でも同じ品質の安全化処理を実行できる設計です。",
-            [
-                "専用アイコンを開くだけの1画面操作",
-                "要確認箇所を強調表示し目視負担を軽減",
-                "初回操作研修・規程整備ガイドも付属",
-            ],
-            C_TEAL_LIGHT,
-            C_TEAL_BORDER,
-            C_TEAL,
-        ),
-    ]
-    for x, badge, head, body, bullets, bg, border, col in top_cards:
-        style_rect(slide, x, 1.50, 5.90, 5.26, fill=bg, border=border, border_pt=1.3, corner_radius=0.04)
-        add_badge(slide, x + 0.28, 1.76, 1.58, 0.42, badge, fill=col, text_color=C_WHITE, border=None, size_pt=14)
-        _, tf = add_textbox(slide, x + 0.28, 2.32, 5.34, 4.24, margin_h=0.0, margin_v=0.0)
-        add_para(tf, head, size_pt=17, bold=True, color=col, line_spacing=1.28, space_after_pt=12, first=True)
-        add_para(tf, body, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.42, space_after_pt=16)
-        for b in bullets:
-            add_mixed_para(
-                tf,
-                [("✓ ", 14.5, True, col), (b, 14, True, C_TEXT)],
-                line_spacing=1.38,
-                space_after_pt=8,
-            )
+    # 左カード：POINT 01 専用端末（デスクトップ実画面2枚付き）
+    style_rect(slide, 0.60, 1.46, 5.90, 5.34, fill=C_BRAND_LIGHT, border=C_BRAND_BORDER, border_pt=1.3, corner_radius=0.04)
+    add_badge(slide, 0.84, 1.66, 1.48, 0.40, "POINT 01", fill=C_BRAND, text_color=C_WHITE, border=None, size_pt=14)
+    _, tf_l = add_textbox(slide, 0.84, 2.14, 5.42, 1.62, margin_h=0.0, margin_v=0.0)
+    add_para(tf_l, "既存PCを流用しない「専用端末」での一式納品", size_pt=16, bold=True, color=C_BRAND_DARK, line_spacing=1.22, space_after_pt=6, first=True)
+    add_para(
+        tf_l,
+        "外部通信経路を端末レベルで遮断し、不要アプリを排除した専用機として納品。起動と電源操作だけで迷わず扱えます。",
+        size_pt=14,
+        bold=False,
+        color=C_TEXT,
+        line_spacing=1.32,
+        space_after_pt=0,
+    )
+    # 実画面：専用アイコン＋電源ボタン（2枚横並び）
+    add_screenshot_fitted(
+        slide,
+        "012_デスクトップ画面_AI-CleanGate-icon.png",
+        0.84,
+        3.82,
+        2.62,
+        2.12,
+        frame_fill=C_WHITE,
+        frame_border=C_BRAND_BORDER,
+    )
+    add_screenshot_fitted(
+        slide,
+        "011_デスクトップ画面_電源オフ＆再起動.png",
+        3.64,
+        3.82,
+        2.62,
+        2.12,
+        frame_fill=C_WHITE,
+        frame_border=C_BRAND_BORDER,
+    )
+    _, tf_lc = add_textbox(slide, 0.84, 6.08, 5.42, 0.56, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+    add_para(
+        tf_lc,
+        "▲ 実機画面：専用アイコンと電源ボタンのみの構成",
+        size_pt=14,
+        bold=True,
+        color=C_BRAND_DARK,
+        align=PP_ALIGN.CENTER,
+        line_spacing=1.18,
+        space_after_pt=0,
+        first=True,
+    )
+
+    # 右カード：POINT 02 迷わない1画面運用（初期画面実画面付き）
+    style_rect(slide, 6.83, 1.46, 5.90, 5.34, fill=C_TEAL_LIGHT, border=C_TEAL_BORDER, border_pt=1.3, corner_radius=0.04)
+    add_badge(slide, 7.07, 1.66, 1.48, 0.40, "POINT 02", fill=C_TEAL, text_color=C_WHITE, border=None, size_pt=14)
+    _, tf_r = add_textbox(slide, 7.07, 2.12, 5.42, 1.24, margin_h=0.0, margin_v=0.0)
+    add_para(tf_r, "IT専任者不在でも迷わない1画面運用", size_pt=16, bold=True, color=C_TEAL, line_spacing=1.22, space_after_pt=6, first=True)
+    add_para(
+        tf_r,
+        "画面上部に「外部通信 遮断中」を常時表示。ファイルをドロップするだけで即座に安全化処理が始まります。",
+        size_pt=14,
+        bold=False,
+        color=C_TEXT,
+        line_spacing=1.30,
+        space_after_pt=0,
+    )
+    add_screenshot_fitted(
+        slide,
+        "020_AI-CleanGate起動直後の初期画面.png",
+        7.07,
+        3.40,
+        5.42,
+        2.70,
+        frame_fill=C_WHITE,
+        frame_border=C_TEAL_BORDER,
+    )
+    _, tf_rc = add_textbox(slide, 7.07, 6.16, 5.42, 0.52, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+    add_para(
+        tf_rc,
+        "▲ 実機画面：起動直後の操作画面（通信遮断を常時明示）",
+        size_pt=14,
+        bold=True,
+        color=C_TEAL,
+        align=PP_ALIGN.CENTER,
+        line_spacing=1.18,
+        space_after_pt=0,
+        first=True,
+    )
 
 
-def build_slide_07_benefits(prs: Presentation) -> None:
-    """P7：得られる3つの効果（適合業務マップはP8へ分離）."""
+def build_slide_07_demo_flow(prs: Presentation) -> None:
+    """新P7：実画面デモ ① 基本操作フロー（一括投入→並列比較→USB保存）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
-        "06 / 得られる効果",
-        "業務負荷軽減・知見の組織資産化・説明責任の担保を同時に実現します。",
+        "06 / 操作画面 ① 基本の3ステップ",
+        "複数ファイルを一括投入し、確認・確定して安全化済みデータをUSBへ保存します。",
         7,
+    )
+
+    steps = [
+        (
+            "STEP 1",
+            "一括投入・自動仕分け",
+            "051_ファイル詳細（原文vs匿名化後・要確認）.png",
+            "多形式をまとめて処理。確認が必要なファイルだけを先頭へ自動表示します。",
+            C_BRAND,
+        ),
+        (
+            "STEP 2",
+            "原文・匿名化を並列比較",
+            "042_ファイル詳細（原文vs匿名化後・PASS状態）.png",
+            "色分け表示で変換箇所を直感確認。問題なければ「確認OK」で確定します。",
+            C_BRAND_DARK,
+        ),
+        (
+            "STEP 3",
+            "安全化後にUSBへ保存",
+            "056_ファイル詳細（原文vs匿名化後・USBに保存）.png",
+            "確定データを専用USBへ一括出力。100件単位の連続処理にも対応します。",
+            C_TEAL,
+        ),
+    ]
+    cw = 3.85
+    cgap = 0.29
+    for i, (badge, head, img_name, desc, col) in enumerate(steps):
+        x = 0.60 + i * (cw + cgap)
+        style_rect(slide, x, 1.46, cw, 5.34, fill=C_WHITE, border=C_BORDER, border_pt=1.0, corner_radius=0.04)
+        style_rect(slide, x, 1.46, cw, 0.08, fill=col, border=None, rounded=False)
+        add_badge(slide, x + 0.16, 1.66, 1.18, 0.38, badge, fill=col, text_color=C_WHITE, border=None, size_pt=14)
+        _, tf_h = add_textbox(slide, x + 1.42, 1.64, cw - 1.56, 0.42, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+        add_para(tf_h, head, size_pt=14.5, bold=True, color=col, line_spacing=1.15, space_after_pt=0, first=True)
+
+        add_screenshot_fitted(
+            slide,
+            img_name,
+            x + 0.14,
+            2.14,
+            cw - 0.28,
+            2.96,
+            frame_fill=C_SUBTLE,
+            frame_border=C_BORDER,
+        )
+
+        _, tf_d = add_textbox(slide, x + 0.18, 5.20, cw - 0.36, 1.48, margin_h=0.0, margin_v=0.0)
+        add_para(tf_d, desc, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.34, space_after_pt=0, first=True)
+
+        if i < 2:
+            add_arrow_right(slide, x + cw + 0.05, 3.48, 0.19, 0.28, color=C_BORDER_STRONG)
+
+
+def build_slide_08_demo_safety(prs: Presentation) -> None:
+    """新P8：実画面デモ ② 二重安全装置（残存疑い赤警告 → 手動修正 → 自動チェックPASS）."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_chrome(
+        slide,
+        "07 / 操作画面 ② 二重安全装置と手動修正",
+        "見落とし疑いを赤色で自動警告し、その場で手動修正して安全を確定できます。",
+        8,
+    )
+
+    panels = [
+        (
+            0.60,
+            "警告 ①",
+            "残存疑いを赤警告（地元辞書も同時保護）",
+            "052_ファイル詳細（原文vs匿名化後・残存疑い）.png",
+            "電話番号の断片を「要確認」と赤警告。駅名・地域名など固有辞書も一括保護します。",
+            C_AMBER,
+            C_AMBER_LIGHT,
+            C_AMBER_BORDER,
+        ),
+        (
+            6.81,
+            "確定 ②",
+            "手動修正でマスク → 即座に自動チェックPASS",
+            "054_ファイル詳細（原文vs匿名化後・手動修正中）.png",
+            "該当箇所を画面上で直接修正すると再チェックが即実行され、緑のPASSを確認して確定できます。",
+            C_TEAL,
+            C_TEAL_LIGHT,
+            C_TEAL_BORDER,
+        ),
+    ]
+    for x, badge, head, img_name, desc, col, bg, border in panels:
+        style_rect(slide, x, 1.44, 5.92, 5.38, fill=C_WHITE, border=border, border_pt=1.3, corner_radius=0.04)
+        style_rect(slide, x, 1.44, 5.92, 0.08, fill=col, border=None, rounded=False)
+        add_badge(slide, x + 0.18, 1.62, 1.18, 0.38, badge, fill=col, text_color=C_WHITE, border=None, size_pt=14)
+        _, tf_h = add_textbox(slide, x + 1.44, 1.60, 4.34, 0.42, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+        add_para(tf_h, head, size_pt=14, bold=True, color=col, line_spacing=1.15, space_after_pt=0, first=True)
+
+        add_screenshot_fitted(
+            slide,
+            img_name,
+            x + 0.16,
+            2.08,
+            5.60,
+            3.72,
+            frame_fill=C_SUBTLE,
+            frame_border=C_BORDER,
+        )
+
+        style_rect(slide, x + 0.16, 5.88, 5.60, 0.82, fill=bg, border=border, border_pt=0.8, corner_radius=0.06)
+        _, tf_d = add_textbox(slide, x + 0.28, 5.92, 5.36, 0.74, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+        add_para(tf_d, desc, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.24, space_after_pt=0, first=True)
+
+
+def build_slide_09_benefits(prs: Presentation) -> None:
+    """P9：得られる3つの効果."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_chrome(
+        slide,
+        "08 / 得られる効果",
+        "業務負荷軽減・知見の組織資産化・説明責任の担保を同時に実現します。",
+        9,
     )
 
     # 左カラム：効果イラスト
@@ -806,53 +1082,55 @@ def build_slide_07_benefits(prs: Presentation) -> None:
         add_para(tf_d, desc, size_pt=14, bold=False, color=C_TEXT_SUB, line_spacing=1.34, space_after_pt=0, first=True)
 
 
-def build_slide_08_use_cases_formats(prs: Presentation) -> None:
-    """P8（新設分割）：主な対象業務と対応ファイル形式."""
+def build_slide_10_use_cases_formats(prs: Presentation) -> None:
+    """P10：主な対象業務と対応ファイル形式（右側にダミーイラスト枠を配置）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
-        "07 / 主な対象業務と対応ファイル形式",
+        "09 / 主な対象業務と対応ファイル形式",
         "日々の蓄積文書を幅広くカバーし、横断分析や報告書作成へ活かせます。",
-        8,
+        10,
     )
 
-    _, tf_sec = add_textbox(slide, 0.60, 1.44, 12.13, 0.42, margin_h=0.0, margin_v=0.0)
-    add_para(tf_sec, "特に高い効果を発揮する対象業務（日次・週次・月次で蓄積される文書の一括活用）", size_pt=15.5, bold=True, color=C_BRAND_DARK, line_spacing=1.15, space_after_pt=0, first=True)
+    _, tf_sec = add_textbox(slide, 0.60, 1.42, 7.65, 0.40, margin_h=0.0, margin_v=0.0)
+    add_para(tf_sec, "特に高い効果を発揮する対象業務（日次・月次文書の横断活用）", size_pt=15, bold=True, color=C_BRAND_DARK, line_spacing=1.15, space_after_pt=0, first=True)
 
-    # 上段3カード
-    row1 = [
-        ("相談記録・支援日報", "傾向分析・支援品質の標準化・離脱予兆の早期把握"),
-        ("面談カルテ・審査メモ", "要点整理・属人知見のナレッジ共有・引き継ぎ効率化"),
-        ("苦情・問い合わせ履歴", "発生要因の分類・再発防止策の立案・品質改善"),
+    # 左カラム：5業務リスト（すっきり整理）
+    use_cases = [
+        ("相談記録・支援日報", "傾向分析・支援品質の標準化・離脱予兆の早期把握", C_BRAND),
+        ("面談カルテ・審査メモ", "要点整理・属人知見のナレッジ共有・引き継ぎ効率化", C_BRAND),
+        ("苦情・問い合わせ履歴", "発生要因の分類・再発防止策の立案・品質改善", C_BRAND),
+        ("営業報告書・商談記録", "受注の勝ち筋抽出・提案書改善・営業ナレッジ展開", C_TEAL),
+        ("顧客・住民アンケート", "潜在ニーズの横断分類・次期企画や提言の根拠づくり", C_TEAL),
     ]
-    w3 = 3.85
-    g3 = 0.29
-    for i, (t, d) in enumerate(row1):
-        x = 0.60 + i * (w3 + g3)
-        style_rect(slide, x, 1.96, w3, 1.56, fill=C_WHITE, border=C_BORDER, border_pt=1.0, corner_radius=0.04)
-        style_rect(slide, x, 1.96, w3, 0.08, fill=C_BRAND, border=None, rounded=False)
-        _, tf = add_textbox(slide, x + 0.20, 2.14, w3 - 0.40, 1.28, margin_h=0.0, margin_v=0.0)
-        add_para(tf, t, size_pt=15.5, bold=True, color=C_TEXT, line_spacing=1.2, space_after_pt=8, first=True)
-        add_para(tf, d, size_pt=14, bold=False, color=C_TEXT_SUB, line_spacing=1.32, space_after_pt=0)
+    for i, (t, d, col) in enumerate(use_cases):
+        y = 1.90 + i * 0.66
+        style_rect(slide, 0.60, y, 7.65, 0.58, fill=C_WHITE, border=C_BORDER, border_pt=0.9, corner_radius=0.05)
+        style_rect(slide, 0.60, y, 0.10, 0.58, fill=col, border=None, rounded=False)
+        _, tf = add_textbox(slide, 0.82, y + 0.04, 7.30, 0.50, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+        add_mixed_para(
+            tf,
+            [(t + "：", 14, True, C_TEXT), (d, 14, False, C_TEXT_SUB)],
+            line_spacing=1.15,
+            space_after_pt=0,
+            first=True,
+        )
 
-    # 中段2カード（ワイド）
-    row2 = [
-        ("営業報告書・商談記録", "受注の勝ち筋抽出・提案書改善・営業ナレッジの横展開"),
-        ("顧客・住民アンケート自由記述", "潜在ニーズの横断分類・次期企画や政策提言の根拠づくり"),
-    ]
-    w2 = 5.92
-    g2 = 0.29
-    for i, (t, d) in enumerate(row2):
-        x = 0.60 + i * (w2 + g2)
-        style_rect(slide, x, 3.70, w2, 1.40, fill=C_WHITE, border=C_BORDER, border_pt=1.0, corner_radius=0.04)
-        style_rect(slide, x, 3.70, w2, 0.08, fill=C_TEAL, border=None, rounded=False)
-        _, tf = add_textbox(slide, x + 0.22, 3.88, w2 - 0.44, 1.12, margin_h=0.0, margin_v=0.0)
-        add_para(tf, t, size_pt=15.5, bold=True, color=C_TEXT, line_spacing=1.2, space_after_pt=6, first=True)
-        add_para(tf, d, size_pt=14, bold=False, color=C_TEXT_SUB, line_spacing=1.32, space_after_pt=0)
+    # 右カラム：多様な業務文書集約イメージ（ダミーイラスト枠）
+    add_dummy_illustration_box(
+        slide,
+        8.52,
+        1.46,
+        4.21,
+        3.68,
+        "多様な業務文書の集約",
+        "相談記録・カルテ・日報・\nアンケート等の各形式ファイルが\nAI CleanGate へ集約される図",
+        accent=C_BRAND_DARK,
+    )
 
     # 下段：対応ファイル形式バー
-    style_rect(slide, 0.60, 5.32, 12.13, 1.46, fill=C_BRAND_LIGHT, border=C_BRAND_BORDER, border_pt=1.1, corner_radius=0.04)
-    _, tf_f = add_textbox(slide, 0.88, 5.44, 11.57, 1.22, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+    style_rect(slide, 0.60, 5.34, 12.13, 1.44, fill=C_BRAND_LIGHT, border=C_BRAND_BORDER, border_pt=1.1, corner_radius=0.04)
+    _, tf_f = add_textbox(slide, 0.88, 5.44, 11.57, 1.24, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
     add_para(tf_f, "対応ファイル形式（日常業務の主要テキスト系文書をカバー）", size_pt=15.5, bold=True, color=C_BRAND_DARK, line_spacing=1.2, space_after_pt=8, first=True)
     add_mixed_para(
         tf_f,
@@ -866,14 +1144,14 @@ def build_slide_08_use_cases_formats(prs: Presentation) -> None:
     add_para(tf_f, "※紙書類・スキャン画像データの文字読み取り（OCR）は非対象です。", size_pt=14, bold=False, color=C_TEXT_SUB, line_spacing=1.2, space_after_pt=0)
 
 
-def build_slide_09_models(prs: Presentation) -> None:
-    """P9（分割）：3モデルラインナップ共通構成（全モデル同一機能）."""
+def build_slide_11_models(prs: Presentation) -> None:
+    """P11：3モデルラインナップ共通構成（各モデルに端末外観ダミーイラスト枠を配置）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
-        "08 / モデルラインナップ（全モデル同一機能）",
+        "10 / モデルラインナップ（全モデル同一機能）",
         "全モデル同一機能・構築費一律。処理規模に応じて最適な端末を選べます。",
-        9,
+        11,
     )
 
     models = [
@@ -881,66 +1159,82 @@ def build_slide_09_models(prs: Presentation) -> None:
             "エントリー",
             "通常処理向け",
             "省スペース一体型モデル",
-            "少量データの定期処理や、一定の処理待ち時間を許容できる場合の基本モデル。上位機と同じ全機能を利用できます。",
+            "少量データの定期処理向け。上位機と同じ全機能を利用できます。",
             "推奨：小規模拠点・定期処理",
+            "一体型PC（標準）",
+            "省スペース一体型の端末イメージ",
             False,
         ),
         (
             "ミッドレンジ",
             "★ 推奨主力",
-            "省スペース一体型（標準・高速）",
-            "日常的な文書処理からまとまった横断分析まで実用速度で快適に稼働するバランス重視の主力モデルです。",
+            "省スペース一体型（高速）",
+            "日常処理から横断分析まで実用速度で快適に稼働する主力モデルです。",
             "推奨：営業店・士業・中堅部門",
+            "一体型PC（主力）",
+            "高速処理対応の一体型端末イメージ",
             True,
         ),
         (
             "ハイエンド",
             "大量一括処理向け",
             "大容量・据置モデル",
-            "数千件規模の記録をまとめて高速一括処理する用途に向けたハイパワー据置モデルです。",
+            "数千件規模の記録をまとめて高速一括処理するハイパワー据置モデルです。",
             "推奨：本部・審査部門・大型案件",
+            "据置型PC（上位）",
+            "大容量・据置モデルの端末イメージ",
             False,
         ),
     ]
     mw = 3.85
     mgap = 0.29
-    for i, (m_name, badge_text, m_form, m_desc, m_target, is_main) in enumerate(models):
+    for i, (m_name, badge_text, m_form, m_desc, m_target, d_lbl, d_motif, is_main) in enumerate(models):
         x = 0.60 + i * (mw + mgap)
         bg = C_BRAND_LIGHT if is_main else C_WHITE
         border = C_BRAND if is_main else C_BORDER
         b_pt = 2.0 if is_main else 1.0
-        style_rect(slide, x, 1.52, mw, 5.24, fill=bg, border=border, border_pt=b_pt, corner_radius=0.04)
+        style_rect(slide, x, 1.48, mw, 5.32, fill=bg, border=border, border_pt=b_pt, corner_radius=0.04)
 
         add_badge(
             slide,
-            x + 0.22,
-            1.76,
-            2.10 if not is_main else 1.80,
-            0.42,
+            x + 0.20,
+            1.66,
+            2.05 if not is_main else 1.75,
+            0.38,
             badge_text,
             fill=C_BRAND if is_main else C_SUBTLE,
             text_color=C_WHITE if is_main else C_TEXT_SUB,
             border=None if is_main else C_BORDER,
             size_pt=14,
         )
-        _, tf = add_textbox(slide, x + 0.22, 2.34, mw - 0.44, 3.40, margin_h=0.0, margin_v=0.0)
-        add_para(tf, m_name, size_pt=20, bold=True, color=C_BRAND_DARK if is_main else C_TEXT, line_spacing=1.18, space_after_pt=6, first=True)
-        add_para(tf, m_form, size_pt=14.5, bold=True, color=C_BRAND if is_main else C_TEXT_SUB, line_spacing=1.22, space_after_pt=14)
-        add_para(tf, m_desc, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.42, space_after_pt=0)
+        add_dummy_illustration_box(
+            slide,
+            x + 0.20,
+            2.14,
+            mw - 0.40,
+            1.42,
+            d_lbl,
+            d_motif,
+            accent=C_BRAND if is_main else C_TEXT_SUB,
+        )
+        _, tf = add_textbox(slide, x + 0.20, 3.66, mw - 0.40, 2.26, margin_h=0.0, margin_v=0.0)
+        add_para(tf, m_name, size_pt=19, bold=True, color=C_BRAND_DARK if is_main else C_TEXT, line_spacing=1.15, space_after_pt=4, first=True)
+        add_para(tf, m_form, size_pt=14, bold=True, color=C_BRAND if is_main else C_TEXT_SUB, line_spacing=1.18, space_after_pt=8)
+        add_para(tf, m_desc, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.34, space_after_pt=0)
 
         # 下部推奨枠
         style_rect(
             slide,
             x + 0.20,
-            5.96,
+            6.04,
             mw - 0.40,
-            0.60,
+            0.58,
             fill=C_WHITE if is_main else C_SUBTLE,
             border=C_BRAND_BORDER if is_main else C_BORDER,
             border_pt=0.9,
             corner_radius=0.06,
         )
-        _, tf_t = add_textbox(slide, x + 0.28, 6.00, mw - 0.56, 0.52, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+        _, tf_t = add_textbox(slide, x + 0.26, 6.08, mw - 0.52, 0.50, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
         add_para(tf_t, m_target, size_pt=14, bold=True, color=C_BRAND_DARK if is_main else C_TEXT_SUB, align=PP_ALIGN.CENTER, line_spacing=1.1, space_after_pt=0, first=True)
 
 
@@ -955,7 +1249,7 @@ def _build_plan_features_slide(
         set_slide_hidden(slide, True)
         add_chrome(
             slide,
-            "09 / 直販プランの特長（直接販売向け）",
+            "11 / 直販プランの特長（直接販売向け）",
             "注文時の最適PC選定で初期投資を抑えつつ、本格的な安全基盤を導入できます。",
             page_num,
         )
@@ -1005,7 +1299,7 @@ def _build_plan_features_slide(
     else:
         add_chrome(
             slide,
-            "09 / 標準プランの特長",
+            "11 / 標準プランの特長",
             "厳格な調達・監査要件と5年後の最新化まで見据えた標準プランです。",
             page_num,
         )
@@ -1091,7 +1385,7 @@ def _build_pricing_slide(prs: Presentation, *, is_direct: bool, page_num: int) -
         set_slide_hidden(slide, True)
         add_chrome(
             slide,
-            "10 / 価格設定の透明性（直販プラン）",
+            "12 / 価格設定の透明性（直販プラン）",
             "最適PC実費精算・ソフト月額0円・一律構築費で、導入しやすい価格を実現します。",
             page_num,
             note_text="※本資料の価格はすべて税抜価格です。端末は最適PC実費精算（監査機能は準備中）。",
@@ -1111,7 +1405,7 @@ def _build_pricing_slide(prs: Presentation, *, is_direct: bool, page_num: int) -
     else:
         add_chrome(
             slide,
-            "10 / 価格設定の透明性（標準プラン）",
+            "12 / 価格設定の透明性（標準プラン）",
             "端末実費精算・ソフト月額0円・構築費一律固定で、明快な価格を実現します。",
             page_num,
             note_text="※本資料の価格はすべて税抜価格です。端末は調達時実費精算（監査機能は準備中）。",
@@ -1179,7 +1473,7 @@ def _build_tco_comparison_slide(prs: Presentation, *, is_direct: bool, page_num:
         set_slide_hidden(slide, True)
         add_chrome(
             slide,
-            "11 / 総コスト比較：1年・3年・6年（直販プラン・端末代込）",
+            "13 / 総コスト比較：1年・3年・6年（直販プラン・端末代込）",
             "端末代込みの支払総額で比較すると、長期運用ほど総コスト差が大きく広がります。",
             page_num,
             note_text="※当社・A社は同端末25〜35万込（A社は保守・辞書・構築別）。C社は専用端末不要・外部送信あり。",
@@ -1204,7 +1498,7 @@ def _build_tco_comparison_slide(prs: Presentation, *, is_direct: bool, page_num:
     else:
         add_chrome(
             slide,
-            "11 / 総コスト比較：1年・3年・6年（標準プラン・端末代込）",
+            "13 / 総コスト比較：1年・3年・6年（標準プラン・端末代込）",
             "端末代込みの支払総額で比較すると、長期運用ほど総コスト差が大きく広がります。",
             page_num,
             note_text="※当社・A社は同端末52万円込（A社は保守・辞書・構築別）。C社は専用端末不要・外部送信あり。",
@@ -1271,14 +1565,14 @@ def _build_tco_comparison_slide(prs: Presentation, *, is_direct: bool, page_num:
     add_para(tf_bt, bottom_body, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.28, space_after_pt=0)
 
 
-def build_slide_13_dict_overview(prs: Presentation) -> None:
-    """P13（2枚分割①）：辞書カスタマイズオプション概要と1件単価（50円/件）."""
+def build_slide_15_dict_overview(prs: Presentation) -> None:
+    """P15（2枚分割①）：辞書カスタマイズオプション概要と1件単価（50円/件）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
-        "12 / 辞書カスタマイズオプション ① 概要・料金目安",
+        "14 / 辞書カスタマイズオプション ① 概要・料金目安",
         "地域・業界に特化した専用マスタ辞書を、買い切りオプションで事前搭載できます。",
-        13,
+        15,
     )
 
     # 左カラム：イラスト＋標準辞書との違い
@@ -1342,14 +1636,14 @@ def build_slide_13_dict_overview(prs: Presentation) -> None:
         add_para(tf_d, desc, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.34, space_after_pt=0, first=True)
 
 
-def build_slide_14_dict_lineup(prs: Presentation) -> None:
-    """P14（2枚分割②）：5種マスタ辞書ラインナップ一覧（重複表記を排除）."""
+def build_slide_16_dict_lineup(prs: Presentation) -> None:
+    """P16（2枚分割②）：5種マスタ辞書ラインナップ一覧（重複表記を排除）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
-        "13 / 辞書カスタマイズオプション ② 対応ラインナップ（5種）",
+        "15 / 辞書カスタマイズオプション ② 対応ラインナップ（5種）",
         "地名・駅名・企業・医療・学校の5分野から必要なマスタ辞書を選択できます。",
-        14,
+        16,
     )
 
     rows, cols = 6, 3
@@ -1398,24 +1692,34 @@ def build_slide_14_dict_lineup(prs: Presentation) -> None:
     )
 
 
-def build_slide_15_maintenance(prs: Presentation) -> None:
-    """P15（保守と研修を分離）：分離型保守オプション."""
+def build_slide_17_maintenance(prs: Presentation) -> None:
+    """P17：分離型保守オプション（各保守メニューにダミーイラスト枠を配置）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
-        "14 / 保守オプション（分離型・任意選択）",
+        "16 / 保守オプション（分離型・任意選択）",
         "必要な項目だけを選べる分離型保守で、故障対策と辞書更新を低負担で支えます。",
-        15,
+        17,
         note_text="※OS・AI基盤の刷新は5年経過後アップグレードプランで対応（標準プラン）。保守の個別調整も承ります。",
     )
 
     # 左カード：保守① 代替機提供保証
-    style_rect(slide, 0.60, 1.48, 5.92, 4.02, fill=C_WHITE, border=C_BORDER, border_pt=1.1, corner_radius=0.04)
-    style_rect(slide, 0.60, 1.48, 5.92, 0.08, fill=C_BRAND, border=None, rounded=False)
-    add_badge(slide, 0.86, 1.72, 2.15, 0.42, "保守オプション ①", fill=C_BRAND_LIGHT, text_color=C_BRAND, border=C_BRAND_BORDER, size_pt=14)
-    _, tf_m1 = add_textbox(slide, 0.86, 2.26, 5.40, 3.12, margin_h=0.0, margin_v=0.0)
-    add_para(tf_m1, "故障修理時の代替機提供保証", size_pt=16.5, bold=True, color=C_TEXT, line_spacing=1.2, space_after_pt=6, first=True)
-    add_para(tf_m1, "月額 5,000円（ハイエンド 10,000円）", size_pt=15, bold=True, color=C_BRAND_DARK, line_spacing=1.2, space_after_pt=12)
+    style_rect(slide, 0.60, 1.46, 5.92, 4.10, fill=C_WHITE, border=C_BORDER, border_pt=1.1, corner_radius=0.04)
+    style_rect(slide, 0.60, 1.46, 5.92, 0.08, fill=C_BRAND, border=None, rounded=False)
+    add_badge(slide, 0.84, 1.66, 2.08, 0.38, "保守オプション ①", fill=C_BRAND_LIGHT, text_color=C_BRAND, border=C_BRAND_BORDER, size_pt=14)
+    add_dummy_illustration_box(
+        slide,
+        0.84,
+        2.12,
+        5.44,
+        1.04,
+        "代替機手配・返却時初期化",
+        "故障時の代替機納品と返却時の暗号鍵破棄・完全初期化",
+        accent=C_BRAND,
+    )
+    _, tf_m1 = add_textbox(slide, 0.84, 3.24, 5.44, 2.22, margin_h=0.0, margin_v=0.0)
+    add_para(tf_m1, "故障修理時の代替機提供保証", size_pt=16, bold=True, color=C_TEXT, line_spacing=1.18, space_after_pt=4, first=True)
+    add_para(tf_m1, "月額 5,000円（ハイエンド 10,000円）", size_pt=14.5, bold=True, color=C_BRAND_DARK, line_spacing=1.18, space_after_pt=8)
     add_para(
         tf_m1,
         "・故障受付後に代替機を調達・設定し納品（10〜14営業日）。\n"
@@ -1424,17 +1728,27 @@ def build_slide_15_maintenance(prs: Presentation) -> None:
         size_pt=14,
         bold=False,
         color=C_TEXT_SUB,
-        line_spacing=1.38,
+        line_spacing=1.28,
         space_after_pt=0,
     )
 
     # 右カード：保守② 更新辞書データ送付（USB）
-    style_rect(slide, 6.81, 1.48, 5.92, 4.02, fill=C_WHITE, border=C_BORDER, border_pt=1.1, corner_radius=0.04)
-    style_rect(slide, 6.81, 1.48, 5.92, 0.08, fill=C_TEAL, border=None, rounded=False)
-    add_badge(slide, 7.07, 1.72, 2.15, 0.42, "保守オプション ②", fill=C_TEAL_LIGHT, text_color=C_TEAL, border=C_TEAL_BORDER, size_pt=14)
-    _, tf_m2 = add_textbox(slide, 7.07, 2.26, 5.40, 3.12, margin_h=0.0, margin_v=0.0)
-    add_para(tf_m2, "更新辞書データ送付（USB）", size_pt=16.5, bold=True, color=C_TEXT, line_spacing=1.2, space_after_pt=6, first=True)
-    add_para(tf_m2, "月額 10,000円（全モデル一律）", size_pt=15, bold=True, color=C_TEAL, line_spacing=1.2, space_after_pt=12)
+    style_rect(slide, 6.81, 1.46, 5.92, 4.10, fill=C_WHITE, border=C_BORDER, border_pt=1.1, corner_radius=0.04)
+    style_rect(slide, 6.81, 1.46, 5.92, 0.08, fill=C_TEAL, border=None, rounded=False)
+    add_badge(slide, 7.05, 1.66, 2.08, 0.38, "保守オプション ②", fill=C_TEAL_LIGHT, text_color=C_TEAL, border=C_TEAL_BORDER, size_pt=14)
+    add_dummy_illustration_box(
+        slide,
+        7.05,
+        2.12,
+        5.44,
+        1.04,
+        "更新辞書USB送付・画面取込",
+        "最新辞書を専用USBで郵送し、お客様画面から取り込み",
+        accent=C_TEAL,
+    )
+    _, tf_m2 = add_textbox(slide, 7.05, 3.24, 5.44, 2.22, margin_h=0.0, margin_v=0.0)
+    add_para(tf_m2, "更新辞書データ送付（USB）", size_pt=16, bold=True, color=C_TEXT, line_spacing=1.18, space_after_pt=4, first=True)
+    add_para(tf_m2, "月額 10,000円（全モデル一律）", size_pt=14.5, bold=True, color=C_TEAL, line_spacing=1.18, space_after_pt=8)
     add_para(
         tf_m2,
         "・新しい職員名・取引先名・地域名称を反映した更新辞書を作成し、専用USBにて送付します。\n"
@@ -1443,13 +1757,13 @@ def build_slide_15_maintenance(prs: Presentation) -> None:
         size_pt=14,
         bold=False,
         color=C_TEXT_SUB,
-        line_spacing=1.38,
+        line_spacing=1.28,
         space_after_pt=0,
     )
 
     # 下部：月額保守の目安サマリーバー
-    style_rect(slide, 0.60, 5.68, 12.13, 1.12, fill=C_BRAND_LIGHT, border=C_BRAND_BORDER, border_pt=1.1, corner_radius=0.04)
-    _, tf_sum = add_textbox(slide, 0.88, 5.76, 11.58, 0.96, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+    style_rect(slide, 0.60, 5.72, 12.13, 1.08, fill=C_BRAND_LIGHT, border=C_BRAND_BORDER, border_pt=1.1, corner_radius=0.04)
+    _, tf_sum = add_textbox(slide, 0.88, 5.78, 11.58, 0.96, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
     add_para(tf_sum, "月額保守の目安（必要なメニューだけを選択可能）", size_pt=15, bold=True, color=C_BRAND_DARK, line_spacing=1.18, space_after_pt=6, first=True)
     add_mixed_para(
         tf_sum,
@@ -1466,25 +1780,43 @@ def build_slide_15_maintenance(prs: Presentation) -> None:
     )
 
 
-def build_slide_16_spot_training(prs: Presentation) -> None:
-    """P16（独立スライド化・2時間6万円へ改訂）：スポット導入支援研修（オンライン）."""
+def build_slide_18_spot_training(prs: Presentation) -> None:
+    """P18：スポット導入支援研修（オンライン・ダミーイラスト枠付き）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
-        "15 / スポット導入支援研修（任意）",
+        "17 / スポット導入支援研修（任意）",
         "規程整備や現場定着を後押しする単発の個別研修もご用意しています。",
-        16,
+        18,
     )
 
-    # 上部：価格ヒーローカード
-    style_rect(slide, 0.60, 1.50, 12.13, 1.62, fill=C_BRAND_LIGHT, border=C_BRAND, border_pt=1.6, corner_radius=0.04)
-    add_badge(slide, 0.88, 1.72, 2.25, 0.42, "任意スポット支援", fill=C_BRAND, text_color=C_WHITE, border=None, size_pt=14)
-    _, tf_hero_l = add_textbox(slide, 0.88, 2.26, 6.20, 0.72, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
-    add_para(tf_hero_l, "スポット導入支援研修", size_pt=24, bold=True, color=C_BRAND_DARK, line_spacing=1.15, space_after_pt=0, first=True)
+    # 上部左：価格ヒーローカード
+    style_rect(slide, 0.60, 1.48, 7.65, 1.66, fill=C_BRAND_LIGHT, border=C_BRAND, border_pt=1.6, corner_radius=0.04)
+    add_badge(slide, 0.86, 1.68, 2.20, 0.40, "任意スポット支援", fill=C_BRAND, text_color=C_WHITE, border=None, size_pt=14)
+    _, tf_hero = add_textbox(slide, 0.86, 2.16, 7.15, 0.88, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+    add_mixed_para(
+        tf_hero,
+        [
+            ("スポット導入支援研修　", 20, True, C_BRAND_DARK),
+            ("2時間 60,000円", 21, True, C_BRAND),
+        ],
+        line_spacing=1.18,
+        space_after_pt=4,
+        first=True,
+    )
+    add_para(tf_hero, "オンライン個別指導・必要なタイミングでの単発利用可", size_pt=14, bold=True, color=C_TEXT_SUB, line_spacing=1.15, space_after_pt=0)
 
-    _, tf_hero_r = add_textbox(slide, 7.20, 1.72, 5.25, 1.24, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
-    add_para(tf_hero_r, "2時間 60,000円", size_pt=24, bold=True, color=C_BRAND, align=PP_ALIGN.RIGHT, line_spacing=1.15, space_after_pt=4, first=True)
-    add_para(tf_hero_r, "オンライン個別指導・単発利用可", size_pt=14.5, bold=True, color=C_TEXT_SUB, align=PP_ALIGN.RIGHT, line_spacing=1.15, space_after_pt=0)
+    # 上部右：オンライン研修ダミーイラスト枠
+    add_dummy_illustration_box(
+        slide,
+        8.52,
+        1.48,
+        4.21,
+        1.66,
+        "オンライン個別研修",
+        "画面共有で規程整備・現場定着を\n伴走指導するイメージ",
+        accent=C_BRAND,
+    )
 
     # 中段：支援内容3カード
     items = [
@@ -1534,14 +1866,14 @@ def build_slide_16_spot_training(prs: Presentation) -> None:
     )
 
 
-def build_slide_17_trial_flow(prs: Presentation) -> None:
-    """P17（2枚分割①）：無料事前確認の進め方."""
+def build_slide_19_trial_flow(prs: Presentation) -> None:
+    """P19（2枚分割①）：無料事前確認の進め方."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
-        "16 / 導入前の無料事前確認 ① 進め方",
+        "18 / 導入前の無料事前確認 ① 進め方",
         "ご契約前に「架空サンプル10ファイル」で安全化の仕上がりを無料確認できます。",
-        17,
+        19,
     )
 
     # 左カラム：3ステップ
@@ -1565,14 +1897,14 @@ def build_slide_17_trial_flow(prs: Presentation) -> None:
     add_picture_fitted(slide, "07_trial_support.png", 7.88, 1.62, 4.69, 5.02)
 
 
-def build_slide_18_trial_points(prs: Presentation) -> None:
-    """P18（2枚分割②）：確認できる3ポイントと実データ送付不可のお約束."""
+def build_slide_20_trial_points(prs: Presentation) -> None:
+    """P20（2枚分割②）：確認できる3ポイントと実データ送付不可のお約束（ダミーイラスト枠付き）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
-        "17 / 導入前の無料事前確認 ② 確認ポイントと安全上のお約束",
+        "19 / 導入前の無料事前確認 ② 確認ポイントと安全上のお約束",
         "導入前に確認できる3つのポイントと、サンプル送付時のお約束です。",
-        18,
+        20,
     )
 
     # 上段：確認できる3ポイント
@@ -1592,20 +1924,32 @@ def build_slide_18_trial_points(prs: Presentation) -> None:
         add_para(tf, head, size_pt=16, bold=True, color=col, line_spacing=1.22, space_after_pt=10, first=True)
         add_para(tf, desc, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.38, space_after_pt=0)
 
-    # 下段：実データ送付不可の大切なお約束
-    style_rect(slide, 0.60, 4.60, 12.13, 2.18, fill=C_AMBER_LIGHT, border=C_AMBER_BORDER, border_pt=1.6, corner_radius=0.04)
+    # 下段左：実データ送付不可の大切なお約束
+    style_rect(slide, 0.60, 4.60, 8.15, 2.18, fill=C_AMBER_LIGHT, border=C_AMBER_BORDER, border_pt=1.6, corner_radius=0.04)
     style_rect(slide, 0.60, 4.60, 0.14, 2.18, fill=C_AMBER, border=None, rounded=False)
-    _, tf_am = add_textbox(slide, 0.96, 4.78, 11.50, 1.82, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
-    add_para(tf_am, "安全上の大切なお約束（実データ送付不可）", size_pt=17.5, bold=True, color=C_AMBER, line_spacing=1.2, space_after_pt=10, first=True)
+    _, tf_am = add_textbox(slide, 0.94, 4.74, 7.62, 1.90, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+    add_para(tf_am, "安全上の大切なお約束（実データ送付不可）", size_pt=17, bold=True, color=C_AMBER, line_spacing=1.2, space_after_pt=8, first=True)
     add_para(
         tf_am,
         "実在の個人情報・機密情報を含む実データの送付はお受けしておりません。\n"
         "無料事前確認では、必ず架空の氏名・社名・住所・数値に置き換えたサンプルデータ（10ファイル）をご送付ください。",
-        size_pt=14.5,
+        size_pt=14,
         bold=False,
         color=C_TEXT,
-        line_spacing=1.42,
+        line_spacing=1.38,
         space_after_pt=0,
+    )
+
+    # 下段右：実データNG→架空サンプル変換イメージ（ダミーイラスト枠）
+    add_dummy_illustration_box(
+        slide,
+        9.00,
+        4.60,
+        3.73,
+        2.18,
+        "架空データ変換",
+        "実データ送付NG ×\n→ 架空の氏名・住所へ\n置き換えた10ファイル ○",
+        accent=C_AMBER,
     )
 
 
@@ -1622,12 +1966,12 @@ def _build_faq_page(prs: Presentation, *, tracker: str, title: str, page_num: in
         add_para(tf, "A. " + a_text, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.34, space_after_pt=0)
 
 
-def build_slide_19_faq_1(prs: Presentation) -> None:
+def build_slide_21_faq_1(prs: Presentation) -> None:
     _build_faq_page(
         prs,
-        tracker="18 / よくある質問と答え（1 / 2）",
+        tracker="20 / よくある質問と答え（1 / 2）",
         title="導入検討・社内決裁・監査確認の際によくいただくご質問（セキュリティ・導入形態）",
-        page_num=19,
+        page_num=21,
         faqs=[
             (
                 "Q1. クラウドAIに個人情報が送信されることはありませんか？",
@@ -1646,12 +1990,12 @@ def build_slide_19_faq_1(prs: Presentation) -> None:
     )
 
 
-def build_slide_20_faq_2(prs: Presentation) -> None:
+def build_slide_22_faq_2(prs: Presentation) -> None:
     _build_faq_page(
         prs,
-        tracker="19 / よくある質問と答え（2 / 2）",
+        tracker="21 / よくある質問と答え（2 / 2）",
         title="導入検討・社内決裁・監査確認の際によくいただくご質問（運用・対応範囲）",
-        page_num=20,
+        page_num=22,
         faqs=[
             (
                 "Q4. IT専任の担当者がいなくても運用できますか？",
@@ -1670,13 +2014,13 @@ def build_slide_20_faq_2(prs: Presentation) -> None:
     )
 
 
-def build_slide_21_closing(prs: Presentation) -> None:
+def build_slide_23_closing(prs: Presentation) -> None:
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
-        "20 / 導入の流れ・ご相談窓口",
+        "22 / 導入の流れ・ご相談窓口",
         "無料事前確認またはオンライン個別相談から、貴社に合う導入の形を整理します。",
-        21,
+        23,
     )
 
     # 上段：4ステップ導入フロー
@@ -1752,25 +2096,27 @@ def build_presentation(output_path: Path = OUTPUT_PATH) -> Path:
     build_slide_04_feature_architecture(prs)
     build_slide_05_feature_process(prs)
     build_slide_06_feature_appliance(prs)
-    build_slide_07_benefits(prs)
-    build_slide_08_use_cases_formats(prs)
-    build_slide_09_models(prs)
-    _build_plan_features_slide(prs, is_direct=False, page_num=10)
-    _build_pricing_slide(prs, is_direct=False, page_num=11)
-    _build_tco_comparison_slide(prs, is_direct=False, page_num=12)
+    build_slide_07_demo_flow(prs)
+    build_slide_08_demo_safety(prs)
+    build_slide_09_benefits(prs)
+    build_slide_10_use_cases_formats(prs)
+    build_slide_11_models(prs)
+    _build_plan_features_slide(prs, is_direct=False, page_num=12)
+    _build_pricing_slide(prs, is_direct=False, page_num=13)
+    _build_tco_comparison_slide(prs, is_direct=False, page_num=14)
     # 非表示スライド（直販プラン切替用 3枚）
-    _build_plan_features_slide(prs, is_direct=True, page_num=10)
-    _build_pricing_slide(prs, is_direct=True, page_num=11)
-    _build_tco_comparison_slide(prs, is_direct=True, page_num=12)
-    build_slide_13_dict_overview(prs)
-    build_slide_14_dict_lineup(prs)
-    build_slide_15_maintenance(prs)
-    build_slide_16_spot_training(prs)
-    build_slide_17_trial_flow(prs)
-    build_slide_18_trial_points(prs)
-    build_slide_19_faq_1(prs)
-    build_slide_20_faq_2(prs)
-    build_slide_21_closing(prs)
+    _build_plan_features_slide(prs, is_direct=True, page_num=12)
+    _build_pricing_slide(prs, is_direct=True, page_num=13)
+    _build_tco_comparison_slide(prs, is_direct=True, page_num=14)
+    build_slide_15_dict_overview(prs)
+    build_slide_16_dict_lineup(prs)
+    build_slide_17_maintenance(prs)
+    build_slide_18_spot_training(prs)
+    build_slide_19_trial_flow(prs)
+    build_slide_20_trial_points(prs)
+    build_slide_21_faq_1(prs)
+    build_slide_22_faq_2(prs)
+    build_slide_23_closing(prs)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     prs.save(str(output_path))
