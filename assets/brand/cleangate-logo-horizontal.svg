@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 316 64" fill="none" role="img" aria-label="AI CleanGate">
+  <g transform="translate(0, 4) scale(0.875)">
+    <path d="M41 12.5H19.5C15.082 12.5 11.5 16.082 11.5 20.5V43.5C11.5 47.918 15.082 51.5 19.5 51.5H47C49.761 51.5 52 49.261 52 46.5V33.5H30" stroke="#125440" stroke-width="6.8" stroke-linecap="butt" stroke-linejoin="round"/>
+    <rect x="46.2" y="9.1" width="9.2" height="9.2" rx="2.2" fill="#D93848"/>
+  </g>
+  <text x="68" y="43" font-family="'IBM Plex Sans JP', sans-serif" font-size="31" letter-spacing="-0.02em">
+    <tspan fill="#125440" font-weight="500">AI</tspan><tspan dx="7" fill="#16231F" font-weight="700">CleanGate</tspan>
+  </text>
+</svg>
