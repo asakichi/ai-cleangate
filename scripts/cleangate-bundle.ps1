@@ -134,6 +134,7 @@ $releasePaths = @(
     "scripts/cleangate-airgap.sh",
     "tests/test_mvp.py",
     "tests/test_dictionary_db.py",
+    "tests/test_auth.py",
     "tests/sample_data/sample_01_consultation.txt",
     "tests/sample_data/sample_02_report.csv",
     "tests/sample_data/sample_03_interview.xlsx",

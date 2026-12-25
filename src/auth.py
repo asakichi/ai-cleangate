@@ -1,0 +1,755 @@
+"""担当者認証・ロール権限管理・ロックアウト・管理者設定永続化（DATA/db/audit.db）."""
+
+from __future__ import annotations
+
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import math
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import time
+
+from src.config import (
+    IDLE_TIMEOUT_DEFAULT_MINUTES,
+    IDLE_TIMEOUT_MAX_MINUTES,
+    IDLE_TIMEOUT_MIN_MINUTES,
+)
+
+JST = timezone(timedelta(hours=9))
+
+VALID_ROLES = ("operator", "admin")
+MAX_FAILED_ATTEMPTS = 5
+LOCKOUT_SECONDS = 60
+
+OPERATOR_ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,32}$")
+PIN_RE = re.compile(r"^[0-9]{4,6}$")
+RESERVED_OPERATOR_IDS = {"system"}
+
+SCRYPT_N = 16384
+SCRYPT_R = 8
+SCRYPT_P = 1
+SCRYPT_DKLEN = 32
+PBKDF2_ITERATIONS = 600_000
+
+DEFAULT_SCORE_THRESHOLD = 0.5
+MIN_SCORE_THRESHOLD = 0.10
+MAX_SCORE_THRESHOLD = 0.95
+DEFAULT_DELETE_USB_SOURCE = False
+
+# ロール別権限 SSOT（audit_and_auth_spec.md §3）
+# ※監査ログの手動削除・編集・初期化はいかなるロールにも一切付与しない
+ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
+    "operator": frozenset(
+        {
+            "anonymize",
+            "review",
+            "quarantine",
+            "export_usb",
+            "edit_dictionary",
+        }
+    ),
+    "admin": frozenset(
+        {
+            "anonymize",
+            "review",
+            "quarantine",
+            "export_usb",
+            "edit_dictionary",
+            "manage_users",
+            "manage_settings",
+            "view_audit_logs",
+            "export_audit_logs",
+            "manage_dictionary_transfer",
+            "manage_backup",
+            "manage_clock",
+        }
+    ),
+}
+
+ROLE_LABELS: dict[str, str] = {
+    "operator": "一般担当者",
+    "admin": "管理者",
+}
+
+
+@dataclass(frozen=True)
+class AuthUser:
+    """担当者アカウント情報（PIN ソルト・ハッシュは外部露出しない）."""
+
+    operator_id: str
+    display_name: str
+    role: str
+    is_active: bool
+    failed_attempts: int
+    locked_until: str | None
+    created_at: str
+    updated_at: str
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
+
+    @property
+    def role_label(self) -> str:
+        return ROLE_LABELS.get(self.role, self.role)
+
+
+@dataclass(frozen=True)
+class AuthResult:
+    """認証・再認証の実行結果."""
+
+    ok: bool
+    user: AuthUser | None = None
+    error: str = ""
+    locked_remaining_seconds: int = 0
+    lockout_triggered: bool = False
+
+
+@dataclass(frozen=True)
+class AppSettings:
+    """管理者が変更可能なアプリ詳細オプション."""
+
+    idle_timeout_minutes: int = IDLE_TIMEOUT_DEFAULT_MINUTES
+    score_threshold: float = DEFAULT_SCORE_THRESHOLD
+    delete_usb_source: bool = DEFAULT_DELETE_USB_SOURCE
+
+
+def _now_jst(now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(JST)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=JST)
+    return now.astimezone(JST)
+
+
+def _format_iso(dt: datetime) -> str:
+    return dt.astimezone(JST).isoformat(timespec="seconds")
+
+
+def _parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=JST)
+    return dt.astimezone(JST)
+
+
+def has_permission(role: str, permission: str) -> bool:
+    """指定ロールが指定権限を持つか判定する（監査ログ削除等は常に False）."""
+    perms = ROLE_PERMISSIONS.get(role)
+    if perms is None:
+        return False
+    return permission in perms
+
+
+def is_session_idle_expired(
+    last_activity_ts: float,
+    timeout_minutes: int,
+    *,
+    now_ts: float | None = None,
+) -> bool:
+    """最終操作時刻から無操作タイムアウト時間を超過しているか判定する."""
+    current = time.time() if now_ts is None else float(now_ts)
+    limit_sec = max(1, int(timeout_minutes)) * 60.0
+    return (current - float(last_activity_ts)) >= limit_sec
+
+
+def validate_operator_id(operator_id: str) -> str:
+    """担当者 ID の形式を検証して正規化済み文字列を返す."""
+    cleaned = operator_id.strip()
+    if not OPERATOR_ID_RE.fullmatch(cleaned):
+        raise ValueError("担当者 ID は 2〜32 文字の半角英数字・ハイフン・アンダースコアで入力してください。")
+    if cleaned.lower() in RESERVED_OPERATOR_IDS:
+        raise ValueError("その担当者 ID はシステム予約済みのため使用できません。")
+    return cleaned
+
+
+def validate_display_name(display_name: str) -> str:
+    """表示名を検証して前後空白を除去して返す."""
+    cleaned = display_name.strip()
+    if not cleaned or len(cleaned) > 40:
+        raise ValueError("氏名は 1〜40 文字で入力してください。")
+    return cleaned
+
+
+def validate_role(role: str) -> str:
+    """ロール（operator / admin）を検証する."""
+    if role not in VALID_ROLES:
+        raise ValueError("権限区分は「一般担当者」または「管理者」を指定してください。")
+    return role
+
+
+def validate_pin(pin: str) -> str:
+    """個人 PIN（半角数字 4〜6 桁）を検証する."""
+    if not isinstance(pin, str) or not PIN_RE.fullmatch(pin):
+        raise ValueError("PIN は 4〜6 桁の半角数字で入力してください。")
+    return pin
+
+
+def hash_pin(pin: str, *, salt_hex: str | None = None) -> tuple[str, str]:
+    """個人 PIN をランダムソルト付き鍵導出ハッシュ（scrypt 優先 / PBKDF2 互換）へ変換する."""
+    validated_pin = validate_pin(pin)
+    salt_bytes = bytes.fromhex(salt_hex) if salt_hex is not None else secrets.token_bytes(16)
+    final_salt_hex = salt_bytes.hex()
+
+    if hasattr(hashlib, "scrypt"):
+        dk = hashlib.scrypt(
+            validated_pin.encode("utf-8"),
+            salt=salt_bytes,
+            n=SCRYPT_N,
+            r=SCRYPT_R,
+            p=SCRYPT_P,
+            dklen=SCRYPT_DKLEN,
+        )
+        encoded = f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${dk.hex()}"
+    else:
+        dk = hashlib.pbkdf2_hmac(
+            "sha256",
+            validated_pin.encode("utf-8"),
+            salt_bytes,
+            PBKDF2_ITERATIONS,
+            dklen=SCRYPT_DKLEN,
+        )
+        encoded = f"pbkdf2_sha256${PBKDF2_ITERATIONS}${dk.hex()}"
+    return final_salt_hex, encoded
+
+
+def verify_pin_hash(pin: str, salt_hex: str, stored_hash: str) -> bool:
+    """入力 PIN が保存済みソルト・ハッシュと一致するか定数時間比較で検証する."""
+    if not isinstance(pin, str) or not PIN_RE.fullmatch(pin):
+        return False
+    try:
+        salt_bytes = bytes.fromhex(salt_hex)
+    except ValueError:
+        return False
+
+    parts = stored_hash.split("$")
+    try:
+        if len(parts) == 5 and parts[0] == "scrypt" and hasattr(hashlib, "scrypt"):
+            n_val = int(parts[1])
+            r_val = int(parts[2])
+            p_val = int(parts[3])
+            expected_hex = parts[4]
+            dk = hashlib.scrypt(
+                pin.encode("utf-8"),
+                salt=salt_bytes,
+                n=n_val,
+                r=r_val,
+                p=p_val,
+                dklen=len(bytes.fromhex(expected_hex)),
+            )
+            return hmac.compare_digest(dk.hex(), expected_hex)
+        if len(parts) == 3 and parts[0] == "pbkdf2_sha256":
+            iterations = int(parts[1])
+            expected_hex = parts[2]
+            dk = hashlib.pbkdf2_hmac(
+                "sha256",
+                pin.encode("utf-8"),
+                salt_bytes,
+                iterations,
+                dklen=len(bytes.fromhex(expected_hex)),
+            )
+            return hmac.compare_digest(dk.hex(), expected_hex)
+    except (ValueError, OverflowError):
+        return False
+    return False
+
+
+def _row_to_user(row: sqlite3.Row) -> AuthUser:
+    return AuthUser(
+        operator_id=str(row["operator_id"]),
+        display_name=str(row["display_name"]),
+        role=str(row["role"]),
+        is_active=bool(row["is_active"]),
+        failed_attempts=int(row["failed_attempts"]),
+        locked_until=row["locked_until"],
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+    )
+
+
+class AuthStore:
+    """DATA/db/audit.db 内の担当者マスタ・認証ロック状態・アプリ設定を管理する."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        return conn
+
+    def _init_db(self) -> None:
+        now_iso = _format_iso(_now_jst())
+        with closing(self._connect()) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    operator_id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('operator', 'admin')),
+                    pin_salt TEXT NOT NULL,
+                    pin_hash TEXT NOT NULL,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    failed_attempts INTEGER NOT NULL DEFAULT 0,
+                    locked_until TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS auth_terminal_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    failed_attempts INTEGER NOT NULL DEFAULT 0,
+                    locked_until TEXT,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO auth_terminal_state (id, failed_attempts, locked_until, updated_at)
+                VALUES (1, 0, NULL, ?)
+                """,
+                (now_iso,),
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    updated_by TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+
+    def has_any_active_admin(self) -> bool:
+        """有効な管理者アカウントが 1 名以上存在するか判定する."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND is_active = 1"
+            ).fetchone()
+        return int(row["cnt"]) > 0
+
+    def create_initial_admin(
+        self,
+        operator_id: str,
+        display_name: str,
+        pin: str,
+        *,
+        now: datetime | None = None,
+    ) -> AuthUser:
+        """初回起動時（有効管理者 0 名時）に初期管理者アカウントを作成する."""
+        if self.has_any_active_admin():
+            raise ValueError("管理者はすでに登録されているため、初期セットアップは実行できません。")
+        return self.add_user(
+            operator_id=operator_id,
+            display_name=display_name,
+            role="admin",
+            pin=pin,
+            actor_id="SYSTEM",
+            now=now,
+        )
+
+    def add_user(
+        self,
+        operator_id: str,
+        display_name: str,
+        role: str,
+        pin: str,
+        *,
+        actor_id: str = "SYSTEM",
+        now: datetime | None = None,
+    ) -> AuthUser:
+        """新規担当者アカウントを登録する."""
+        _ = actor_id
+        clean_id = validate_operator_id(operator_id)
+        clean_name = validate_display_name(display_name)
+        clean_role = validate_role(role)
+        salt_hex, pin_hash = hash_pin(pin)
+        now_iso = _format_iso(_now_jst(now))
+
+        with closing(self._connect()) as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM users WHERE operator_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if exists is not None:
+                raise ValueError(f"担当者 ID「{clean_id}」はすでに使用されています。")
+
+            conn.execute(
+                """
+                INSERT INTO users (
+                    operator_id, display_name, role, pin_salt, pin_hash,
+                    is_active, failed_attempts, locked_until, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 1, 0, NULL, ?, ?)
+                """,
+                (clean_id, clean_name, clean_role, salt_hex, pin_hash, now_iso, now_iso),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM users WHERE operator_id = ?",
+                (clean_id,),
+            ).fetchone()
+        assert row is not None
+        return _row_to_user(row)
+
+    def disable_user(
+        self,
+        operator_id: str,
+        *,
+        actor_id: str = "SYSTEM",
+        now: datetime | None = None,
+    ) -> AuthUser:
+        """担当者を論理無効化（is_active = 0）する。最後の有効管理者は保護する."""
+        clean_id = operator_id.strip()
+        if actor_id and actor_id != "SYSTEM" and actor_id == clean_id:
+            raise ValueError("現在ログイン中の自分自身のアカウントは無効化できません。")
+
+        now_iso = _format_iso(_now_jst(now))
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE operator_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("指定された担当者が見つかりません。")
+            if not bool(row["is_active"]):
+                raise ValueError("指定された担当者はすでに無効化されています。")
+
+            if row["role"] == "admin":
+                cnt_row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND is_active = 1"
+                ).fetchone()
+                if int(cnt_row["cnt"]) <= 1:
+                    raise ValueError("最後の有効な管理者は削除（無効化）できません。")
+
+            conn.execute(
+                """
+                UPDATE users
+                SET is_active = 0, failed_attempts = 0, locked_until = NULL, updated_at = ?
+                WHERE operator_id = ?
+                """,
+                (now_iso, clean_id),
+            )
+            conn.commit()
+            updated = conn.execute(
+                "SELECT * FROM users WHERE operator_id = ?",
+                (clean_id,),
+            ).fetchone()
+        assert updated is not None
+        return _row_to_user(updated)
+
+    def reset_pin(
+        self,
+        operator_id: str,
+        new_pin: str,
+        *,
+        actor_id: str = "SYSTEM",
+        now: datetime | None = None,
+    ) -> AuthUser:
+        """有効な担当者の PIN を再設定し、失敗回数・ロック状態をクリアする."""
+        _ = actor_id
+        clean_id = operator_id.strip()
+        salt_hex, pin_hash = hash_pin(new_pin)
+        now_iso = _format_iso(_now_jst(now))
+
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE operator_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("指定された担当者が見つかりません。")
+            if not bool(row["is_active"]):
+                raise ValueError("無効化済みの担当者の PIN は変更できません。")
+
+            conn.execute(
+                """
+                UPDATE users
+                SET pin_salt = ?, pin_hash = ?, failed_attempts = 0, locked_until = NULL, updated_at = ?
+                WHERE operator_id = ?
+                """,
+                (salt_hex, pin_hash, now_iso, clean_id),
+            )
+            conn.commit()
+            updated = conn.execute(
+                "SELECT * FROM users WHERE operator_id = ?",
+                (clean_id,),
+            ).fetchone()
+        assert updated is not None
+        return _row_to_user(updated)
+
+    def get_user(self, operator_id: str) -> AuthUser | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE operator_id = ?",
+                (operator_id.strip(),),
+            ).fetchone()
+        return _row_to_user(row) if row is not None else None
+
+    def list_active_users(self) -> list[AuthUser]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM users
+                WHERE is_active = 1
+                ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, display_name ASC, operator_id ASC
+                """
+            ).fetchall()
+        return [_row_to_user(r) for r in rows]
+
+    def list_all_users(self) -> list[AuthUser]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM users
+                ORDER BY is_active DESC, CASE WHEN role = 'admin' THEN 0 ELSE 1 END, operator_id ASC
+                """
+            ).fetchall()
+        return [_row_to_user(r) for r in rows]
+
+    def get_terminal_lock_remaining(self, *, now: datetime | None = None) -> int:
+        now_dt = _now_jst(now)
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT locked_until FROM auth_terminal_state WHERE id = 1"
+            ).fetchone()
+        if row is None or not row["locked_until"]:
+            return 0
+        until = _parse_iso(row["locked_until"])
+        if until is None or until <= now_dt:
+            return 0
+        return max(1, int(math.ceil((until - now_dt).total_seconds())))
+
+    def authenticate(
+        self,
+        operator_id: str,
+        pin: str,
+        *,
+        now: datetime | None = None,
+    ) -> AuthResult:
+        """担当者 ID と個人 PIN を検証し、連続 5 回失敗時は 60 秒ロックを発動する."""
+        clean_id = operator_id.strip()
+        now_dt = _now_jst(now)
+        now_iso = _format_iso(now_dt)
+
+        with closing(self._connect()) as conn:
+            term_row = conn.execute(
+                "SELECT failed_attempts, locked_until FROM auth_terminal_state WHERE id = 1"
+            ).fetchone()
+            term_failed = int(term_row["failed_attempts"]) if term_row else 0
+            term_until = _parse_iso(term_row["locked_until"]) if term_row else None
+
+            if term_until is not None and term_until > now_dt:
+                rem = max(1, int(math.ceil((term_until - now_dt).total_seconds())))
+                return AuthResult(
+                    ok=False,
+                    error=f"認証に連続して失敗したため、一時的にロックされています（残り {rem} 秒）。",
+                    locked_remaining_seconds=rem,
+                    lockout_triggered=False,
+                )
+            if term_until is not None and term_until <= now_dt:
+                term_failed = 0
+                conn.execute(
+                    "UPDATE auth_terminal_state SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1",
+                    (now_iso,),
+                )
+
+            user_row = conn.execute(
+                "SELECT * FROM users WHERE operator_id = ?",
+                (clean_id,),
+            ).fetchone()
+
+            user_failed = 0
+            if user_row is not None and bool(user_row["is_active"]):
+                user_failed = int(user_row["failed_attempts"])
+                user_until = _parse_iso(user_row["locked_until"])
+                if user_until is not None and user_until > now_dt:
+                    rem = max(1, int(math.ceil((user_until - now_dt).total_seconds())))
+                    conn.commit()
+                    return AuthResult(
+                        ok=False,
+                        error=f"認証に連続して失敗したため、一時的にロックされています（残り {rem} 秒）。",
+                        locked_remaining_seconds=rem,
+                        lockout_triggered=False,
+                    )
+                if user_until is not None and user_until <= now_dt:
+                    user_failed = 0
+                    conn.execute(
+                        "UPDATE users SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE operator_id = ?",
+                        (now_iso, clean_id),
+                    )
+
+            pin_ok = (
+                user_row is not None
+                and bool(user_row["is_active"])
+                and verify_pin_hash(pin, str(user_row["pin_salt"]), str(user_row["pin_hash"]))
+            )
+
+            if pin_ok:
+                conn.execute(
+                    "UPDATE auth_terminal_state SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1",
+                    (now_iso,),
+                )
+                conn.execute(
+                    "UPDATE users SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE operator_id = ?",
+                    (now_iso, clean_id),
+                )
+                conn.commit()
+                refreshed = conn.execute(
+                    "SELECT * FROM users WHERE operator_id = ?",
+                    (clean_id,),
+                ).fetchone()
+                assert refreshed is not None
+                return AuthResult(ok=True, user=_row_to_user(refreshed))
+
+            # 失敗時は端末・対象ユーザー双方の失敗カウンタを加算
+            new_term_failed = term_failed + 1
+            new_term_until: str | None = None
+            lockout_triggered = False
+
+            if new_term_failed >= MAX_FAILED_ATTEMPTS:
+                new_term_until = _format_iso(now_dt + timedelta(seconds=LOCKOUT_SECONDS))
+                lockout_triggered = True
+
+            conn.execute(
+                """
+                UPDATE auth_terminal_state
+                SET failed_attempts = ?, locked_until = ?, updated_at = ?
+                WHERE id = 1
+                """,
+                (new_term_failed, new_term_until, now_iso),
+            )
+
+            if user_row is not None and bool(user_row["is_active"]):
+                new_user_failed = user_failed + 1
+                new_user_until: str | None = None
+                if new_user_failed >= MAX_FAILED_ATTEMPTS:
+                    new_user_until = _format_iso(now_dt + timedelta(seconds=LOCKOUT_SECONDS))
+                    lockout_triggered = True
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET failed_attempts = ?, locked_until = ?, updated_at = ?
+                    WHERE operator_id = ?
+                    """,
+                    (new_user_failed, new_user_until, now_iso, clean_id),
+                )
+
+            conn.commit()
+
+        if lockout_triggered:
+            return AuthResult(
+                ok=False,
+                error=f"認証に {MAX_FAILED_ATTEMPTS} 回連続で失敗したため、{LOCKOUT_SECONDS} 秒間ロックしました。",
+                locked_remaining_seconds=LOCKOUT_SECONDS,
+                lockout_triggered=True,
+            )
+        return AuthResult(
+            ok=False,
+            error="担当者 ID または PIN が正しくありません。",
+        )
+
+    def verify_pin(
+        self,
+        operator_id: str,
+        pin: str,
+        *,
+        now: datetime | None = None,
+    ) -> AuthResult:
+        """ログイン中担当者の PIN 再認証を行う（辞書エクスポート等の機密操作向け）."""
+        return self.authenticate(operator_id, pin, now=now)
+
+    def get_settings(self) -> AppSettings:
+        """永続化されている管理者設定を読み込む（未設定項目は既定値）."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
+        raw = {str(r["key"]): str(r["value"]) for r in rows}
+
+        try:
+            idle_min = int(raw.get("idle_timeout_minutes", IDLE_TIMEOUT_DEFAULT_MINUTES))
+        except ValueError:
+            idle_min = IDLE_TIMEOUT_DEFAULT_MINUTES
+        idle_min = max(IDLE_TIMEOUT_MIN_MINUTES, min(IDLE_TIMEOUT_MAX_MINUTES, idle_min))
+
+        try:
+            threshold = float(raw.get("score_threshold", DEFAULT_SCORE_THRESHOLD))
+        except ValueError:
+            threshold = DEFAULT_SCORE_THRESHOLD
+        threshold = max(MIN_SCORE_THRESHOLD, min(MAX_SCORE_THRESHOLD, threshold))
+
+        delete_src_str = raw.get("delete_usb_source", "0").strip().lower()
+        delete_src = delete_src_str in {"1", "true", "yes", "on"}
+
+        return AppSettings(
+            idle_timeout_minutes=idle_min,
+            score_threshold=threshold,
+            delete_usb_source=delete_src,
+        )
+
+    def update_settings(
+        self,
+        *,
+        idle_timeout_minutes: int | None = None,
+        score_threshold: float | None = None,
+        delete_usb_source: bool | None = None,
+        actor_id: str = "SYSTEM",
+        now: datetime | None = None,
+    ) -> AppSettings:
+        """管理者詳細オプションを検証して永続化する."""
+        updates: dict[str, str] = {}
+        if idle_timeout_minutes is not None:
+            if not isinstance(idle_timeout_minutes, int) or isinstance(idle_timeout_minutes, bool):
+                raise ValueError("無操作自動ロック時間は整数（分）で指定してください。")
+            if not (IDLE_TIMEOUT_MIN_MINUTES <= idle_timeout_minutes <= IDLE_TIMEOUT_MAX_MINUTES):
+                raise ValueError(
+                    f"無操作自動ロック時間は {IDLE_TIMEOUT_MIN_MINUTES}〜{IDLE_TIMEOUT_MAX_MINUTES} 分の範囲で指定してください。"
+                )
+            updates["idle_timeout_minutes"] = str(idle_timeout_minutes)
+
+        if score_threshold is not None:
+            val = float(score_threshold)
+            if not (MIN_SCORE_THRESHOLD <= val <= MAX_SCORE_THRESHOLD):
+                raise ValueError(
+                    f"AI 検出感度は {MIN_SCORE_THRESHOLD:.2f}〜{MAX_SCORE_THRESHOLD:.2f} の範囲で指定してください。"
+                )
+            updates["score_threshold"] = f"{val:.2f}"
+
+        if delete_usb_source is not None:
+            updates["delete_usb_source"] = "1" if bool(delete_usb_source) else "0"
+
+        if updates:
+            now_iso = _format_iso(_now_jst(now))
+            clean_actor = (actor_id or "SYSTEM").strip() or "SYSTEM"
+            with closing(self._connect()) as conn:
+                for key, val in updates.items():
+                    conn.execute(
+                        """
+                        INSERT INTO app_settings (key, value, updated_at, updated_by)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            value = excluded.value,
+                            updated_at = excluded.updated_at,
+                            updated_by = excluded.updated_by
+                        """,
+                        (key, val, now_iso, clean_actor),
+                    )
+                conn.commit()
+
+        return self.get_settings()

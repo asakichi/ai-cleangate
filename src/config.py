@@ -25,6 +25,11 @@ SUPPORTED_EXTENSIONS = {".txt", ".csv", ".docx", ".xlsx", ".pdf"}
 USB_OUTPUT_DIRNAME = "安全化済み"
 USB_ERROR_DIRNAME = "要確認_隔離"
 
+# 無操作自動ロック時間（分：既定 3 分、管理者が 1〜10 分で変更可）
+IDLE_TIMEOUT_DEFAULT_MINUTES = 3
+IDLE_TIMEOUT_MIN_MINUTES = 1
+IDLE_TIMEOUT_MAX_MINUTES = 10
+
 
 @dataclass(frozen=True)
 class DataPaths:
@@ -66,6 +71,10 @@ class DataPaths:
 
     @property
     def audit_db(self) -> Path:
+        return self.db_dir / "audit.db"
+
+    @property
+    def legacy_audit_db(self) -> Path:
         return self.processing / "audit_log.db"
 
     def ensure_dirs(self) -> None:
@@ -92,6 +101,7 @@ DIR_CLEAN = DEFAULT_PATHS.clean
 DIR_ERROR = DEFAULT_PATHS.error
 MAPPING_DIR = DEFAULT_PATHS.mappings
 AUDIT_DB_PATH = DEFAULT_PATHS.audit_db
+LEGACY_AUDIT_DB_PATH = DEFAULT_PATHS.legacy_audit_db
 DICTIONARY_DB_PATH = DEFAULT_PATHS.dictionary_db
 
 

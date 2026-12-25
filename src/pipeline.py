@@ -87,6 +87,30 @@ def item_needs_attention(item: dict[str, Any]) -> bool:
     return bool(item.get("recheck_warnings")) and not bool(item.get("reviewed", False))
 
 
+def get_pending_owner(paths: DataPaths = DEFAULT_PATHS) -> tuple[str, str] | None:
+    """確認待ちアイテムに記録されている担当者 (operator_id, display_name) を返す."""
+    for item in list_pending_reviews(paths):
+        owner_id = str(item.get("owner_operator_id", "")).strip()
+        if owner_id:
+            owner_name = str(item.get("owner_display_name", "")).strip() or owner_id
+            return owner_id, owner_name
+    return None
+
+
+def find_other_pending_owner(
+    current_operator_id: str,
+    paths: DataPaths = DEFAULT_PATHS,
+) -> tuple[str, str] | None:
+    """現在ログイン中の担当者とは異なる前担当者の未保存作業が残っていればその情報を返す."""
+    owner = get_pending_owner(paths)
+    if owner is None:
+        return None
+    owner_id, owner_name = owner
+    if owner_id != current_operator_id.strip():
+        return owner_id, owner_name
+    return None
+
+
 def list_clean_files(paths: DataPaths = DEFAULT_PATHS) -> list[Path]:
     paths.ensure_dirs()
     return _list_regular_files(paths.clean)
@@ -186,6 +210,9 @@ def process_raw_file(
     *,
     score_threshold: float = 0.5,
     paths: DataPaths = DEFAULT_PATHS,
+    operator_id: str = "",
+    operator_name: str = "",
+    operator_role: str = "",
 ) -> ProcessOutcome:
     """01_RawData の 1 ファイルを匿名化し、03_Anonymized（または失敗時 05_Error_Files）へ送る."""
     paths.ensure_dirs()
@@ -213,6 +240,8 @@ def process_raw_file(
             "item_id": item_id,
             "filename": raw_path.name,
             "file_sha256": file_hash,
+            "owner_operator_id": operator_id.strip(),
+            "owner_display_name": operator_name.strip(),
             "engine_mode": result.engine_mode,
             "source_encoding": extracted.source_encoding,
             "source_newline": extracted.source_newline,
@@ -258,6 +287,9 @@ def process_raw_file(
             recheck_warnings_count=len(warnings),
             processing_ms=elapsed_ms,
             note=f"engine={result.engine_mode}; {extracted.conversion_summary}",
+            operator_id=operator_id,
+            operator_name=operator_name,
+            operator_role=operator_role,
         )
         return ProcessOutcome(
             filename=raw_path.name,
@@ -284,6 +316,9 @@ def process_raw_file(
             status="ERROR",
             processing_ms=elapsed_ms,
             note=str(exc),
+            operator_id=operator_id,
+            operator_name=operator_name,
+            operator_role=operator_role,
         )
         return ProcessOutcome(
             filename=raw_path.name,
@@ -303,6 +338,9 @@ def approve_to_clean(
     *,
     local_dict_source: Path | LocalDictionary = LOCAL_DICT_PATH,
     paths: DataPaths = DEFAULT_PATHS,
+    operator_id: str = "",
+    operator_name: str = "",
+    operator_role: str = "",
 ) -> Path:
     """目視確認・手動修正済みのテキストを再検査し、04_CleanData へ確定出力する."""
     meta_file = _meta_path(item_id, paths)
@@ -325,6 +363,9 @@ def approve_to_clean(
         entity_counts=meta.get("entity_counts", {}),
         recheck_warnings_count=len(warnings),
         note=f"output={out_path.name}",
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
     )
     return out_path
 
@@ -336,6 +377,9 @@ def quarantine_item(
     *,
     edited_text: str | None = None,
     paths: DataPaths = DEFAULT_PATHS,
+    operator_id: str = "",
+    operator_name: str = "",
+    operator_role: str = "",
 ) -> None:
     """目視確認で NG と判断されたファイルの生データ(RawData)と匿名化後(Anonymized)を 05_Error_Files へ隔離する."""
     meta_file = _meta_path(item_id, paths)
@@ -382,6 +426,9 @@ def quarantine_item(
         action="QUARANTINE",
         status="NG_QUARANTINED",
         note=reason,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
     )
 
 
@@ -396,6 +443,9 @@ def ingest_uploaded_file(
     *,
     score_threshold: float = 0.5,
     paths: DataPaths = DEFAULT_PATHS,
+    operator_id: str = "",
+    operator_name: str = "",
+    operator_role: str = "",
 ) -> ProcessOutcome:
     """画面から投入されたファイル（バイト列）をローカル作業領域へ受け取り、即座に匿名化・再検査する."""
     paths.ensure_dirs()
@@ -404,7 +454,16 @@ def ingest_uploaded_file(
         safe_name = "uploaded.txt"
     raw_dest = paths.raw / safe_name
     raw_dest.write_bytes(data)
-    return process_raw_file(raw_dest, anonymizer, logger, score_threshold=score_threshold, paths=paths)
+    return process_raw_file(
+        raw_dest,
+        anonymizer,
+        logger,
+        score_threshold=score_threshold,
+        paths=paths,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
+    )
 
 
 def save_item_review(
@@ -497,6 +556,9 @@ def finalize_and_export_to_usb(
     local_dict_source: Path | LocalDictionary = LOCAL_DICT_PATH,
     delete_usb_source: bool = False,
     paths: DataPaths = DEFAULT_PATHS,
+    operator_id: str = "",
+    operator_name: str = "",
+    operator_role: str = "",
 ) -> ExportSummary:
     """確認待ちアイテムを一括承認して USB/安全化済み へ書き出し、ローカル一時データを消去する."""
     paths.ensure_dirs()
@@ -532,6 +594,9 @@ def finalize_and_export_to_usb(
             entity_counts=item.get("entity_counts", {}),
             recheck_warnings_count=len(warnings),
             note=f"output={out_path.name};review={reviewed_tag}",
+            operator_id=operator_id,
+            operator_name=operator_name,
+            operator_role=operator_role,
         )
 
     # 旧フロー等で 04_CleanData に残っていたファイルがあれば併せて搬出・消去
@@ -560,6 +625,9 @@ def finalize_and_collect_downloads(
     *,
     local_dict_source: Path | LocalDictionary = LOCAL_DICT_PATH,
     paths: DataPaths = DEFAULT_PATHS,
+    operator_id: str = "",
+    operator_name: str = "",
+    operator_role: str = "",
 ) -> list[tuple[str, bytes]]:
     """USB 未接続時のフォールバック: 一括承認してダウンロード用 (ファイル名, UTF-8バイト列) を返す."""
     paths.ensure_dirs()
@@ -598,6 +666,9 @@ def finalize_and_collect_downloads(
             entity_counts=item.get("entity_counts", {}),
             recheck_warnings_count=len(warnings),
             note=f"download={out_name};review={reviewed_tag}",
+            operator_id=operator_id,
+            operator_name=operator_name,
+            operator_role=operator_role,
         )
 
     return results
@@ -619,15 +690,30 @@ def export_quarantined_to_usb_root(
     return len(err_files), dest_dir
 
 
-def discard_pending_items(paths: DataPaths = DEFAULT_PATHS) -> int:
+def discard_pending_items(
+    paths: DataPaths = DEFAULT_PATHS,
+    *,
+    logger: AuditLogger | None = None,
+    operator_id: str = "",
+    operator_name: str = "",
+    operator_role: str = "",
+    reason: str = "",
+) -> int:
     """保存前の処理待ち一時ファイル（生データ・仮匿名化・メタ）を破棄して初期状態へ戻す."""
     paths.ensure_dirs()
     count = 0
+    discarded_names: list[str] = []
+    prev_owners: list[str] = []
     for meta_file in list(paths.processing.glob("*.meta.json")):
         try:
             data = json.loads(meta_file.read_text(encoding="utf-8"))
             item_id = data.get("item_id", "")
             orig_filename = data.get("filename", "")
+            owner_id = str(data.get("owner_operator_id", "")).strip()
+            if owner_id and owner_id not in prev_owners:
+                prev_owners.append(owner_id)
+            if orig_filename:
+                discarded_names.append(orig_filename)
             if item_id:
                 _anonymized_path(item_id, paths).unlink(missing_ok=True)
             if orig_filename:
@@ -638,4 +724,69 @@ def discard_pending_items(paths: DataPaths = DEFAULT_PATHS) -> int:
             continue
     for rf in list_raw_files(paths):
         rf.unlink(missing_ok=True)
+
+    if logger is not None and count > 0:
+        note_parts = [f"count={count}"]
+        if prev_owners:
+            note_parts.append(f"prev_owner={','.join(prev_owners)}")
+        if reason:
+            note_parts.append(f"reason={reason}")
+        logger.log_event(
+            filename=", ".join(discarded_names[:10]),
+            file_sha256="",
+            action="DISCARD",
+            status="INFO",
+            note="; ".join(note_parts),
+            operator_id=operator_id,
+            operator_name=operator_name,
+            operator_role=operator_role,
+        )
     return count
+
+
+def add_dictionary_term_with_audit(
+    dictionary: LocalDictionary,
+    category: str,
+    term: str,
+    logger: AuditLogger,
+    *,
+    operator_id: str = "SYSTEM",
+    operator_name: str = "システム",
+    operator_role: str = "system",
+) -> bool:
+    """辞書へ語句を追加し、語句本文を平文保存せずに DICT_ADD 監査ログを記録する."""
+    added = dictionary.add_term(category, term, added_by=operator_id or "SYSTEM")
+    if added:
+        logger.log_event(
+            action="DICT_ADD",
+            status="INFO",
+            note=f"category={category}; count=1; dictionary_sha256={dictionary.dictionary_sha256}",
+            operator_id=operator_id,
+            operator_name=operator_name,
+            operator_role=operator_role,
+        )
+    return added
+
+
+def disable_dictionary_term_with_audit(
+    dictionary: LocalDictionary,
+    category: str,
+    term: str,
+    logger: AuditLogger,
+    *,
+    operator_id: str = "SYSTEM",
+    operator_name: str = "システム",
+    operator_role: str = "system",
+) -> bool:
+    """辞書から語句を論理無効化し、語句本文を平文保存せずに DICT_DELETE 監査ログを記録する."""
+    disabled = dictionary.disable_term(category, term)
+    if disabled:
+        logger.log_event(
+            action="DICT_DELETE",
+            status="INFO",
+            note=f"category={category}; count=1; dictionary_sha256={dictionary.dictionary_sha256}",
+            operator_id=operator_id,
+            operator_name=operator_name,
+            operator_role=operator_role,
+        )
+    return disabled

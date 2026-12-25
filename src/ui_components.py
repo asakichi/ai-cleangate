@@ -975,6 +975,73 @@ html, body, [class*="css"] {
     margin-top: 10px;
 }
 
+/* ===== Auth / Operator / Guard Cards ===== */
+.cg-user-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: #F1F5F9;
+    border: 1px solid #CBD5E1;
+    color: #0F172A;
+    font-size: 0.84rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+.cg-role-tag {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 800;
+    background: #DBEAFE;
+    color: #1D4ED8;
+}
+.cg-auth-hero {
+    text-align: center;
+    padding: 14px 12px 6px 12px;
+}
+.cg-auth-icon {
+    width: 58px;
+    height: 58px;
+    border-radius: 16px;
+    background: #EFF6FF;
+    color: #2563EB;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 10px;
+}
+.cg-auth-title {
+    font-size: 1.35rem;
+    font-weight: 800;
+    color: #0F172A;
+    margin-bottom: 4px;
+}
+.cg-auth-sub {
+    font-size: 0.9rem;
+    color: #475569;
+    margin-bottom: 8px;
+}
+.cg-guard-box {
+    background: #FFFBEB;
+    border: 2px solid #F59E0B;
+    border-radius: 14px;
+    padding: 16px 18px;
+    color: #92400E;
+    margin-bottom: 14px;
+}
+.cg-guard-title {
+    font-size: 1.08rem;
+    font-weight: 800;
+    margin-bottom: 6px;
+}
+.cg-guard-body {
+    font-size: 0.92rem;
+    line-height: 1.6;
+}
+
 /* ===== Shared Highlight / Modal Styles ===== */
 .cg-chip-wrap {
     display: flex;
@@ -1148,15 +1215,71 @@ def render_network_warning_banner(reasons: tuple[str, ...] | list[str] = ()) -> 
     )
 
 
-def render_minimal_brand(*, is_isolated: bool = True) -> str:
-    """ヘッダのブランド表示と外部通信ステータスバッジ."""
+def render_minimal_brand(
+    *,
+    is_isolated: bool = True,
+    operator_name: str = "",
+    operator_role: str = "",
+) -> str:
+    """ヘッダのブランド表示・担当者表示・外部通信ステータスバッジ."""
+    user_html = ""
+    if operator_name:
+        role_badge = (
+            '<span class="cg-role-tag">管理者</span>'
+            if operator_role == "admin"
+            else ""
+        )
+        user_html = (
+            f'<span class="cg-user-pill">👤 {html.escape(operator_name)}{role_badge}</span>'
+        )
+    right_group = f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">{user_html}{render_network_badge(is_isolated)}</div>'
     return (
         '<div class="cg-min-topbar">'
         '<div class="cg-min-brand">'
         f'<div class="cg-min-brand-icon">{SVG_ICONS["shield"]}</div>'
         '<span class="cg-min-brand-name">AI CleanGate</span>'
         "</div>"
-        f"{render_network_badge(is_isolated)}"
+        f"{right_group}"
+        "</div>"
+    )
+
+
+def render_auth_hero(title: str, subtitle: str) -> str:
+    """入口認証・初期管理者セットアップ画面のヘッダ."""
+    return (
+        '<div class="cg-auth-hero">'
+        f'<div class="cg-auth-icon">{SVG_ICONS["shield"]}</div>'
+        f'<div class="cg-auth-title">{html.escape(title)}</div>'
+        f'<div class="cg-auth-sub">{html.escape(subtitle)}</div>'
+        "</div>"
+    )
+
+
+def render_pending_owner_guard_card(
+    prev_owner_name: str,
+    prev_owner_id: str,
+    pending_count: int,
+    filenames: list[str],
+) -> str:
+    """別担当者ログイン時の未保存作業警告カード."""
+    chips = "".join(
+        f'<span class="cg-warn-chip">📄 {html.escape(name)}</span>'
+        for name in filenames[:10]
+    )
+    extra = (
+        f'<div style="font-size:0.82rem;margin-top:4px;">…ほか {len(filenames) - 10} 件</div>'
+        if len(filenames) > 10
+        else ""
+    )
+    return (
+        '<div class="cg-guard-box">'
+        f'<div class="cg-guard-title">⚠️ 前担当者（{html.escape(prev_owner_name)} / {html.escape(prev_owner_id)}）の未保存作業が残っています（{pending_count}件）</div>'
+        '<div class="cg-guard-body">'
+        "他の方の作業途中のデータは、そのまま開けません。<br>"
+        "前担当者に引き継ぐ場合は「キャンセルしてロックへ戻る」を、破棄して新しく作業を始める場合は「破棄して新規開始」を選択してください。"
+        "</div>"
+        f'<div class="cg-chip-wrap" style="margin-top:10px;">{chips}</div>'
+        f"{extra}"
         "</div>"
     )
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import json
 import sqlite3
@@ -29,52 +30,79 @@ class AuditLogger:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        return conn
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS audit_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     timestamp TEXT NOT NULL,
-                    filename TEXT NOT NULL,
-                    file_sha256 TEXT NOT NULL,
+                    operator_id TEXT NOT NULL DEFAULT 'SYSTEM',
+                    operator_name TEXT NOT NULL DEFAULT 'システム',
+                    operator_role TEXT NOT NULL DEFAULT 'system',
+                    filename TEXT NOT NULL DEFAULT '',
+                    file_sha256 TEXT NOT NULL DEFAULT '',
                     action TEXT NOT NULL,
                     status TEXT NOT NULL,
-                    entity_counts_json TEXT NOT NULL,
+                    entity_counts_json TEXT NOT NULL DEFAULT '{}',
                     recheck_warnings_count INTEGER NOT NULL DEFAULT 0,
                     processing_ms INTEGER NOT NULL DEFAULT 0,
                     note TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
+            existing_cols = {
+                row[1] for row in conn.execute("PRAGMA table_info(audit_logs)").fetchall()
+            }
+            for col_name, col_def in (
+                ("operator_id", "TEXT NOT NULL DEFAULT 'SYSTEM'"),
+                ("operator_name", "TEXT NOT NULL DEFAULT 'システム'"),
+                ("operator_role", "TEXT NOT NULL DEFAULT 'system'"),
+            ):
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE audit_logs ADD COLUMN {col_name} {col_def}")
             conn.commit()
 
     def log_event(
         self,
         *,
-        filename: str,
-        file_sha256: str,
+        filename: str = "",
+        file_sha256: str = "",
         action: str,
         status: str,
         entity_counts: dict[str, int] | None = None,
         recheck_warnings_count: int = 0,
         processing_ms: int = 0,
         note: str = "",
+        operator_id: str = "SYSTEM",
+        operator_name: str = "システム",
+        operator_role: str = "system",
     ) -> None:
         now = datetime.now(JST).isoformat(timespec="seconds")
         counts_json = json.dumps(entity_counts or {}, ensure_ascii=False)
-        with self._connect() as conn:
+        op_id = (operator_id or "SYSTEM").strip() or "SYSTEM"
+        op_name = (operator_name or ("システム" if op_id == "SYSTEM" else op_id)).strip()
+        op_role = (operator_role or "system").strip() or "system"
+        with closing(self._connect()) as conn:
             conn.execute(
                 """
                 INSERT INTO audit_logs (
-                    timestamp, filename, file_sha256, action, status,
+                    timestamp, operator_id, operator_name, operator_role,
+                    filename, file_sha256, action, status,
                     entity_counts_json, recheck_warnings_count, processing_ms, note
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now,
+                    op_id,
+                    op_name,
+                    op_role,
                     filename,
                     file_sha256,
                     action,
@@ -88,7 +116,7 @@ class AuditLogger:
             conn.commit()
 
     def fetch_recent(self, limit: int = 100) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?",

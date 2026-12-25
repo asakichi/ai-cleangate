@@ -5,8 +5,8 @@ from __future__ import annotations
 import html
 import inspect
 import io
+import time
 import zipfile
-from pathlib import Path
 from typing import Any, Callable
 
 import pandas as pd
@@ -14,11 +14,21 @@ import streamlit as st
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger
+from src.auth import (
+    ROLE_LABELS,
+    AppSettings,
+    AuthStore,
+    AuthUser,
+    has_permission,
+    is_session_idle_expired,
+)
 from src.config import (
     APP_VERSION,
     AUDIT_DB_PATH,
     BUILD_TIMESTAMP,
     DICTIONARY_DB_PATH,
+    IDLE_TIMEOUT_MAX_MINUTES,
+    IDLE_TIMEOUT_MIN_MINUTES,
     LOCAL_DICT_PATH,
     SUPPORTED_EXTENSIONS,
     USB_OUTPUT_DIRNAME,
@@ -27,11 +37,14 @@ from src.config import (
 )
 from src.network_status import NetworkStatus, check_network_status
 from src.pipeline import (
+    add_dictionary_term_with_audit,
     clear_error_files,
+    disable_dictionary_term_with_audit,
     discard_pending_items,
     export_quarantined_to_usb_root,
     finalize_and_collect_downloads,
     finalize_and_export_to_usb,
+    find_other_pending_owner,
     ingest_uploaded_file,
     item_needs_attention,
     list_error_files,
@@ -45,6 +58,7 @@ from src.rechecker import recheck_anonymized_text
 from src.ui_components import (
     MINIMAL_CSS,
     SVG_ICONS,
+    render_auth_hero,
     render_complete_card,
     render_drop_hero,
     render_file_row_label,
@@ -54,10 +68,12 @@ from src.ui_components import (
     render_minimal_brand,
     render_network_badge,
     render_network_warning_banner,
+    render_pending_owner_guard_card,
     render_status_badge,
 )
 
 UPLOAD_TYPES = sorted(ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS)
+IDLE_WATCH_INTERVAL_SECONDS = 15
 
 
 @st.cache_resource
@@ -69,13 +85,87 @@ def get_logger() -> AuditLogger:
     return AuditLogger(AUDIT_DB_PATH)
 
 
+def get_auth_store() -> AuthStore:
+    return AuthStore(AUDIT_DB_PATH)
+
+
 def _init_session_defaults() -> None:
-    st.session_state.setdefault("score_threshold", 0.5)
-    st.session_state.setdefault("delete_usb_source", False)
     st.session_state.setdefault("uploader_nonce", 0)
     st.session_state.setdefault("show_add_uploader", False)
     st.session_state.setdefault("active_detail_id", None)
     st.session_state.setdefault("show_settings", False)
+    st.session_state.setdefault("auth_user", None)
+    st.session_state.setdefault("last_activity_ts", None)
+
+
+def _rerun_app() -> None:
+    if "scope" in inspect.signature(st.rerun).parameters:
+        st.rerun(scope="app")
+    else:
+        st.rerun()
+
+
+def _clear_auth_session(*, notice: str = "") -> None:
+    """認証セッションおよび画面一時状態のみを消去する（未保存ファイルは保持）."""
+    st.session_state["auth_user"] = None
+    st.session_state["last_activity_ts"] = None
+    st.session_state["active_detail_id"] = None
+    st.session_state["show_settings"] = False
+    st.session_state["show_add_uploader"] = False
+    st.session_state.pop("completed_info", None)
+    st.session_state.pop("pending_download", None)
+    if notice:
+        st.session_state["auth_notice"] = notice
+
+
+def _logout_and_lock(
+    logger: AuditLogger,
+    *,
+    action: str = "LOGOUT",
+    note: str = "",
+    notice: str = "ロックしました。",
+    full_app_rerun: bool = False,
+) -> None:
+    user: AuthUser | None = st.session_state.get("auth_user")
+    if user is not None:
+        logger.log_event(
+            action=action,
+            status="INFO",
+            note=note,
+            operator_id=user.operator_id,
+            operator_name=user.display_name,
+            operator_role=user.role,
+        )
+    _clear_auth_session(notice=notice)
+    if full_app_rerun:
+        _rerun_app()
+    else:
+        st.rerun()
+
+
+def _operator_kwargs(user: AuthUser) -> dict[str, str]:
+    return {
+        "operator_id": user.operator_id,
+        "operator_name": user.display_name,
+        "operator_role": user.role,
+    }
+
+
+@st.fragment(run_every=IDLE_WATCH_INTERVAL_SECONDS)
+def _idle_lock_watcher(timeout_minutes: int) -> None:
+    """無操作タイムアウトを定期監視し、超過時のみ全画面を自動ロックする（last_activity_ts は更新しない）."""
+    user: AuthUser | None = st.session_state.get("auth_user")
+    last_ts = st.session_state.get("last_activity_ts")
+    if user is None or last_ts is None:
+        return
+    if is_session_idle_expired(float(last_ts), timeout_minutes):
+        _logout_and_lock(
+            get_logger(),
+            action="AUTO_LOCK",
+            note=f"timeout_min={timeout_minutes}; trigger=watcher",
+            notice=f"一定時間（{timeout_minutes}分）操作がなかったため、自動的にロックしました。",
+            full_app_rerun=True,
+        )
 
 
 def _close_detail_dialog() -> None:
@@ -128,12 +218,14 @@ def _process_uploaded_files(
     uploaded_files: list[Any],
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
+    current_user: AuthUser,
+    app_settings: AppSettings,
 ) -> None:
     """ドロップ／選択されたファイルを即座に匿名化・自動チェックする."""
     if not uploaded_files:
         return
 
-    threshold = float(st.session_state.get("score_threshold", 0.5))
+    threshold = float(app_settings.score_threshold)
     progress = st.progress(0.0, text="匿名化しています…")
     errors: list[str] = []
 
@@ -144,6 +236,7 @@ def _process_uploaded_files(
             anonymizer,
             logger,
             score_threshold=threshold,
+            **_operator_kwargs(current_user),
         )
         if not outcome.success:
             errors.append(f"{outcome.filename}（読み取り失敗：隔離済み）")
@@ -180,6 +273,7 @@ def show_detail_dialog(
     item_id: str,
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
+    current_user: AuthUser,
 ) -> None:
     item = _find_pending_item(item_id)
     if item is None:
@@ -267,7 +361,13 @@ def show_detail_dialog(
     with act_ng:
         if st.button("⚠️ 問題あり（隔離）", key=f"ng_{item_id}", use_container_width=True):
             reason_txt = st.session_state.get(f"qmemo_{item_id}", "").strip() or "目視確認により隔離"
-            quarantine_item(item_id, reason_txt, logger, edited_text=edited_text)
+            quarantine_item(
+                item_id,
+                reason_txt,
+                logger,
+                edited_text=edited_text,
+                **_operator_kwargs(current_user),
+            )
             st.session_state.pop(edit_key, None)
             st.session_state["active_detail_id"] = None
             st.rerun()
@@ -280,113 +380,517 @@ def show_detail_dialog(
 
 
 # ==============================================================================
-# 設定ウィンドウ（モーダル：詳細オプション・地元辞書・監査ログを隠蔽集約）
+# 設定ウィンドウ（モーダル：ロール別にタブ・機能を厳格分離）
 # ==============================================================================
+def _render_dictionary_settings_tab(
+    anonymizer: JapaneseAnonymizer,
+    logger: AuditLogger,
+    current_user: AuthUser,
+) -> None:
+    """地元辞書の閲覧・追加・削除（論理無効化）。語句本文は監査ログへ平文保存しない."""
+    categories = anonymizer.dictionary.categories
+    for cat, terms in categories.items():
+        st.markdown(f"**{html.escape(cat)}**（{len(terms)}件）")
+        _render_chips(terms, icon="🏷️")
+
+    st.divider()
+    with st.form("add_dict_term_modal", clear_on_submit=True):
+        st.markdown("**語句を追加**")
+        cat_options = list(categories.keys()) or ["LOCAL_FACILITY", "LOCAL_ORG", "LOCAL_AREA"]
+        c1, c2 = st.columns([1, 2])
+        with c1:
+            new_cat = st.selectbox("カテゴリ", options=cat_options, key="dict_add_cat")
+        with c2:
+            new_term = st.text_input("追加する固有名詞", placeholder="例：〇〇小学校", key="dict_add_term")
+        if st.form_submit_button("辞書に追加", type="primary", use_container_width=True):
+            if add_dictionary_term_with_audit(
+                anonymizer.dictionary,
+                new_cat,
+                new_term,
+                logger,
+                **_operator_kwargs(current_user),
+            ):
+                st.success(f"追加しました：{new_term.strip()}")
+                st.rerun()
+            else:
+                st.warning("空文字、またはすでに登録済みの語句です。")
+
+    non_empty_cats = [cat for cat, terms in categories.items() if terms]
+    if non_empty_cats:
+        st.divider()
+        st.markdown("**語句を削除（無効化）**")
+        del_cat = st.selectbox("削除対象カテゴリ", options=non_empty_cats, key="dict_del_cat")
+        del_terms = categories.get(del_cat, [])
+        del_term = st.selectbox("削除する語句", options=del_terms, key="dict_del_term")
+        if st.button("選択した語句を辞書から削除", key="dict_del_btn", use_container_width=True):
+            if disable_dictionary_term_with_audit(
+                anonymizer.dictionary,
+                del_cat,
+                del_term,
+                logger,
+                **_operator_kwargs(current_user),
+            ):
+                st.success("選択した語句を削除しました。")
+                st.rerun()
+            else:
+                st.warning("対象の語句はすでに削除されています。")
+
+
+def _render_user_management_tab(
+    auth_store: AuthStore,
+    logger: AuditLogger,
+    current_user: AuthUser,
+) -> None:
+    """管理者専用：担当者の追加・PIN リセット・論理無効化."""
+    if not has_permission(current_user.role, "manage_users"):
+        st.error("この操作は管理者のみ実行できます。")
+        return
+
+    all_users = auth_store.list_all_users()
+    rows = [
+        {
+            "担当者 ID": u.operator_id,
+            "氏名": u.display_name,
+            "権限": u.role_label,
+            "状態": "有効" if u.is_active else "無効（削除済）",
+            "失敗回数": u.failed_attempts,
+        }
+        for u in all_users
+    ]
+    st.markdown("**登録済み担当者一覧**")
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+    st.divider()
+    with st.form("admin_add_user_form", clear_on_submit=True):
+        st.markdown("**新規担当者の追加**")
+        u1, u2 = st.columns(2)
+        with u1:
+            new_id = st.text_input("担当者 ID（半角英数字）", placeholder="例：emp001")
+        with u2:
+            new_name = st.text_input("氏名", placeholder="例：山田 太郎")
+        u3, u4, u5 = st.columns(3)
+        with u3:
+            new_role = st.selectbox(
+                "権限",
+                options=["operator", "admin"],
+                format_func=lambda r: ROLE_LABELS[r],
+            )
+        with u4:
+            new_pin = st.text_input("初期 PIN（4〜6桁数字）", type="password", max_chars=6)
+        with u5:
+            new_pin_confirm = st.text_input("初期 PIN（確認）", type="password", max_chars=6)
+        if st.form_submit_button("担当者を追加", type="primary", use_container_width=True):
+            if new_pin != new_pin_confirm:
+                st.error("確認用 PIN が一致しません。")
+            else:
+                try:
+                    created = auth_store.add_user(
+                        new_id,
+                        new_name,
+                        new_role,
+                        new_pin,
+                        actor_id=current_user.operator_id,
+                    )
+                    logger.log_event(
+                        action="USER_ADD",
+                        status="INFO",
+                        note=f"target_id={created.operator_id}; role={created.role}",
+                        **_operator_kwargs(current_user),
+                    )
+                    st.success(f"担当者を追加しました：{created.display_name}（{created.operator_id}）")
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
+
+    active_users = auth_store.list_active_users()
+    if active_users:
+        st.divider()
+        with st.form("admin_reset_pin_form", clear_on_submit=True):
+            st.markdown("**PIN の再設定（ロック解除含む）**")
+            target_reset = st.selectbox(
+                "対象担当者",
+                options=[u.operator_id for u in active_users],
+                format_func=lambda oid: next(
+                    f"{u.display_name}（{u.operator_id} / {u.role_label}）"
+                    for u in active_users
+                    if u.operator_id == oid
+                ),
+            )
+            r1, r2 = st.columns(2)
+            with r1:
+                reset_pin_val = st.text_input("新しい PIN（4〜6桁数字）", type="password", max_chars=6)
+            with r2:
+                reset_pin_confirm = st.text_input("新しい PIN（確認）", type="password", max_chars=6)
+            if st.form_submit_button("PIN を再設定", use_container_width=True):
+                if reset_pin_val != reset_pin_confirm:
+                    st.error("確認用 PIN が一致しません。")
+                else:
+                    try:
+                        auth_store.reset_pin(
+                            target_reset,
+                            reset_pin_val,
+                            actor_id=current_user.operator_id,
+                        )
+                        logger.log_event(
+                            action="USER_PIN_RESET",
+                            status="INFO",
+                            note=f"target_id={target_reset}",
+                            **_operator_kwargs(current_user),
+                        )
+                        st.success(f"PIN を再設定しました（{target_reset}）。")
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
+
+    removable_users = [u for u in active_users if u.operator_id != current_user.operator_id]
+    if removable_users:
+        st.divider()
+        st.markdown("**担当者の削除（ログイン無効化）**")
+        st.caption("※過去の操作履歴を保持するため、アカウントは無効化扱いとなりログイン不可になります。")
+        target_disable = st.selectbox(
+            "削除する担当者",
+            options=[u.operator_id for u in removable_users],
+            format_func=lambda oid: next(
+                f"{u.display_name}（{u.operator_id} / {u.role_label}）"
+                for u in removable_users
+                if u.operator_id == oid
+            ),
+            key="admin_disable_user_select",
+        )
+        if st.button("選択した担当者を削除（無効化）", key="admin_disable_user_btn", use_container_width=True):
+            try:
+                disabled = auth_store.disable_user(target_disable, actor_id=current_user.operator_id)
+                logger.log_event(
+                    action="USER_DISABLE",
+                    status="INFO",
+                    note=f"target_id={disabled.operator_id}; role={disabled.role}",
+                    **_operator_kwargs(current_user),
+                )
+                st.success(f"担当者を無効化しました：{disabled.display_name}（{disabled.operator_id}）")
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+
+
+def _render_admin_options_tab(
+    auth_store: AuthStore,
+    logger: AuditLogger,
+    net_status: NetworkStatus,
+    current_user: AuthUser,
+    app_settings: AppSettings,
+) -> None:
+    """管理者専用：通信状態・詳細オプション（永続化）・隔離ファイル管理."""
+    if not has_permission(current_user.role, "manage_settings"):
+        st.error("この操作は管理者のみ実行できます。")
+        return
+
+    st.markdown("**現在の通信状態**")
+    st.markdown(render_network_badge(net_status.is_isolated), unsafe_allow_html=True)
+    if net_status.is_isolated:
+        st.caption("インターネットおよび社内ネットワークから遮断された安全な状態です。")
+    else:
+        detail_msg = " ／ ".join(net_status.reasons) if net_status.reasons else "通信可能なネットワークを検出しました"
+        st.markdown(
+            f'<div style="color:#DC2626;font-size:0.88rem;font-weight:700;margin-top:6px;">'
+            f"外部と通信できる状態です（{html.escape(detail_msg)}）</div>",
+            unsafe_allow_html=True,
+        )
+    st.divider()
+
+    with st.form("admin_settings_form"):
+        idle_min = st.slider(
+            "無操作自動ロック時間（分）",
+            min_value=IDLE_TIMEOUT_MIN_MINUTES,
+            max_value=IDLE_TIMEOUT_MAX_MINUTES,
+            value=int(app_settings.idle_timeout_minutes),
+            step=1,
+            help="画面操作がない状態が続いたときに自動でロックするまでの時間です（既定：3分）。",
+        )
+        threshold = st.slider(
+            "AI 検出感度（低いほど厳格）",
+            min_value=0.10,
+            max_value=0.95,
+            value=float(app_settings.score_threshold),
+            step=0.05,
+        )
+        del_src = st.toggle(
+            "保存後、USB 内の元ファイルを自動削除する（既定：OFF）",
+            value=bool(app_settings.delete_usb_source),
+            help="ON にすると、接続中の USB 内からファイル名と内容（SHA-256）が完全一致する元ファイルを自動で消去します。",
+        )
+        if st.form_submit_button("設定を保存", type="primary", use_container_width=True):
+            try:
+                saved = auth_store.update_settings(
+                    idle_timeout_minutes=int(idle_min),
+                    score_threshold=float(threshold),
+                    delete_usb_source=bool(del_src),
+                    actor_id=current_user.operator_id,
+                )
+                logger.log_event(
+                    action="SETTINGS_UPDATE",
+                    status="INFO",
+                    note=(
+                        f"idle_timeout_minutes={saved.idle_timeout_minutes}; "
+                        f"score_threshold={saved.score_threshold:.2f}; "
+                        f"delete_usb_source={int(saved.delete_usb_source)}"
+                    ),
+                    **_operator_kwargs(current_user),
+                )
+                st.success("設定を保存しました。")
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+
+    st.divider()
+    err_files = list_error_files()
+    st.markdown(f"**隔離ファイル（現在 {len(err_files)} 件）**")
+    if err_files:
+        _render_chips([ef.name for ef in err_files], icon="📄", css_class="cg-warn-chip")
+        usb_mounts = find_usb_mounts()
+        ec1, ec2 = st.columns(2)
+        with ec1:
+            if st.button(
+                "USB へ書き出す",
+                disabled=not bool(usb_mounts),
+                use_container_width=True,
+                key="settings_export_err",
+            ):
+                try:
+                    cnt, dest = export_quarantined_to_usb_root(usb_mounts[0])
+                    st.success(f"{cnt} 件を {dest.name} へ書き出しました。")
+                except OSError as exc:
+                    st.error(f"書き出しに失敗しました: {exc}")
+        with ec2:
+            if st.button("端末内を消去", use_container_width=True, key="settings_clear_err"):
+                clear_error_files()
+                st.rerun()
+    else:
+        st.caption("隔離されたファイルはありません。")
+
+    st.divider()
+    st.caption(f"Version: {APP_VERSION} ｜ Build: {BUILD_TIMESTAMP} ｜ Output: UTF-8 (LF)")
+
+
+def _render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
+    """管理者専用：監査ログ閲覧（削除・編集・初期化は完全禁止）."""
+    if not has_permission(current_user.role, "view_audit_logs"):
+        st.error("この操作は管理者のみ実行できます。")
+        return
+
+    st.caption("※監査ログは閲覧専用です（管理者を含め削除・編集はできません）。")
+    logs = logger.fetch_recent(100)
+    if logs:
+        df = pd.DataFrame(logs)
+        cols = [
+            c
+            for c in (
+                "timestamp",
+                "operator_id",
+                "operator_name",
+                "action",
+                "status",
+                "filename",
+                "recheck_warnings_count",
+                "processing_ms",
+                "note",
+            )
+            if c in df.columns
+        ]
+        st.dataframe(df[cols], use_container_width=True, hide_index=True)
+    else:
+        st.caption("まだ記録がありません。")
+
+
 @st.dialog("⚙️ 設定", **_dialog_kwargs(_close_settings_dialog))
 def show_settings_dialog(
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
+    auth_store: AuthStore,
     net_status: NetworkStatus,
+    current_user: AuthUser,
+    app_settings: AppSettings,
 ) -> None:
-    tab_opt, tab_dict, tab_log = st.tabs(["詳細オプション", "地元辞書", "監査ログ"])
-
-    with tab_opt:
-        st.markdown("**現在の通信状態**")
-        st.markdown(render_network_badge(net_status.is_isolated), unsafe_allow_html=True)
-        if net_status.is_isolated:
-            st.caption("インターネットおよび社内ネットワークから遮断された安全な状態です。")
-        else:
-            detail_msg = " ／ ".join(net_status.reasons) if net_status.reasons else "通信可能なネットワークを検出しました"
-            st.markdown(
-                f'<div style="color:#DC2626;font-size:0.88rem;font-weight:700;margin-top:6px;">'
-                f"外部と通信できる状態です（{html.escape(detail_msg)}）</div>",
-                unsafe_allow_html=True,
-            )
-        st.divider()
-
-        st.slider(
-            "AI 検出感度（低いほど厳格）",
-            min_value=0.10,
-            max_value=0.95,
-            step=0.05,
-            key="score_threshold",
+    if current_user.is_admin:
+        tab_dict, tab_users, tab_opt, tab_log = st.tabs(
+            ["地元辞書", "担当者管理", "詳細オプション", "監査ログ"]
         )
-        st.divider()
+        with tab_dict:
+            _render_dictionary_settings_tab(anonymizer, logger, current_user)
+        with tab_users:
+            _render_user_management_tab(auth_store, logger, current_user)
+        with tab_opt:
+            _render_admin_options_tab(auth_store, logger, net_status, current_user, app_settings)
+        with tab_log:
+            _render_audit_log_tab(logger, current_user)
+    else:
+        st.caption("一般担当者権限では「地元辞書」の編集のみ行えます。")
+        _render_dictionary_settings_tab(anonymizer, logger, current_user)
 
-        st.toggle(
-            "保存後、USB 内の元ファイルを自動削除する（既定：OFF）",
-            key="delete_usb_source",
-            help="ON にすると、接続中の USB 内からファイル名と内容（SHA-256）が完全一致する元ファイルを自動で消去します。",
+
+# ==============================================================================
+# 認証・初期セットアップ・前担当者未保存ガード画面
+# ==============================================================================
+def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
+    with st.container(border=True):
+        st.markdown(
+            render_auth_hero(
+                "初回セットアップ（管理者登録）",
+                "最初にご利用になる管理者の ID・氏名・個人 PIN（4〜6桁の数字）を登録してください。",
+            ),
+            unsafe_allow_html=True,
         )
-        st.divider()
-
-        err_files = list_error_files()
-        st.markdown(f"**隔離ファイル（現在 {len(err_files)} 件）**")
-        if err_files:
-            _render_chips([ef.name for ef in err_files], icon="📄", css_class="cg-warn-chip")
-            usb_mounts = find_usb_mounts()
-            ec1, ec2 = st.columns(2)
-            with ec1:
-                if st.button(
-                    "USB へ書き出す",
-                    disabled=not bool(usb_mounts),
-                    use_container_width=True,
-                    key="settings_export_err",
-                ):
-                    try:
-                        cnt, dest = export_quarantined_to_usb_root(usb_mounts[0])
-                        st.success(f"{cnt} 件を {dest.name} へ書き出しました。")
-                    except OSError as exc:
-                        st.error(f"書き出しに失敗しました: {exc}")
-            with ec2:
-                if st.button("端末内を消去", use_container_width=True, key="settings_clear_err"):
-                    clear_error_files()
-                    st.rerun()
-        else:
-            st.caption("隔離されたファイルはありません。")
-
-        st.divider()
-        st.caption(
-            f"Version: {APP_VERSION} ｜ Build: {BUILD_TIMESTAMP} ｜ "
-            f"Engine: {anonymizer.engine_mode} ｜ Output: UTF-8 (LF)"
-        )
-
-    with tab_dict:
-        categories = anonymizer.dictionary.categories
-        for cat, terms in categories.items():
-            st.markdown(f"**{html.escape(cat)}**")
-            _render_chips(terms, icon="🏷️")
-
-        with st.form("add_dict_term_modal", clear_on_submit=True):
-            cat_options = list(categories.keys()) or ["LOCAL_FACILITY", "LOCAL_ORG", "LOCAL_AREA"]
-            c1, c2 = st.columns([1, 2])
+        with st.form("initial_admin_setup_form"):
+            admin_id = st.text_input("管理者 ID（半角英数字）", placeholder="例：admin01")
+            admin_name = st.text_input("管理者氏名", placeholder="例：管理 太郎")
+            c1, c2 = st.columns(2)
             with c1:
-                new_cat = st.selectbox("カテゴリ", options=cat_options)
+                pin1 = st.text_input("初期 PIN（4〜6桁数字）", type="password", max_chars=6)
             with c2:
-                new_term = st.text_input("追加する固有名詞", placeholder="例：〇〇小学校")
-            if st.form_submit_button("辞書に追加", type="primary", use_container_width=True):
-                if anonymizer.dictionary.add_term(new_cat, new_term):
-                    st.success(f"追加しました：{new_term.strip()}")
-                else:
-                    st.warning("空文字、またはすでに登録済みの語句です。")
+                pin2 = st.text_input("初期 PIN（確認）", type="password", max_chars=6)
+            submitted = st.form_submit_button("管理者を登録して開始する", type="primary", use_container_width=True)
 
-    with tab_log:
-        logs = logger.fetch_recent(100)
-        if logs:
-            df = pd.DataFrame(logs)
-            st.dataframe(
-                df[["timestamp", "filename", "action", "status", "recheck_warnings_count", "processing_ms", "note"]],
-                use_container_width=True,
-                hide_index=True,
+        if submitted:
+            if pin1 != pin2:
+                st.error("確認用 PIN が一致しません。")
+                return
+            try:
+                admin = auth_store.create_initial_admin(admin_id, admin_name, pin1)
+                logger.log_event(
+                    action="USER_ADD",
+                    status="INFO",
+                    note=f"target_id={admin.operator_id}; role=admin; initial_setup=1",
+                    operator_id=admin.operator_id,
+                    operator_name=admin.display_name,
+                    operator_role=admin.role,
+                )
+                logger.log_event(
+                    action="LOGIN_OK",
+                    status="PASS",
+                    note="initial_setup",
+                    operator_id=admin.operator_id,
+                    operator_name=admin.display_name,
+                    operator_role=admin.role,
+                )
+                st.session_state["auth_user"] = admin
+                st.session_state["last_activity_ts"] = time.time()
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+
+
+def render_login_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
+    notice = st.session_state.pop("auth_notice", None)
+    if notice:
+        st.info(notice)
+
+    active_users = auth_store.list_active_users()
+    lock_rem = auth_store.get_terminal_lock_remaining()
+
+    with st.container(border=True):
+        st.markdown(
+            render_auth_hero(
+                "担当者ログイン",
+                "担当者を選択し、個人 PIN（4〜6桁の数字）を入力してください。",
+            ),
+            unsafe_allow_html=True,
+        )
+        if lock_rem > 0:
+            st.error(f"認証に連続して失敗したため、一時的にロックされています（残り約 {lock_rem} 秒）。")
+
+        with st.form("operator_login_form", clear_on_submit=True):
+            user_map = {u.operator_id: u for u in active_users}
+            selected_id = st.selectbox(
+                "担当者",
+                options=[u.operator_id for u in active_users],
+                format_func=lambda oid: f"{user_map[oid].display_name}（{oid}）",
             )
-        else:
-            st.caption("まだ記録がありません。")
+            pin_input = st.text_input("個人 PIN（4〜6桁数字）", type="password", max_chars=6)
+            submitted = st.form_submit_button("ログイン", type="primary", use_container_width=True)
+
+        if submitted:
+            res = auth_store.authenticate(selected_id, pin_input)
+            if res.ok and res.user is not None:
+                logger.log_event(
+                    action="LOGIN_OK",
+                    status="PASS",
+                    note="",
+                    **_operator_kwargs(res.user),
+                )
+                st.session_state["auth_user"] = res.user
+                st.session_state["last_activity_ts"] = time.time()
+                st.rerun()
+            else:
+                target_user = auth_store.get_user(selected_id)
+                fail_status = "BLOCKED" if res.locked_remaining_seconds > 0 else "WARN"
+                note_parts = [f"target_id={selected_id}"]
+                if res.locked_remaining_seconds > 0:
+                    note_parts.append(f"locked_sec={res.locked_remaining_seconds}")
+                logger.log_event(
+                    action="LOGIN_FAIL",
+                    status=fail_status,
+                    note="; ".join(note_parts),
+                    operator_id=selected_id,
+                    operator_name=target_user.display_name if target_user else selected_id,
+                    operator_role=target_user.role if target_user else "unknown",
+                )
+                st.error(res.error)
+
+
+def render_other_pending_guard_screen(
+    prev_owner_id: str,
+    prev_owner_name: str,
+    pending_items: list[dict[str, Any]],
+    logger: AuditLogger,
+    current_user: AuthUser,
+) -> None:
+    with st.container(border=True):
+        st.markdown(
+            render_pending_owner_guard_card(
+                prev_owner_name=prev_owner_name,
+                prev_owner_id=prev_owner_id,
+                pending_count=len(pending_items),
+                filenames=[str(it.get("filename", "")) for it in pending_items],
+            ),
+            unsafe_allow_html=True,
+        )
+        c1, c2 = st.columns(2)
+        with c1:
+            if st.button(
+                "キャンセルしてロックへ戻る",
+                type="primary",
+                use_container_width=True,
+                key="guard_cancel_lock_btn",
+            ):
+                _logout_and_lock(
+                    logger,
+                    action="LOGOUT",
+                    note=f"cancel_other_pending_guard; prev_owner={prev_owner_id}",
+                    notice="前担当者の未保存作業を保持したままロック画面へ戻りました。",
+                )
+        with c2:
+            if st.button(
+                "前担当者の未保存作業を破棄して新規開始",
+                use_container_width=True,
+                key="guard_discard_start_btn",
+            ):
+                discard_pending_items(
+                    logger=logger,
+                    reason=f"other_operator_discard:{prev_owner_id}",
+                    **_operator_kwargs(current_user),
+                )
+                st.session_state["show_add_uploader"] = False
+                st.rerun()
 
 
 # ==============================================================================
 # メイン画面（状態に応じて 1 ブロックのみ表示）
 # ==============================================================================
-def render_initial_screen(anonymizer: JapaneseAnonymizer, logger: AuditLogger) -> None:
+def render_initial_screen(
+    anonymizer: JapaneseAnonymizer,
+    logger: AuditLogger,
+    current_user: AuthUser,
+    app_settings: AppSettings,
+) -> None:
     with st.container(border=True):
         st.markdown(render_drop_hero(), unsafe_allow_html=True)
         uploaded = st.file_uploader(
@@ -401,13 +905,15 @@ def render_initial_screen(anonymizer: JapaneseAnonymizer, logger: AuditLogger) -
             unsafe_allow_html=True,
         )
         if uploaded:
-            _process_uploaded_files(uploaded, anonymizer, logger)
+            _process_uploaded_files(uploaded, anonymizer, logger, current_user, app_settings)
 
 
 def render_list_screen(
     pending_items: list[dict[str, Any]],
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
+    current_user: AuthUser,
+    app_settings: AppSettings,
 ) -> None:
     ordered = _sort_items(pending_items)
     warn_count = sum(1 for it in ordered if item_needs_attention(it))
@@ -477,7 +983,8 @@ def render_list_screen(
                         target_usb,
                         logger,
                         local_dict_source=anonymizer.dictionary,
-                        delete_usb_source=bool(st.session_state.get("delete_usb_source", False)),
+                        delete_usb_source=bool(app_settings.delete_usb_source),
+                        **_operator_kwargs(current_user),
                     )
                     usb_label = target_usb.name or "USB"
                     st.session_state["completed_info"] = {
@@ -506,7 +1013,11 @@ def render_list_screen(
                 use_container_width=True,
                 key="fallback_download_btn",
             ):
-                files = finalize_and_collect_downloads(logger, local_dict_source=anonymizer.dictionary)
+                files = finalize_and_collect_downloads(
+                    logger,
+                    local_dict_source=anonymizer.dictionary,
+                    **_operator_kwargs(current_user),
+                )
                 dl_name, dl_bytes, mime = _build_download_payload(files)
                 st.session_state["pending_download"] = {
                     "name": dl_name,
@@ -524,7 +1035,11 @@ def render_list_screen(
                 st.rerun()
         with sub_r:
             if st.button("やり直す", use_container_width=True, key="discard_all_btn"):
-                discard_pending_items()
+                discard_pending_items(
+                    logger=logger,
+                    reason="operator_discard_all",
+                    **_operator_kwargs(current_user),
+                )
                 st.session_state["show_add_uploader"] = False
                 st.rerun()
 
@@ -537,10 +1052,10 @@ def render_list_screen(
                 label_visibility="collapsed",
             )
             if more_files:
-                _process_uploaded_files(more_files, anonymizer, logger)
+                _process_uploaded_files(more_files, anonymizer, logger, current_user, app_settings)
 
 
-def render_complete_screen(info: dict[str, Any]) -> None:
+def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
     with st.container(border=True):
         st.markdown(
             render_complete_card(
@@ -550,7 +1065,20 @@ def render_complete_screen(info: dict[str, Any]) -> None:
             ),
             unsafe_allow_html=True,
         )
-        if st.button("つぎのファイルを処理する", type="primary", use_container_width=True, key="next_work_btn"):
+        if st.button(
+            "🔒 終了してロック（次の人へ）",
+            type="primary",
+            use_container_width=True,
+            key="complete_logout_btn",
+        ):
+            _logout_and_lock(
+                logger,
+                action="LOGOUT",
+                note="complete_screen_lock",
+                notice="作業を終了してロックしました。",
+            )
+        st.write("")
+        if st.button("続けて別のファイルを処理する", use_container_width=True, key="next_work_btn"):
             st.session_state.pop("completed_info", None)
             st.rerun()
 
@@ -570,7 +1098,7 @@ def render_complete_screen(info: dict[str, Any]) -> None:
                 st.error(f"書き出しに失敗しました: {exc}")
 
 
-def render_download_ready_screen(dl_info: dict[str, Any]) -> None:
+def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -> None:
     with st.container(border=True):
         st.markdown(
             render_complete_card(
@@ -590,9 +1118,24 @@ def render_download_ready_screen(dl_info: dict[str, Any]) -> None:
             key="actual_download_btn",
         )
         st.write("")
-        if st.button("つぎのファイルを処理する", use_container_width=True, key="next_after_dl_btn"):
-            st.session_state.pop("pending_download", None)
-            st.rerun()
+        c1, c2 = st.columns(2)
+        with c1:
+            if st.button(
+                "🔒 終了してロック（次の人へ）",
+                type="primary",
+                use_container_width=True,
+                key="dl_logout_btn",
+            ):
+                _logout_and_lock(
+                    logger,
+                    action="LOGOUT",
+                    note="download_screen_lock",
+                    notice="作業を終了してロックしました。",
+                )
+        with c2:
+            if st.button("続けて別のファイルを処理する", use_container_width=True, key="next_after_dl_btn"):
+                st.session_state.pop("pending_download", None)
+                st.rerun()
 
 
 def main() -> None:
@@ -608,29 +1151,106 @@ def main() -> None:
 
     anonymizer = get_anonymizer()
     logger = get_logger()
+    auth_store = get_auth_store()
+    app_settings = auth_store.get_settings()
     net_status = check_network_status()
 
-    # 万一ローカル 01_RawData に未処理ファイルが残っていた場合は自動処理して引き継ぐ
-    leftover_raw = list_raw_files()
-    if leftover_raw:
-        threshold = float(st.session_state.get("score_threshold", 0.5))
-        for rf in leftover_raw:
-            process_raw_file(rf, anonymizer, logger, score_threshold=threshold)
+    # 1. ログイン済みセッションの有効性・無操作タイムアウトをサーバー側で厳格検証
+    current_user: AuthUser | None = st.session_state.get("auth_user")
+    if current_user is not None:
+        fresh_user = auth_store.get_user(current_user.operator_id)
+        if fresh_user is None or not fresh_user.is_active:
+            _logout_and_lock(
+                logger,
+                action="LOGOUT",
+                note="account_disabled",
+                notice="アカウントが無効化されたためロックしました。",
+            )
+            return
+        current_user = fresh_user
+        st.session_state["auth_user"] = current_user
 
-    # 極薄トップバー（ロゴ + 外部通信ステータス + 右上設定ボタン）
-    top_l, top_r = st.columns([10, 1], vertical_alignment="center")
-    with top_l:
+        last_ts = st.session_state.get("last_activity_ts")
+        if last_ts is not None and is_session_idle_expired(
+            float(last_ts),
+            app_settings.idle_timeout_minutes,
+        ):
+            _logout_and_lock(
+                logger,
+                action="AUTO_LOCK",
+                note=f"timeout_min={app_settings.idle_timeout_minutes}; trigger=request",
+                notice=f"一定時間（{app_settings.idle_timeout_minutes}分）操作がなかったため、自動的にロックしました。",
+            )
+            return
+        st.session_state["last_activity_ts"] = time.time()
+
+    # 2. 極薄トップバー（未ログイン時は設定・ロックボタンを出さない）
+    if current_user is not None:
+        top_l, top_lock, top_cfg = st.columns([8.2, 1.3, 1.0], vertical_alignment="center")
+        with top_l:
+            st.markdown(
+                render_minimal_brand(
+                    is_isolated=net_status.is_isolated,
+                    operator_name=current_user.display_name,
+                    operator_role=current_user.role,
+                ),
+                unsafe_allow_html=True,
+            )
+        with top_lock:
+            if st.button("🔒 ロック", key="header_lock_btn", use_container_width=True):
+                _logout_and_lock(
+                    logger,
+                    action="LOGOUT",
+                    note="header_lock_button",
+                    notice="ロックしました。",
+                )
+        with top_cfg:
+            if st.button("⚙️", key="open_settings_btn", help="設定", use_container_width=True):
+                st.session_state["active_detail_id"] = None
+                st.session_state["show_settings"] = True
+                st.rerun()
+    else:
         st.markdown(render_minimal_brand(is_isolated=net_status.is_isolated), unsafe_allow_html=True)
-    with top_r:
-        if st.button("⚙️", key="open_settings_btn", help="設定"):
-            st.session_state["active_detail_id"] = None
-            st.session_state["show_settings"] = True
-            st.rerun()
+
     st.markdown('<hr class="cg-min-divider">', unsafe_allow_html=True)
 
     # 外部通信が有効な場合は赤文字で明確に警告を表示
     if not net_status.is_isolated:
         st.markdown(render_network_warning_banner(net_status.reasons), unsafe_allow_html=True)
+
+    # 3. 初回セットアップ / 入口認証ゲート
+    if not auth_store.has_any_active_admin():
+        render_initial_setup_screen(auth_store, logger)
+        return
+
+    if current_user is None:
+        render_login_screen(auth_store, logger)
+        return
+
+    # ログイン中のみバックグラウンド無操作タイムアウト監視を有効化
+    _idle_lock_watcher(app_settings.idle_timeout_minutes)
+
+    # 4. 前担当者の未保存作業チェック（別担当者ログイン時は必ず破棄確認ガード）
+    pending_items = list_pending_reviews()
+    other_owner = find_other_pending_owner(current_user.operator_id) if pending_items else None
+    if other_owner is not None:
+        prev_id, prev_name = other_owner
+        render_other_pending_guard_screen(prev_id, prev_name, pending_items, logger, current_user)
+        return
+
+    # 5. 万一ローカル 01_RawData に未処理ファイルが残っていた場合は認証済み担当者の作業として引き継ぐ
+    leftover_raw = list_raw_files()
+    if leftover_raw:
+        threshold = float(app_settings.score_threshold)
+        for rf in leftover_raw:
+            process_raw_file(
+                rf,
+                anonymizer,
+                logger,
+                score_threshold=threshold,
+                **_operator_kwargs(current_user),
+            )
+        pending_items = list_pending_reviews()
 
     # 取り込み時の読み取り失敗があれば簡潔に1行表示
     if "ingest_errors" in st.session_state:
@@ -638,25 +1258,24 @@ def main() -> None:
         joined = " / ".join(html.escape(e) for e in errs)
         st.markdown(f'<div class="cg-error-strip">⚠️ 読み込みできなかったファイル：{joined}</div>', unsafe_allow_html=True)
 
-    pending_items = list_pending_reviews()
     completed_info = st.session_state.get("completed_info")
     pending_download = st.session_state.get("pending_download")
 
     if pending_items:
-        render_list_screen(pending_items, anonymizer, logger)
+        render_list_screen(pending_items, anonymizer, logger, current_user, app_settings)
     elif completed_info:
-        render_complete_screen(completed_info)
+        render_complete_screen(completed_info, logger)
     elif pending_download:
-        render_download_ready_screen(pending_download)
+        render_download_ready_screen(pending_download, logger)
     else:
-        render_initial_screen(anonymizer, logger)
+        render_initial_screen(anonymizer, logger, current_user, app_settings)
 
     # アクティブなモーダルを描画（Streamlit の再実行でも閉じずに編集・操作を継続可能）
     active_detail_id = st.session_state.get("active_detail_id")
     if active_detail_id:
-        show_detail_dialog(active_detail_id, anonymizer, logger)
+        show_detail_dialog(active_detail_id, anonymizer, logger, current_user)
     elif st.session_state.get("show_settings"):
-        show_settings_dialog(anonymizer, logger, net_status)
+        show_settings_dialog(anonymizer, logger, auth_store, net_status, current_user, app_settings)
 
 
 if __name__ == "__main__":
