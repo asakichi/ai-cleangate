@@ -34,6 +34,15 @@ IDLE_TIMEOUT_DEFAULT_MINUTES = 3
 IDLE_TIMEOUT_MIN_MINUTES = 1
 IDLE_TIMEOUT_MAX_MINUTES = 10
 
+# オフライン時刻防衛設定（audit_and_auth_spec.md §5）
+CLOCK_FUTURE_JUMP_DAYS = 30
+CLOCK_REMINDER_DAYS = 30
+CLOCK_LARGE_ROLLBACK_SECONDS = 60
+CLOCK_LARGE_DELTA_SECONDS = 86400
+CLOCK_HELPER_PATH = Path("/usr/local/sbin/cleangate-set-time")
+RELEASE_INFO_FILENAME = "RELEASE_INFO.txt"
+LOCAL_RELEASE_INFO_PATH = PROJECT_ROOT / RELEASE_INFO_FILENAME
+
 
 @dataclass(frozen=True)
 class DataPaths:
@@ -114,10 +123,11 @@ def ensure_data_dirs() -> None:
     DEFAULT_PATHS.ensure_dirs()
 
 
-def find_usb_mounts() -> list[Path]:
-    """フォルダ構成を問わず、マウント中の書き込み可能な USB ドライブ一覧を返す.
+def find_usb_mounts(*, require_writable: bool = True) -> list[Path]:
+    """フォルダ構成を問わず、マウント中の USB ドライブ一覧を返す.
 
     環境変数 CLEANGATE_USB_ROOT が指定されている場合はそのディレクトリを優先する。
+    require_writable=False を指定すると読み取り専用の更新 USB も検出対象に含める。
     """
     override = os.environ.get("CLEANGATE_USB_ROOT", "").strip()
     if override:
@@ -145,7 +155,7 @@ def find_usb_mounts() -> list[Path]:
                 resolved = mount
             if resolved in seen:
                 continue
-            if os.access(mount, os.W_OK):
+            if (not require_writable) or os.access(mount, os.W_OK):
                 seen.add(resolved)
                 candidates.append(mount)
     return candidates

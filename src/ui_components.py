@@ -1169,6 +1169,54 @@ html, body, [class*="css"] {
     font-size: 0.8rem;
     margin-top: 3px;
 }
+.cg-clock-alert {
+    background: #FEF2F2;
+    border: 2px solid #EF4444;
+    color: #991B1B;
+    border-radius: 14px;
+    padding: 14px 18px;
+    font-size: 0.94rem;
+    font-weight: 700;
+    line-height: 1.6;
+    margin: 0 0 18px 0;
+}
+.cg-clock-alert-title {
+    font-size: 1.04rem;
+    font-weight: 800;
+    color: #DC2626;
+    margin-bottom: 4px;
+}
+.cg-clock-alert-meta {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: #7F1D1D;
+    margin-top: 6px;
+}
+.cg-clock-remind {
+    background: #FFFBEB;
+    border: 1px solid #FCD34D;
+    color: #92400E;
+    border-radius: 12px;
+    padding: 10px 14px;
+    font-size: 0.88rem;
+    font-weight: 700;
+    line-height: 1.5;
+    margin: 0 0 16px 0;
+}
+.cg-clock-card {
+    background: #F8FAFC;
+    border: 1px solid #CBD5E1;
+    border-radius: 12px;
+    padding: 12px 16px;
+    font-size: 0.88rem;
+    color: #0F172A;
+    line-height: 1.7;
+    margin: 6px 0 14px 0;
+}
+.cg-clock-card.is-anomaly {
+    background: #FEF2F2;
+    border-color: #FCA5A5;
+}
 
 /* ===== Widget Polish ===== */
 div[data-testid="stVerticalBlockBorderWrapper"] {
@@ -1424,4 +1472,98 @@ def render_audit_verify_banner(
         f'<div class="cg-verdict-danger">{SVG_ICONS["warn"]} '
         f'<div><div>FAIL：改ざんまたはレコード欠損を検知しました（{len(tampered_ids)} 件 / 該当 ID: {html.escape(ids_text)}）</div>'
         f'<div style="font-size:0.8rem;font-weight:600;margin-top:2px;">{meta}</div></div></div>'
+    )
+
+
+def render_clock_anomaly_banner(
+    *,
+    anomaly_kind: str,
+    message: str,
+    now_iso: str,
+    reference_iso: str = "",
+    is_admin: bool = False,
+    can_resolve_by_time_check: bool = False,
+) -> str:
+    """オフライン時刻異常検知時の赤色警告バナー（匿名化・保存処理一時ブロック通知）."""
+    kind_titles = {
+        "rollback": "⚠️ 時刻異常を検知しました（時刻の巻き戻し）",
+        "future_jump": "⚠️ 時刻異常を検知しました（30 日超の経過・未来飛び）",
+        "release_floor": "⚠️ 時刻異常を検知しました（配布パッケージ作成日時より過去）",
+    }
+    title = kind_titles.get(anomaly_kind, "⚠️ 端末の時刻異常を検知しました")
+    if is_admin:
+        if can_resolve_by_time_check:
+            action_hint = "管理者設定の「時刻点検・校正」から、現在時刻が正しければ「ズレなし確認」で解除、ズレていれば時刻校正を行ってください。"
+        else:
+            action_hint = "管理者設定の「時刻点検・校正」から正しい現在時刻へ校正してください（ボタン電池切れの場合は電池交換も検討してください）。"
+    else:
+        action_hint = "管理者へ連絡し、時刻の確認・校正が完了するまでお待ちください。"
+
+    meta_parts = [f"現在の端末時刻: {html.escape(now_iso)}"]
+    if reference_iso:
+        meta_parts.append(f"基準時刻: {html.escape(reference_iso)}")
+    meta_html = " ｜ ".join(meta_parts)
+
+    return (
+        '<div class="cg-clock-alert">'
+        f'<div class="cg-clock-alert-title">{title}</div>'
+        f"<div>{html.escape(message)}</div>"
+        f'<div class="cg-clock-alert-meta">{meta_html}<br>{html.escape(action_hint)}</div>'
+        "</div>"
+    )
+
+
+def render_clock_reminder_banner(
+    *,
+    days_since: int | None,
+    last_check_iso: str = "",
+) -> str:
+    """30 日定期時刻点検リマインド（管理者ログイン時の控えめな通知バー）."""
+    elapsed_str = f"前回確認から {int(days_since)} 日経過しています。" if days_since is not None else ""
+    last_str = f"（最終点検・校正: {html.escape(last_check_iso)}）" if last_check_iso else "（定期点検未実施）"
+    return (
+        '<div class="cg-clock-remind">'
+        f"🕒 定期時刻点検のお知らせ：{html.escape(elapsed_str)}"
+        f"スマートフォン等と端末時計を見比べ、ズレがないか確認してください。{last_str}"
+        "</div>"
+    )
+
+
+def render_clock_status_card(
+    *,
+    status_ok: bool,
+    now_iso: str,
+    trusted_latest_iso: str = "",
+    last_check_iso: str = "",
+    last_check_action: str = "",
+    release_floor_text: str = "",
+    helper_available: bool = False,
+    helper_message: str = "",
+) -> str:
+    """設定モーダル「時刻点検・校正」タブ用の状態サマリーカード."""
+    cls = "cg-clock-card" if status_ok else "cg-clock-card is-anomaly"
+    verdict = (
+        '<span style="color:#047857;font-weight:800;">● 正常（ブロックなし）</span>'
+        if status_ok
+        else '<span style="color:#DC2626;font-weight:800;">⚠️ 時刻異常検知中（業務処理一時停止）</span>'
+    )
+    ref_display = html.escape(trusted_latest_iso) if trusted_latest_iso else "記録なし"
+    if last_check_iso:
+        act_label = "時刻校正" if last_check_action == "TIME_ADJUST" else "定期点検"
+        last_chk_display = f"{html.escape(last_check_iso)}（{act_label}）"
+    else:
+        last_chk_display = "未実施（初回点検をおすすめします）"
+    floor_display = html.escape(release_floor_text) if release_floor_text else "参照対象なし"
+    helper_color = "#047857" if helper_available else "#B45309"
+
+    return (
+        f'<div class="{cls}">'
+        f"<div><strong>判定状態：</strong>{verdict}</div>"
+        f"<div><strong>現在の端末時刻（JST）：</strong><code>{html.escape(now_iso)}</code></div>"
+        f"<div><strong>直前の信頼基準時刻：</strong><code>{ref_display}</code></div>"
+        f"<div><strong>最終点検・校正日時：</strong>{last_chk_display}</div>"
+        f"<div><strong>リリース下限日時：</strong>{floor_display}</div>"
+        f'<div style="color:{helper_color};font-size:0.82rem;margin-top:4px;">'
+        f"<strong>OS 時刻校正ヘルパー：</strong>{html.escape(helper_message)}</div>"
+        "</div>"
     )

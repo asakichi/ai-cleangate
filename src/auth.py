@@ -261,6 +261,21 @@ def verify_pin_hash(pin: str, salt_hex: str, stored_hash: str) -> bool:
     return False
 
 
+def _is_lockout_active(locked_until: datetime | None, now_dt: datetime) -> tuple[bool, int]:
+    """ロック期限が現在有効かを返す.
+
+    CMOS 電池切れ等の時刻巻き戻しにより (locked_until - now) が
+    LOCKOUT_SECONDS + 5 秒を超える非現実的な長期ロックへ化けた場合は
+    管理者が時刻校正のためログイン不能になるのを防ぐため無効扱いとする。
+    """
+    if locked_until is None:
+        return False, 0
+    delta_sec = (locked_until - now_dt).total_seconds()
+    if delta_sec <= 0 or delta_sec > LOCKOUT_SECONDS + 5:
+        return False, 0
+    return True, max(1, int(math.ceil(delta_sec)))
+
+
 def _row_to_user(row: sqlite3.Row) -> AuthUser:
     return AuthUser(
         operator_id=str(row["operator_id"]),
@@ -533,9 +548,8 @@ class AuthStore:
         if row is None or not row["locked_until"]:
             return 0
         until = _parse_iso(row["locked_until"])
-        if until is None or until <= now_dt:
-            return 0
-        return max(1, int(math.ceil((until - now_dt).total_seconds())))
+        active, rem = _is_lockout_active(until, now_dt)
+        return rem if active else 0
 
     def authenticate(
         self,
@@ -556,15 +570,15 @@ class AuthStore:
             term_failed = int(term_row["failed_attempts"]) if term_row else 0
             term_until = _parse_iso(term_row["locked_until"]) if term_row else None
 
-            if term_until is not None and term_until > now_dt:
-                rem = max(1, int(math.ceil((term_until - now_dt).total_seconds())))
+            term_locked, term_rem = _is_lockout_active(term_until, now_dt)
+            if term_locked:
                 return AuthResult(
                     ok=False,
-                    error=f"認証に連続して失敗したため、一時的にロックされています（残り {rem} 秒）。",
-                    locked_remaining_seconds=rem,
+                    error=f"認証に連続して失敗したため、一時的にロックされています（残り {term_rem} 秒）。",
+                    locked_remaining_seconds=term_rem,
                     lockout_triggered=False,
                 )
-            if term_until is not None and term_until <= now_dt:
+            if term_until is not None:
                 term_failed = 0
                 conn.execute(
                     "UPDATE auth_terminal_state SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1",
@@ -580,16 +594,16 @@ class AuthStore:
             if user_row is not None and bool(user_row["is_active"]):
                 user_failed = int(user_row["failed_attempts"])
                 user_until = _parse_iso(user_row["locked_until"])
-                if user_until is not None and user_until > now_dt:
-                    rem = max(1, int(math.ceil((user_until - now_dt).total_seconds())))
+                user_locked, user_rem = _is_lockout_active(user_until, now_dt)
+                if user_locked:
                     conn.commit()
                     return AuthResult(
                         ok=False,
-                        error=f"認証に連続して失敗したため、一時的にロックされています（残り {rem} 秒）。",
-                        locked_remaining_seconds=rem,
+                        error=f"認証に連続して失敗したため、一時的にロックされています（残り {user_rem} 秒）。",
+                        locked_remaining_seconds=user_rem,
                         lockout_triggered=False,
                     )
-                if user_until is not None and user_until <= now_dt:
+                if user_until is not None:
                     user_failed = 0
                     conn.execute(
                         "UPDATE users SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE operator_id = ?",

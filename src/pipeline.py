@@ -12,6 +12,7 @@ from typing import Any
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import (
     AuditLogger,
+    ClockAnomalyError,
     compute_bytes_sha256,
     compute_sha256,
     compute_text_sha256,
@@ -235,6 +236,11 @@ def process_raw_file(
     operator_role: str = "",
 ) -> ProcessOutcome:
     """01_RawData の 1 ファイルを匿名化し、03_Anonymized（または失敗時 05_Error_Files）へ送る."""
+    logger.assert_clock_safe(
+        operator_id=operator_id or "SYSTEM",
+        operator_name=operator_name or "システム",
+        operator_role=operator_role or "system",
+    )
     paths.ensure_dirs()
     t0 = time.perf_counter()
     file_hash = compute_sha256(raw_path)
@@ -327,6 +333,9 @@ def process_raw_file(
             conversion_summary=extracted.conversion_summary,
         )
 
+    except ClockAnomalyError:
+        proc_copy.unlink(missing_ok=True)
+        raise
     except (DocumentLoadError, Exception) as exc:
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         err_dest = paths.error / raw_path.name
@@ -370,6 +379,11 @@ def approve_to_clean(
     operator_role: str = "",
 ) -> Path:
     """目視確認・手動修正済みのテキストを再検査し、04_CleanData へ確定出力する."""
+    logger.assert_clock_safe(
+        operator_id=operator_id or "SYSTEM",
+        operator_name=operator_name or "システム",
+        operator_role=operator_role or "system",
+    )
     meta_file = _meta_path(item_id, paths)
     meta = json.loads(meta_file.read_text(encoding="utf-8"))
     warnings = recheck_anonymized_text(final_text, local_dict_source)
@@ -418,6 +432,11 @@ def quarantine_item(
     operator_role: str = "",
 ) -> None:
     """目視確認で NG と判断されたファイルの生データ(RawData)と匿名化後(Anonymized)を 05_Error_Files へ隔離する."""
+    logger.assert_clock_safe(
+        operator_id=operator_id or "SYSTEM",
+        operator_name=operator_name or "システム",
+        operator_role=operator_role or "system",
+    )
     meta_file = _meta_path(item_id, paths)
     meta = json.loads(meta_file.read_text(encoding="utf-8"))
     orig_filename = meta["filename"]
@@ -485,6 +504,11 @@ def ingest_uploaded_file(
     operator_role: str = "",
 ) -> ProcessOutcome:
     """画面から投入されたファイル（バイト列）をローカル作業領域へ受け取り、即座に匿名化・再検査する."""
+    logger.assert_clock_safe(
+        operator_id=operator_id or "SYSTEM",
+        operator_name=operator_name or "システム",
+        operator_role=operator_role or "system",
+    )
     paths.ensure_dirs()
     safe_name = Path(filename).name
     if not safe_name or safe_name in {".", ".."}:
@@ -610,6 +634,11 @@ def finalize_and_export_to_usb(
     operator_role: str = "",
 ) -> ExportSummary:
     """確認待ちアイテムを一括承認して USB/安全化済み へ書き出し、ローカル一時データを消去する."""
+    logger.assert_clock_safe(
+        operator_id=operator_id or "SYSTEM",
+        operator_name=operator_name or "システム",
+        operator_role=operator_role or "system",
+    )
     paths.ensure_dirs()
     dest_dir = usb_mount / USB_OUTPUT_DIRNAME
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -697,6 +726,11 @@ def finalize_and_collect_downloads(
     operator_role: str = "",
 ) -> list[tuple[str, bytes]]:
     """USB 未接続時のフォールバック: 一括承認してダウンロード用 (ファイル名, UTF-8バイト列) を返す."""
+    logger.assert_clock_safe(
+        operator_id=operator_id or "SYSTEM",
+        operator_name=operator_name or "システム",
+        operator_role=operator_role or "system",
+    )
     paths.ensure_dirs()
     pending = list_pending_reviews(paths)
     results: list[tuple[str, bytes]] = []
@@ -779,6 +813,12 @@ def discard_pending_items(
     reason: str = "",
 ) -> int:
     """保存前の処理待ち一時ファイル（生データ・仮匿名化・メタ）を破棄して初期状態へ戻す."""
+    if logger is not None:
+        logger.assert_clock_safe(
+            operator_id=operator_id or "SYSTEM",
+            operator_name=operator_name or "システム",
+            operator_role=operator_role or "system",
+        )
     paths.ensure_dirs()
     count = 0
     discarded_names: list[str] = []
@@ -834,6 +874,11 @@ def add_dictionary_term_with_audit(
     operator_role: str = "system",
 ) -> bool:
     """辞書へ語句を追加し、語句本文を平文保存せずに DICT_ADD 監査ログを記録する."""
+    logger.assert_clock_safe(
+        operator_id=operator_id or "SYSTEM",
+        operator_name=operator_name or "システム",
+        operator_role=operator_role or "system",
+    )
     added = dictionary.add_term(category, term, added_by=operator_id or "SYSTEM")
     if added:
         logger.log_event(
@@ -859,6 +904,11 @@ def disable_dictionary_term_with_audit(
     operator_role: str = "system",
 ) -> bool:
     """辞書から語句を論理無効化し、語句本文を平文保存せずに DICT_DELETE 監査ログを記録する."""
+    logger.assert_clock_safe(
+        operator_id=operator_id or "SYSTEM",
+        operator_name=operator_name or "システム",
+        operator_role=operator_role or "system",
+    )
     disabled = dictionary.disable_term(category, term)
     if disabled:
         logger.log_event(

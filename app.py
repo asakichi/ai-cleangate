@@ -14,7 +14,13 @@ import pandas as pd
 import streamlit as st
 
 from src.anonymizer import JapaneseAnonymizer
-from src.audit_log import JST, AuditLogger, AuditVerificationResult, resolve_export_date_range
+from src.audit_log import (
+    JST,
+    AuditLogger,
+    AuditVerificationResult,
+    ClockAnomalyError,
+    resolve_export_date_range,
+)
 from src.auth import (
     ROLE_LABELS,
     AppSettings,
@@ -23,15 +29,25 @@ from src.auth import (
     has_permission,
     is_session_idle_expired,
 )
+from src.clock_guard import (
+    ClockGuard,
+    ClockStatus,
+    find_release_floor,
+    format_delta_human,
+    is_clock_helper_available,
+    requires_adjust_reason,
+)
 from src.config import (
     APP_VERSION,
     AUDIT_DB_PATH,
     BUILD_TIMESTAMP,
+    CLOCK_HELPER_PATH,
     DICTIONARY_DB_PATH,
     IDLE_TIMEOUT_MAX_MINUTES,
     IDLE_TIMEOUT_MIN_MINUTES,
     LEGACY_AUDIT_DB_PATH,
     LOCAL_DICT_PATH,
+    LOCAL_RELEASE_INFO_PATH,
     PLAN_POLICY_PATH,
     SUPPORTED_EXTENSIONS,
     USB_AUDIT_EXPORT_DIRNAME,
@@ -65,6 +81,9 @@ from src.ui_components import (
     render_audit_policy_card,
     render_audit_verify_banner,
     render_auth_hero,
+    render_clock_anomaly_banner,
+    render_clock_reminder_banner,
+    render_clock_status_card,
     render_complete_card,
     render_drop_hero,
     render_file_row_label,
@@ -87,12 +106,29 @@ def get_anonymizer() -> JapaneseAnonymizer:
     return JapaneseAnonymizer(DICTIONARY_DB_PATH, use_presidio=True, seed_json_path=LOCAL_DICT_PATH)
 
 
+def _release_floor_provider() -> tuple[datetime | None, str]:
+    info = find_release_floor(local_release_info=LOCAL_RELEASE_INFO_PATH)
+    if info is None:
+        return None, ""
+    return info.built_at, info.label
+
+
 @st.cache_resource
 def get_logger() -> AuditLogger:
     return AuditLogger(
         AUDIT_DB_PATH,
         legacy_db_path=LEGACY_AUDIT_DB_PATH,
         policy_path=PLAN_POLICY_PATH,
+        enforce_clock_guard=True,
+        release_floor_provider=_release_floor_provider,
+    )
+
+
+def get_clock_guard() -> ClockGuard:
+    return ClockGuard(
+        get_logger(),
+        helper_path=CLOCK_HELPER_PATH,
+        local_release_info=LOCAL_RELEASE_INFO_PATH,
     )
 
 
@@ -114,6 +150,7 @@ def _init_session_defaults() -> None:
     st.session_state.setdefault("show_add_uploader", False)
     st.session_state.setdefault("active_detail_id", None)
     st.session_state.setdefault("show_settings", False)
+    st.session_state.setdefault("settings_focus_clock", False)
     st.session_state.setdefault("auth_user", None)
     st.session_state.setdefault("last_activity_ts", None)
 
@@ -131,6 +168,7 @@ def _clear_auth_session(*, notice: str = "") -> None:
     st.session_state["last_activity_ts"] = None
     st.session_state["active_detail_id"] = None
     st.session_state["show_settings"] = False
+    st.session_state["settings_focus_clock"] = False
     st.session_state["show_add_uploader"] = False
     st.session_state.pop("completed_info", None)
     st.session_state.pop("pending_download", None)
@@ -195,6 +233,7 @@ def _close_detail_dialog() -> None:
 
 def _close_settings_dialog() -> None:
     st.session_state["show_settings"] = False
+    st.session_state["settings_focus_clock"] = False
 
 
 def _dialog_kwargs(on_dismiss: Callable[[], None]) -> dict[str, Any]:
@@ -251,14 +290,20 @@ def _process_uploaded_files(
     errors: list[str] = []
 
     for idx, uf in enumerate(uploaded_files):
-        outcome = ingest_uploaded_file(
-            uf.name,
-            uf.getvalue(),
-            anonymizer,
-            logger,
-            score_threshold=threshold,
-            **_operator_kwargs(current_user),
-        )
+        try:
+            outcome = ingest_uploaded_file(
+                uf.name,
+                uf.getvalue(),
+                anonymizer,
+                logger,
+                score_threshold=threshold,
+                **_operator_kwargs(current_user),
+            )
+        except ClockAnomalyError as exc:
+            progress.empty()
+            st.error(str(exc))
+            st.rerun()
+            return
         if not outcome.success:
             errors.append(f"{outcome.filename}（読み取り失敗：隔離済み）")
         progress.progress((idx + 1) / len(uploaded_files))
@@ -382,13 +427,18 @@ def show_detail_dialog(
     with act_ng:
         if st.button("⚠️ 問題あり（隔離）", key=f"ng_{item_id}", use_container_width=True):
             reason_txt = st.session_state.get(f"qmemo_{item_id}", "").strip() or "目視確認により隔離"
-            quarantine_item(
-                item_id,
-                reason_txt,
-                logger,
-                edited_text=edited_text,
-                **_operator_kwargs(current_user),
-            )
+            try:
+                quarantine_item(
+                    item_id,
+                    reason_txt,
+                    logger,
+                    edited_text=edited_text,
+                    **_operator_kwargs(current_user),
+                )
+            except ClockAnomalyError as exc:
+                st.error(str(exc))
+                st.rerun()
+                return
             st.session_state.pop(edit_key, None)
             st.session_state["active_detail_id"] = None
             st.rerun()
@@ -407,8 +457,13 @@ def _render_dictionary_settings_tab(
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
     current_user: AuthUser,
+    *,
+    clock_blocked: bool = False,
 ) -> None:
     """地元辞書の閲覧・追加・削除（論理無効化）。語句本文は監査ログへ平文保存しない."""
+    if clock_blocked:
+        st.error("時刻異常を検知中のため、辞書の追加・削除は一時停止しています。")
+
     categories = anonymizer.dictionary.categories
     for cat, terms in categories.items():
         st.markdown(f"**{html.escape(cat)}**（{len(terms)}件）")
@@ -423,14 +478,24 @@ def _render_dictionary_settings_tab(
             new_cat = st.selectbox("カテゴリ", options=cat_options, key="dict_add_cat")
         with c2:
             new_term = st.text_input("追加する固有名詞", placeholder="例：〇〇小学校", key="dict_add_term")
-        if st.form_submit_button("辞書に追加", type="primary", use_container_width=True):
-            if add_dictionary_term_with_audit(
-                anonymizer.dictionary,
-                new_cat,
-                new_term,
-                logger,
-                **_operator_kwargs(current_user),
-            ):
+        if st.form_submit_button(
+            "辞書に追加",
+            type="primary",
+            disabled=clock_blocked,
+            use_container_width=True,
+        ):
+            try:
+                added = add_dictionary_term_with_audit(
+                    anonymizer.dictionary,
+                    new_cat,
+                    new_term,
+                    logger,
+                    **_operator_kwargs(current_user),
+                )
+            except ClockAnomalyError as exc:
+                st.error(str(exc))
+                return
+            if added:
                 st.success(f"追加しました：{new_term.strip()}")
                 st.rerun()
             else:
@@ -443,14 +508,24 @@ def _render_dictionary_settings_tab(
         del_cat = st.selectbox("削除対象カテゴリ", options=non_empty_cats, key="dict_del_cat")
         del_terms = categories.get(del_cat, [])
         del_term = st.selectbox("削除する語句", options=del_terms, key="dict_del_term")
-        if st.button("選択した語句を辞書から削除", key="dict_del_btn", use_container_width=True):
-            if disable_dictionary_term_with_audit(
-                anonymizer.dictionary,
-                del_cat,
-                del_term,
-                logger,
-                **_operator_kwargs(current_user),
-            ):
+        if st.button(
+            "選択した語句を辞書から削除",
+            key="dict_del_btn",
+            disabled=clock_blocked,
+            use_container_width=True,
+        ):
+            try:
+                disabled = disable_dictionary_term_with_audit(
+                    anonymizer.dictionary,
+                    del_cat,
+                    del_term,
+                    logger,
+                    **_operator_kwargs(current_user),
+                )
+            except ClockAnomalyError as exc:
+                st.error(str(exc))
+                return
+            if disabled:
                 st.success("選択した語句を削除しました。")
                 st.rerun()
             else:
@@ -599,11 +674,16 @@ def _render_admin_options_tab(
     net_status: NetworkStatus,
     current_user: AuthUser,
     app_settings: AppSettings,
+    *,
+    clock_blocked: bool = False,
 ) -> None:
     """管理者専用：通信状態・詳細オプション（永続化）・隔離ファイル管理."""
     if not has_permission(current_user.role, "manage_settings"):
         st.error("この操作は管理者のみ実行できます。")
         return
+
+    if clock_blocked:
+        st.error("時刻異常を検知中のため、詳細オプションの変更は一時停止しています。")
 
     st.markdown("**現在の通信状態**")
     st.markdown(render_network_badge(net_status.is_isolated), unsafe_allow_html=True)
@@ -639,8 +719,14 @@ def _render_admin_options_tab(
             value=bool(app_settings.delete_usb_source),
             help="ON にすると、接続中の USB 内からファイル名と内容（SHA-256）が完全一致する元ファイルを自動で消去します。",
         )
-        if st.form_submit_button("設定を保存", type="primary", use_container_width=True):
+        if st.form_submit_button(
+            "設定を保存",
+            type="primary",
+            disabled=clock_blocked,
+            use_container_width=True,
+        ):
             try:
+                logger.assert_clock_safe(**_operator_kwargs(current_user))
                 saved = auth_store.update_settings(
                     idle_timeout_minutes=int(idle_min),
                     score_threshold=float(threshold),
@@ -659,7 +745,7 @@ def _render_admin_options_tab(
                 )
                 st.success("設定を保存しました。")
                 st.rerun()
-            except ValueError as exc:
+            except (ValueError, ClockAnomalyError) as exc:
                 st.error(str(exc))
 
     st.divider()
@@ -763,12 +849,27 @@ def _render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
         custom_from: date | None = None
         custom_to: date | None = None
         if preset == "custom":
+            min_pick = date(2020, 1, 1)
+            max_pick = date(2099, 12, 31)
             today_jst = datetime.now(JST).date()
+            safe_today = max(min_pick, min(max_pick, today_jst))
             dc1, dc2 = st.columns(2)
             with dc1:
-                custom_from = st.date_input("開始日", value=today_jst.replace(day=1), key="audit_exp_from")
+                custom_from = st.date_input(
+                    "開始日",
+                    value=safe_today.replace(day=1),
+                    min_value=min_pick,
+                    max_value=max_pick,
+                    key="audit_exp_from",
+                )
             with dc2:
-                custom_to = st.date_input("終了日", value=today_jst, key="audit_exp_to")
+                custom_to = st.date_input(
+                    "終了日",
+                    value=safe_today,
+                    min_value=min_pick,
+                    max_value=max_pick,
+                    key="audit_exp_to",
+                )
 
         usb_mounts = find_usb_mounts()
         target_usb = None
@@ -840,6 +941,9 @@ def _render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
             "AUDIT_VERIFY",
             "AUDIT_EXPORT",
             "RETENTION_PRUNE",
+            "TIME_CHECK",
+            "TIME_ADJUST",
+            "CLOCK_ANOMALY",
         ],
         format_func=lambda a: "すべて表示" if a == "ALL" else a,
         key="audit_log_action_filter",
@@ -879,30 +983,234 @@ def _render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
         st.caption("該当する記録がありません。")
 
 
+def _resolve_safe_clock_input_date(now_date: date, clock_status: ClockStatus) -> date:
+    """CMOS 電池切れ（1970年）や 2099 年超でも st.date_input が有効レンジ内に収まる既定日付を返す."""
+    min_d = date(2020, 1, 1)
+    max_d = date(2099, 12, 31)
+    if min_d <= now_date <= max_d:
+        return now_date
+    if clock_status.trusted_latest is not None:
+        ref_d = clock_status.trusted_latest.date()
+        if min_d <= ref_d <= max_d:
+            return ref_d
+    if clock_status.release_floor is not None:
+        fl_d = clock_status.release_floor.built_at.date()
+        if min_d <= fl_d <= max_d:
+            return fl_d
+    return date(2026, 1, 1)
+
+
+def _render_clock_settings_tab(
+    clock_guard: ClockGuard,
+    clock_status: ClockStatus,
+    auth_store: AuthStore,
+    current_user: AuthUser,
+) -> None:
+    """管理者専用：オフライン時刻点検（TIME_CHECK）・時刻校正（TIME_ADJUST）."""
+    if not has_permission(current_user.role, "manage_clock"):
+        st.error("時刻点検・校正は管理者のみ実行できます。")
+        return
+
+    flash_msg = st.session_state.pop("clock_flash_success", None)
+    if flash_msg:
+        st.success(str(flash_msg))
+
+    helper_ok, helper_msg = is_clock_helper_available(clock_guard.helper_path)
+    floor_text = (
+        f"{clock_status.release_floor.built_at.isoformat(timespec='seconds')}（{clock_status.release_floor.label}）"
+        if clock_status.release_floor is not None
+        else "参照対象なし"
+    )
+    st.markdown(
+        render_clock_status_card(
+            status_ok=clock_status.ok,
+            now_iso=clock_status.now_iso,
+            trusted_latest_iso=clock_status.trusted_latest_iso,
+            last_check_iso=clock_status.last_check_or_adjust_iso,
+            last_check_action=clock_status.last_check_or_adjust_action,
+            release_floor_text=floor_text,
+            helper_available=helper_ok,
+            helper_message=helper_msg,
+        ),
+        unsafe_allow_html=True,
+    )
+
+    # 1. 定期点検（ズレなし確認 / 長期休業明け未来飛び解除）
+    st.markdown("**① 定期時刻点検（ズレなし確認）**")
+    if clock_status.ok or clock_status.can_resolve_by_time_check:
+        if clock_status.can_resolve_by_time_check:
+            st.warning(
+                "前回の利用から 30 日以上経過しています。スマートフォン等の正確な時計と照合し、"
+                "現在の端末時刻が正しければ下のボタンで承認解除できます。"
+            )
+        else:
+            st.caption("スマートフォン等の正確な時計と照合し、ズレがなければ「ズレなし確認」を記録してください（30日ごとにリマインド表示）。")
+
+        with st.form("admin_time_check_form", clear_on_submit=True):
+            chk_memo = st.text_input(
+                "確認メモ（任意）",
+                placeholder="例：月次点検・スマホ時計と照合OK / 長期休業明け確認",
+            )
+            btn_label = (
+                "✓ 現在時刻が正確であることを確認し、ブロックを解除（TIME_CHECK）"
+                if clock_status.can_resolve_by_time_check
+                else "✓ ズレなし確認を記録する（TIME_CHECK）"
+            )
+            if st.form_submit_button(btn_label, type="primary", use_container_width=True):
+                try:
+                    clock_guard.record_time_check(
+                        note=chk_memo,
+                        **_operator_kwargs(current_user),
+                    )
+                    st.session_state["last_activity_ts"] = time.time()
+                    st.session_state["settings_focus_clock"] = True
+                    st.session_state["clock_flash_success"] = "時刻点検（TIME_CHECK）を監査ログへ記録しました。"
+                    st.rerun()
+                except (PermissionError, ValueError) as exc:
+                    st.error(str(exc))
+    else:
+        st.error(
+            "時刻の巻き戻し、または配布パッケージ作成日時より過去の状態は「ズレなし確認」では解除できません。"
+            "下の「② オフライン時刻校正」から正しい現在時刻を設定してください。"
+        )
+
+    # 2. オフライン時刻校正（TIME_ADJUST：管理者 PIN 再認証必須・大幅変更時は理由必須）
+    st.divider()
+    st.markdown("**② オフライン時刻校正（TIME_ADJUST）**")
+    st.caption(
+        "スマートフォン等の正確な時計に合わせて日時を入力してください。"
+        "実行には管理者 PIN の再認証が必要であり、変更前後時刻・差分秒数・実施者が監査ログへ記録されます。"
+    )
+
+    now_jst = datetime.now(JST)
+    default_adj_date = _resolve_safe_clock_input_date(now_jst.date(), clock_status)
+    d_col, h_col, m_col, s_col = st.columns([2.2, 1.0, 1.0, 1.0])
+    with d_col:
+        target_date = st.date_input(
+            "日付",
+            value=default_adj_date,
+            min_value=date(2020, 1, 1),
+            max_value=date(2099, 12, 31),
+            key="clock_adj_date",
+        )
+    with h_col:
+        target_hour = st.number_input("時", min_value=0, max_value=23, value=now_jst.hour, step=1, key="clock_adj_hour")
+    with m_col:
+        target_minute = st.number_input("分", min_value=0, max_value=59, value=now_jst.minute, step=1, key="clock_adj_min")
+    with s_col:
+        target_second = st.number_input("秒", min_value=0, max_value=59, value=now_jst.second, step=1, key="clock_adj_sec")
+
+    target_dt = datetime(
+        target_date.year,
+        target_date.month,
+        target_date.day,
+        int(target_hour),
+        int(target_minute),
+        int(target_second),
+        tzinfo=JST,
+    )
+    preview_delta = int(round((target_dt - now_jst).total_seconds()))
+    need_reason = requires_adjust_reason(preview_delta)
+
+    st.caption(
+        f"校正プレビュー: {now_jst.isoformat(timespec='seconds')} → "
+        f"{target_dt.isoformat(timespec='seconds')}（差分目安: {format_delta_human(preview_delta)}）"
+    )
+    if need_reason:
+        st.warning(
+            "⚠️ 1 分を超える巻き戻し、または 1 日を超える大幅な時刻変更です。"
+            "監査証跡のため、変更理由の入力が必須となります。"
+        )
+
+    with st.form("admin_time_adjust_form", clear_on_submit=True):
+        reason_label = "変更理由（必須）" if need_reason else "変更理由（任意）"
+        adj_reason = st.text_input(
+            reason_label,
+            placeholder="例：月次点検で2分進みを補正 / CMOS電池交換後の時刻復旧",
+        )
+        admin_pin = st.text_input(
+            "管理者 PIN 再認証（4〜6桁数字・必須）",
+            type="password",
+            max_chars=6,
+        )
+        submitted = st.form_submit_button(
+            "🕒 時刻を校正して監査ログに記録する",
+            type="primary" if not clock_status.ok else "secondary",
+            disabled=not helper_ok,
+            use_container_width=True,
+        )
+        if not helper_ok:
+            st.caption(f"※ {helper_msg}")
+
+    if submitted:
+        res = clock_guard.adjust_system_clock(
+            target_dt=target_dt,
+            admin_pin=admin_pin,
+            auth_store=auth_store,
+            reason=adj_reason,
+            **_operator_kwargs(current_user),
+        )
+        if res.ok:
+            # OS 時刻変更直後のタイムスタンプ急変による意図しない自動ロックを防止
+            st.session_state["last_activity_ts"] = time.time()
+            st.session_state["settings_focus_clock"] = True
+            st.session_state["clock_flash_success"] = res.message
+            st.rerun()
+        else:
+            st.error(res.message)
+
+
 @st.dialog("⚙️ 設定", **_dialog_kwargs(_close_settings_dialog))
 def show_settings_dialog(
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
     auth_store: AuthStore,
+    clock_guard: ClockGuard,
+    clock_status: ClockStatus,
     net_status: NetworkStatus,
     current_user: AuthUser,
     app_settings: AppSettings,
 ) -> None:
     if current_user.is_admin:
-        tab_dict, tab_users, tab_opt, tab_log = st.tabs(
-            ["地元辞書", "担当者管理", "詳細オプション", "監査ログ"]
-        )
+        focus_clock = bool(st.session_state.get("settings_focus_clock")) or (not clock_status.ok)
+        if focus_clock:
+            tab_clock, tab_dict, tab_users, tab_opt, tab_log = st.tabs(
+                ["時刻点検・校正", "地元辞書", "担当者管理", "詳細オプション", "監査ログ"]
+            )
+        else:
+            tab_dict, tab_users, tab_opt, tab_log, tab_clock = st.tabs(
+                ["地元辞書", "担当者管理", "詳細オプション", "監査ログ", "時刻点検・校正"]
+            )
+        with tab_clock:
+            _render_clock_settings_tab(clock_guard, clock_status, auth_store, current_user)
         with tab_dict:
-            _render_dictionary_settings_tab(anonymizer, logger, current_user)
+            _render_dictionary_settings_tab(
+                anonymizer,
+                logger,
+                current_user,
+                clock_blocked=not clock_status.ok,
+            )
         with tab_users:
             _render_user_management_tab(auth_store, logger, current_user)
         with tab_opt:
-            _render_admin_options_tab(auth_store, logger, net_status, current_user, app_settings)
+            _render_admin_options_tab(
+                auth_store,
+                logger,
+                net_status,
+                current_user,
+                app_settings,
+                clock_blocked=not clock_status.ok,
+            )
         with tab_log:
             _render_audit_log_tab(logger, current_user)
     else:
         st.caption("一般担当者権限では「地元辞書」の編集のみ行えます。")
-        _render_dictionary_settings_tab(anonymizer, logger, current_user)
+        _render_dictionary_settings_tab(
+            anonymizer,
+            logger,
+            current_user,
+            clock_blocked=not clock_status.ok,
+        )
 
 
 # ==============================================================================
@@ -1171,8 +1479,8 @@ def render_list_screen(
                         "deleted_src": summary.deleted_source_count,
                     }
                     st.rerun()
-                except OSError as exc:
-                    st.error(f"USB への保存に失敗しました（接続を確認してください）: {exc}")
+                except (OSError, ClockAnomalyError) as exc:
+                    st.error(f"USB への保存に失敗しました: {exc}")
 
             usb_label = target_usb.name or "USB"
             st.markdown(
@@ -1191,11 +1499,16 @@ def render_list_screen(
                 use_container_width=True,
                 key="fallback_download_btn",
             ):
-                files = finalize_and_collect_downloads(
-                    logger,
-                    local_dict_source=anonymizer.dictionary,
-                    **_operator_kwargs(current_user),
-                )
+                try:
+                    files = finalize_and_collect_downloads(
+                        logger,
+                        local_dict_source=anonymizer.dictionary,
+                        **_operator_kwargs(current_user),
+                    )
+                except ClockAnomalyError as exc:
+                    st.error(str(exc))
+                    st.rerun()
+                    return
                 dl_name, dl_bytes, mime = _build_download_payload(files)
                 st.session_state["pending_download"] = {
                     "name": dl_name,
@@ -1331,6 +1644,7 @@ def main() -> None:
     _run_daily_audit_maintenance(datetime.now(JST).date().isoformat())
     logger = get_logger()
     auth_store = get_auth_store()
+    clock_guard = get_clock_guard()
     app_settings = auth_store.get_settings()
     net_status = check_network_status()
 
@@ -1386,6 +1700,7 @@ def main() -> None:
         with top_cfg:
             if st.button("⚙️", key="open_settings_btn", help="設定", use_container_width=True):
                 st.session_state["active_detail_id"] = None
+                st.session_state["settings_focus_clock"] = False
                 st.session_state["show_settings"] = True
                 st.rerun()
     else:
@@ -1397,7 +1712,25 @@ def main() -> None:
     if not net_status.is_isolated:
         st.markdown(render_network_warning_banner(net_status.reasons), unsafe_allow_html=True)
 
-    # 3. 初回セットアップ / 入口認証ゲート
+    # オフライン時刻異常の自動検知（起動時・毎リクエスト時／異常時は CLOCK_ANOMALY を重複抑止記録）
+    clock_status = clock_guard.evaluate(
+        record_anomaly=True,
+        **(_operator_kwargs(current_user) if current_user is not None else {}),
+    )
+    if not clock_status.ok:
+        st.markdown(
+            render_clock_anomaly_banner(
+                anomaly_kind=clock_status.anomaly_kind,
+                message=clock_status.message,
+                now_iso=clock_status.now_iso,
+                reference_iso=clock_status.reference_iso,
+                is_admin=bool(current_user is not None and current_user.is_admin),
+                can_resolve_by_time_check=clock_status.can_resolve_by_time_check,
+            ),
+            unsafe_allow_html=True,
+        )
+
+    # 3. 初回セットアップ / 入口認証ゲート（時刻異常時も管理者ログイン・校正のため許可）
     if not auth_store.has_any_active_admin():
         render_initial_setup_screen(auth_store, logger)
         return
@@ -1408,6 +1741,58 @@ def main() -> None:
 
     # ログイン中のみバックグラウンド無操作タイムアウト監視を有効化
     _idle_lock_watcher(app_settings.idle_timeout_minutes)
+
+    # 3.5 時刻異常検知中は匿名化・承認・保存処理を一時ブロック（管理者は時刻点検・校正へ誘導）
+    if not clock_status.ok:
+        with st.container(border=True):
+            st.markdown("### 🕒 時刻確認が完了するまで業務処理を一時停止しています")
+            st.write(
+                "誤った日付で監査ログが記録されるのを防ぐため、ファイル投入・匿名化・保存処理を一時ブロックしています。"
+            )
+            if current_user.is_admin:
+                if st.button(
+                    "🕒 時刻点検・校正を開く",
+                    type="primary",
+                    use_container_width=True,
+                    key="clock_block_open_settings_btn",
+                ):
+                    st.session_state["active_detail_id"] = None
+                    st.session_state["settings_focus_clock"] = True
+                    st.session_state["show_settings"] = True
+                    st.rerun()
+            else:
+                st.info("管理者に連絡し、管理者アカウントでログインのうえ時刻を確認・校正してもらってください。")
+
+        if st.session_state.get("show_settings"):
+            show_settings_dialog(
+                anonymizer,
+                logger,
+                auth_store,
+                clock_guard,
+                clock_status,
+                net_status,
+                current_user,
+                app_settings,
+            )
+        return
+
+    # 3.6 30 日定期点検リマインド（管理者ログイン時のみ控えめに表示）
+    if current_user.is_admin and clock_status.reminder_due:
+        rem_l, rem_r = st.columns([6.2, 2.0], vertical_alignment="center")
+        with rem_l:
+            st.markdown(
+                render_clock_reminder_banner(
+                    days_since=clock_status.days_since_last_check,
+                    last_check_iso=clock_status.last_check_or_adjust_iso,
+                ),
+                unsafe_allow_html=True,
+            )
+        with rem_r:
+            if st.button("🕒 時刻点検を開く", key="clock_reminder_open_btn", use_container_width=True):
+                st.session_state["active_detail_id"] = None
+                st.session_state["settings_focus_clock"] = True
+                st.session_state["show_settings"] = True
+                st.rerun()
 
     # 4. 前担当者の未保存作業チェック（別担当者ログイン時は必ず破棄確認ガード）
     pending_items = list_pending_reviews()
@@ -1422,13 +1807,18 @@ def main() -> None:
     if leftover_raw:
         threshold = float(app_settings.score_threshold)
         for rf in leftover_raw:
-            process_raw_file(
-                rf,
-                anonymizer,
-                logger,
-                score_threshold=threshold,
-                **_operator_kwargs(current_user),
-            )
+            try:
+                process_raw_file(
+                    rf,
+                    anonymizer,
+                    logger,
+                    score_threshold=threshold,
+                    **_operator_kwargs(current_user),
+                )
+            except ClockAnomalyError as exc:
+                st.error(str(exc))
+                st.rerun()
+                return
         pending_items = list_pending_reviews()
 
     # 取り込み時の読み取り失敗があれば簡潔に1行表示
@@ -1454,7 +1844,16 @@ def main() -> None:
     if active_detail_id:
         show_detail_dialog(active_detail_id, anonymizer, logger, current_user)
     elif st.session_state.get("show_settings"):
-        show_settings_dialog(anonymizer, logger, auth_store, net_status, current_user, app_settings)
+        show_settings_dialog(
+            anonymizer,
+            logger,
+            auth_store,
+            clock_guard,
+            clock_status,
+            net_status,
+            current_user,
+            app_settings,
+        )
 
 
 if __name__ == "__main__":

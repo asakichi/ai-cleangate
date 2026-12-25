@@ -73,6 +73,17 @@ _hash_touchpad() {
 }
 BEFORE_TP_HASH="$(_hash_touchpad)"
 
+# オフライン時刻校正ヘルパー関連スクリプトの更新有無を判定するため反映前のハッシュを記録
+_hash_clock_helper() {
+  local f1="$APP_DIR/scripts/cleangate-set-time.sh"
+  local f2="$APP_DIR/scripts/setup-clock-helper.sh"
+  {
+    [ -f "$f1" ] && sha256sum "$f1" || echo "none_clk1"
+    [ -f "$f2" ] && sha256sum "$f2" || echo "none_clk2"
+  } 2>/dev/null
+}
+BEFORE_CLK_HASH="$(_hash_clock_helper)"
+
 echo "[3/5] 最新コードを $APP_DIR へクリーン反映しています（.venv・DATA・既存辞書・保持ポリシー設定は保持）..."
 mkdir -p "$APP_DIR" "$APP_DIR/config" "$APP_DIR/.streamlit"
 
@@ -90,6 +101,11 @@ for file_name in app.py pyproject.toml requirements.txt cleangate-install.sh .st
     cp "$STAGE_DIR/$file_name" "$APP_DIR/$file_name"
   fi
 done
+
+# オフライン時刻防衛のリリース下限チェック用に RELEASE_INFO.txt のローカル控えを保持
+if [ -f "$ARCHIVE_DIR/RELEASE_INFO.txt" ] && [ ! "$ARCHIVE_DIR/RELEASE_INFO.txt" -ef "$APP_DIR/RELEASE_INFO.txt" ]; then
+  cp "$ARCHIVE_DIR/RELEASE_INFO.txt" "$APP_DIR/RELEASE_INFO.txt"
+fi
 
 # 地元辞書は環境ごとのカスタマイズを消さないよう既存優先で保護
 if [ -f "$STAGE_DIR/config/local_dictionary.json" ]; then
@@ -121,6 +137,12 @@ AFTER_TP_HASH="$(_hash_touchpad)"
 TOUCHPAD_UPDATED=0
 if [ "$BEFORE_TP_HASH" != "$AFTER_TP_HASH" ] || [ ! -x /usr/local/sbin/reload-touchpad ]; then
   TOUCHPAD_UPDATED=1
+fi
+
+AFTER_CLK_HASH="$(_hash_clock_helper)"
+CLOCK_HELPER_UPDATED=0
+if [ "$BEFORE_CLK_HASH" != "$AFTER_CLK_HASH" ] || [ ! -x /usr/local/sbin/cleangate-set-time ] || ! sudo -n -l /usr/local/sbin/cleangate-set-time >/dev/null 2>&1; then
+  CLOCK_HELPER_UPDATED=1
 fi
 
 # デスクトップアイコン・ランチャーが設置済みなら最新へ同期
@@ -169,5 +191,21 @@ else
   echo "       必ず以下を実行してシステム側へ反映してください："
   echo "         sudo bash ~/ai-cleangate/scripts/fix-touchpad-permanently.sh"
 fi
+if [ "$CLOCK_HELPER_UPDATED" -eq 1 ]; then
+  echo ""
+  echo "========================================================================"
+  echo "[重要] オフライン時刻校正ヘルパー（cleangate-set-time.sh /"
+  echo "       setup-clock-helper.sh）が更新（または未適用）されています。"
+  echo "       システム側へ反映するため、以下を実行してください："
+  echo "         sudo bash ~/ai-cleangate/scripts/setup-clock-helper.sh"
+  echo "========================================================================"
+  if [ -t 0 ]; then
+    read -r -p "今すぐ sudo bash ~/ai-cleangate/scripts/setup-clock-helper.sh を実行しますか？ [y/N]: " ans_clk
+    if [[ "$ans_clk" =~ ^[yY]$ ]]; then
+      sudo bash "$APP_DIR/scripts/setup-clock-helper.sh" "$USER"
+    fi
+  fi
+fi
+
 echo ""
 echo "サイドバーの「AI CleanGate」アイコンをクリックして起動してください。"

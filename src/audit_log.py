@@ -14,9 +14,9 @@ import io
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any
+from typing import Any, Callable
 
-from src.config import PLAN_POLICY_PATH, USB_AUDIT_EXPORT_DIRNAME
+from src.config import CLOCK_FUTURE_JUMP_DAYS, PLAN_POLICY_PATH, USB_AUDIT_EXPORT_DIRNAME
 
 JST = timezone(timedelta(hours=9))
 
@@ -26,7 +26,61 @@ LEGACY_MARKER = "LEGACY"
 DEFAULT_PLAN = "standard"
 DEFAULT_RETENTION_DAYS = 1825
 DIRECT_RETENTION_DAYS = 7
-FUTURE_JUMP_GUARD_DAYS = 30
+FUTURE_JUMP_GUARD_DAYS = CLOCK_FUTURE_JUMP_DAYS
+
+# 時刻異常発生中であっても管理者ログイン・時刻校正・監査閲覧をデッドロックさせない制御イベント
+CLOCK_GUARD_BYPASS_ACTIONS: frozenset[str] = frozenset(
+    {
+        "CLOCK_ANOMALY",
+        "TIME_CHECK",
+        "TIME_ADJUST",
+        "LOGIN_OK",
+        "LOGIN_FAIL",
+        "LOGOUT",
+        "AUTO_LOCK",
+        "USER_ADD",
+        "USER_DISABLE",
+        "USER_PIN_RESET",
+        "AUDIT_VERIFY",
+        "AUDIT_EXPORT",
+        "RETENTION_PRUNE",
+    }
+)
+CLOCK_UNTRUSTED_MARKER = "clock_untrusted=1"
+_META_LAST_ANOMALY_SIG_KEY = "last_clock_anomaly_signature"
+_META_LAST_CLOCK_CHECK_AT_KEY = "last_clock_check_at"
+_META_LAST_CLOCK_CHECK_ACTION_KEY = "last_clock_check_action"
+_META_CLOCK_MONITOR_STARTED_AT_KEY = "clock_monitor_started_at"
+
+
+class ClockAnomalyError(RuntimeError):
+    """OS 時刻異常（巻き戻し・未来飛び・リリース下限違反）により業務処理・ログ書込をブロックした例外."""
+
+    def __init__(
+        self,
+        anomaly_kind: str,
+        message: str,
+        *,
+        now_iso: str = "",
+        reference_iso: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.anomaly_kind = anomaly_kind
+        self.message = message
+        self.now_iso = now_iso
+        self.reference_iso = reference_iso
+
+
+@dataclass(frozen=True)
+class ClockReferenceState:
+    """audit_logs から算出した時刻防衛用の信頼基準状態."""
+
+    trusted_latest_ts: datetime | None
+    latest_anchor_id: int | None
+    latest_check_or_adjust_ts: datetime | None
+    latest_check_or_adjust_action: str
+    oldest_trusted_ts: datetime | None
+    last_anomaly_signature: str = ""
 
 # audit_and_auth_spec.md §4.5 の監査提出用 CSV 規定 16 カラム
 AUDIT_CSV_COLUMNS: tuple[str, ...] = (
@@ -280,6 +334,114 @@ def _write_utf8_lf(path: Path, text: str) -> None:
     path.write_bytes(normalized.encode("utf-8"))
 
 
+def _is_valid_time_anchor_row(row: dict[str, Any]) -> bool:
+    action = str(row.get("action", ""))
+    status = str(row.get("status", ""))
+    return action in {"TIME_ADJUST", "TIME_CHECK"} and status in {"PASS", "INFO"}
+
+
+def _is_untrusted_clock_row(row: dict[str, Any]) -> bool:
+    action = str(row.get("action", ""))
+    if action == "CLOCK_ANOMALY":
+        return True
+    if action in {"TIME_ADJUST", "TIME_CHECK"} and str(row.get("status", "")) not in {"PASS", "INFO"}:
+        return True
+    note = str(row.get("note", ""))
+    return CLOCK_UNTRUSTED_MARKER in note
+
+
+def _compute_clock_reference_from_rows(
+    rows: list[dict[str, Any]],
+    *,
+    last_anomaly_signature: str = "",
+) -> ClockReferenceState:
+    """audit_logs 全行（id 昇順）から信頼基準時刻 T_last と最終点検・校正情報を算出する.
+
+    - CLOCK_ANOMALY 行・異常中に記録されたバイパス行（clock_untrusted=1）・失敗した TIME_ADJUST 行を除外
+    - 最新の成功 TIME_ADJUST / TIME_CHECK をアンカーとし、それ以降の信頼行から T_last を算出
+    """
+    anchor_id: int | None = None
+    anchor_ts: datetime | None = None
+    anchor_action = ""
+    oldest_trusted: datetime | None = None
+
+    for row in rows:
+        if _is_untrusted_clock_row(row):
+            continue
+        dt = _parse_iso(str(row.get("timestamp", "")))
+        if dt is None:
+            continue
+        if oldest_trusted is None or dt < oldest_trusted:
+            oldest_trusted = dt
+        if _is_valid_time_anchor_row(row):
+            anchor_id = int(row["id"])
+            anchor_ts = dt
+            anchor_action = str(row["action"])
+
+    trusted_latest: datetime | None = None
+    for row in rows:
+        if _is_untrusted_clock_row(row):
+            continue
+        rid = int(row["id"])
+        if anchor_id is not None and rid < anchor_id:
+            continue
+        dt = _parse_iso(str(row.get("timestamp", "")))
+        if dt is None:
+            continue
+        if trusted_latest is None or dt > trusted_latest:
+            trusted_latest = dt
+
+    return ClockReferenceState(
+        trusted_latest_ts=trusted_latest,
+        latest_anchor_id=anchor_id,
+        latest_check_or_adjust_ts=anchor_ts,
+        latest_check_or_adjust_action=anchor_action,
+        oldest_trusted_ts=oldest_trusted,
+        last_anomaly_signature=last_anomaly_signature,
+    )
+
+
+def _detect_clock_anomaly(
+    now_dt: datetime,
+    trusted_latest: datetime | None,
+    *,
+    release_floor_ts: datetime | None = None,
+    release_floor_label: str = "",
+) -> tuple[str, str, str, str] | None:
+    """現在時刻の異常を判定し、異常時は (kind, message, reference_iso, signature) を返す."""
+    now_iso = _format_iso(now_dt)
+    if trusted_latest is not None:
+        ref_iso = _format_iso(trusted_latest)
+        if now_dt < trusted_latest:
+            delta_sec = int((trusted_latest - now_dt).total_seconds())
+            msg = (
+                f"端末の時刻が過去の監査記録（{ref_iso}）より巻き戻っています"
+                f"（現在時刻: {now_iso} / 約 {delta_sec} 秒逆行）。"
+                "ボタン電池切れや時刻ズレの可能性があるため、匿名化・保存処理を一時停止しています。"
+            )
+            return ("rollback", msg, ref_iso, f"rollback:{ref_iso}")
+
+        if (now_dt - trusted_latest) > timedelta(days=FUTURE_JUMP_GUARD_DAYS):
+            delta_days = int((now_dt - trusted_latest).total_seconds() // 86400)
+            msg = (
+                f"前回の記録（{ref_iso}）から {delta_days} 日以上経過しています"
+                f"（現在時刻: {now_iso}）。"
+                "時刻の異常な進み、または長期休業明けの確認が必要なため、匿名化・保存処理を一時停止しています。"
+            )
+            return ("future_jump", msg, ref_iso, f"future_jump:{ref_iso}")
+
+    if release_floor_ts is not None and now_dt < release_floor_ts:
+        floor_iso = _format_iso(release_floor_ts)
+        src_desc = f"（{release_floor_label}）" if release_floor_label else ""
+        msg = (
+            f"端末の時刻（{now_iso}）が配布パッケージの作成日時{src_desc}（{floor_iso}）より過去になっています。"
+            "ボタン電池切れ等の可能性があるため、匿名化・保存処理を一時停止しています。"
+        )
+        return ("release_floor", msg, floor_iso, f"release_floor:{floor_iso}")
+
+    return None
+
+
 class AuditLogger:
     """匿名化・承認・認証・辞書操作の追記専用監査ログを管理する（DATA/db/audit.db）."""
 
@@ -289,10 +451,14 @@ class AuditLogger:
         *,
         legacy_db_path: Path | None = None,
         policy_path: Path = PLAN_POLICY_PATH,
+        enforce_clock_guard: bool = False,
+        release_floor_provider: Callable[[], tuple[datetime | None, str]] | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.legacy_db_path = Path(legacy_db_path) if legacy_db_path is not None else None
         self.policy_path = Path(policy_path)
+        self.enforce_clock_guard = bool(enforce_clock_guard)
+        self.release_floor_provider = release_floor_provider
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
@@ -563,6 +729,211 @@ class AuditLogger:
         """現在の監査ログ保持ポリシー設定を読み込む."""
         return load_plan_policy(self.policy_path)
 
+    def _read_clock_reference_in_tx(self, conn: sqlite3.Connection) -> ClockReferenceState:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, timestamp, action, status, note FROM audit_logs ORDER BY id ASC"
+            ).fetchall()
+        ]
+        meta_rows = conn.execute(
+            "SELECT key, value FROM audit_meta WHERE key IN (?, ?, ?, ?)",
+            (
+                _META_LAST_ANOMALY_SIG_KEY,
+                _META_LAST_CLOCK_CHECK_AT_KEY,
+                _META_LAST_CLOCK_CHECK_ACTION_KEY,
+                _META_CLOCK_MONITOR_STARTED_AT_KEY,
+            ),
+        ).fetchall()
+        meta = {str(r["key"]): str(r["value"]) for r in meta_rows}
+        last_sig = meta.get(_META_LAST_ANOMALY_SIG_KEY, "")
+        ref = _compute_clock_reference_from_rows(rows, last_anomaly_signature=last_sig)
+
+        # 7 日ローテーション（直販プラン）で TIME_CHECK/TIME_ADJUST や最古行が削除されても
+        # 30 日点検リマインド基準を維持できるよう audit_meta 永続値と統合する
+        meta_check_ts = _parse_iso(meta.get(_META_LAST_CLOCK_CHECK_AT_KEY))
+        meta_check_action = meta.get(_META_LAST_CLOCK_CHECK_ACTION_KEY, "")
+        latest_check_ts = ref.latest_check_or_adjust_ts
+        latest_check_action = ref.latest_check_or_adjust_action
+        if meta_check_ts is not None and (latest_check_ts is None or meta_check_ts > latest_check_ts):
+            latest_check_ts = meta_check_ts
+            latest_check_action = meta_check_action or "TIME_CHECK"
+
+        meta_started_ts = _parse_iso(meta.get(_META_CLOCK_MONITOR_STARTED_AT_KEY))
+        oldest_trusted = ref.oldest_trusted_ts
+        if meta_started_ts is not None and (oldest_trusted is None or meta_started_ts < oldest_trusted):
+            oldest_trusted = meta_started_ts
+
+        return ClockReferenceState(
+            trusted_latest_ts=ref.trusted_latest_ts,
+            latest_anchor_id=ref.latest_anchor_id,
+            latest_check_or_adjust_ts=latest_check_ts,
+            latest_check_or_adjust_action=latest_check_action,
+            oldest_trusted_ts=oldest_trusted,
+            last_anomaly_signature=last_sig,
+        )
+
+    def get_clock_reference_state(self) -> ClockReferenceState:
+        """audit_logs から時刻防衛用の信頼基準時刻・最終点検時刻・直近異常署名を取得する."""
+        with closing(self._connect()) as conn:
+            return self._read_clock_reference_in_tx(conn)
+
+    def _resolve_release_floor(self) -> tuple[datetime | None, str]:
+        if self.release_floor_provider is None:
+            return None, ""
+        try:
+            floor_ts, label = self.release_floor_provider()
+            if floor_ts is not None:
+                return _now_jst(floor_ts), str(label or "")
+        except Exception:
+            return None, ""
+        return None, ""
+
+    def _record_anomaly_in_tx(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        ts_iso: str,
+        anomaly_kind: str,
+        reference_iso: str,
+        signature: str,
+        last_signature: str,
+        operator_id: str,
+        operator_name: str,
+        operator_role: str,
+        detail: str = "",
+    ) -> int | None:
+        if signature == last_signature:
+            return None
+        note_parts = [
+            f"kind={anomaly_kind}",
+            f"now={ts_iso}",
+            f"reference={reference_iso}",
+        ]
+        if detail:
+            note_parts.append(detail)
+        row_id = self._append_row_in_tx(
+            conn,
+            timestamp=ts_iso,
+            operator_id=operator_id,
+            operator_name=operator_name,
+            operator_role=operator_role,
+            action="CLOCK_ANOMALY",
+            status="BLOCKED",
+            filename="",
+            input_sha256="",
+            output_sha256="",
+            dictionary_sha256="",
+            entity_counts_json="{}",
+            recheck_warnings_count=0,
+            manual_edited=0,
+            processing_ms=0,
+            note="; ".join(note_parts),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, ?)",
+            (_META_LAST_ANOMALY_SIG_KEY, signature),
+        )
+        return row_id
+
+    def record_clock_anomaly_if_new(
+        self,
+        *,
+        anomaly_kind: str,
+        reference_iso: str,
+        signature: str,
+        now: datetime | None = None,
+        operator_id: str = "SYSTEM",
+        operator_name: str = "システム",
+        operator_role: str = "system",
+        detail: str = "",
+    ) -> int | None:
+        """同一異常エピソードにつき 1 回だけ CLOCK_ANOMALY を監査ログへ記録する."""
+        ts_iso = _format_iso(_now_jst(now))
+        op_id = (operator_id or "SYSTEM").strip() or "SYSTEM"
+        op_name = (operator_name or ("システム" if op_id == "SYSTEM" else op_id)).strip()
+        op_role = (operator_role or "system").strip() or "system"
+        with closing(self._connect(manual_tx=True)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                meta_row = conn.execute(
+                    "SELECT value FROM audit_meta WHERE key = ?",
+                    (_META_LAST_ANOMALY_SIG_KEY,),
+                ).fetchone()
+                last_sig = str(meta_row["value"]) if meta_row is not None else ""
+                row_id = self._record_anomaly_in_tx(
+                    conn,
+                    ts_iso=ts_iso,
+                    anomaly_kind=anomaly_kind,
+                    reference_iso=reference_iso,
+                    signature=signature,
+                    last_signature=last_sig,
+                    operator_id=op_id,
+                    operator_name=op_name,
+                    operator_role=op_role,
+                    detail=detail,
+                )
+                conn.execute("COMMIT")
+                return row_id
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+    def assert_clock_safe(
+        self,
+        *,
+        now: datetime | None = None,
+        operator_id: str = "SYSTEM",
+        operator_name: str = "システム",
+        operator_role: str = "system",
+        force: bool = False,
+    ) -> None:
+        """時刻異常時は CLOCK_ANOMALY を記録した上で ClockAnomalyError を送出する."""
+        if not force and not self.enforce_clock_guard:
+            return
+        now_dt = _now_jst(now)
+        ts_iso = _format_iso(now_dt)
+        floor_ts, floor_label = self._resolve_release_floor()
+        op_id = (operator_id or "SYSTEM").strip() or "SYSTEM"
+        op_name = (operator_name or ("システム" if op_id == "SYSTEM" else op_id)).strip()
+        op_role = (operator_role or "system").strip() or "system"
+
+        with closing(self._connect(manual_tx=True)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                ref_state = self._read_clock_reference_in_tx(conn)
+                anomaly = _detect_clock_anomaly(
+                    now_dt,
+                    ref_state.trusted_latest_ts,
+                    release_floor_ts=floor_ts,
+                    release_floor_label=floor_label,
+                )
+                if anomaly is None:
+                    conn.execute("COMMIT")
+                    return
+                kind, msg, ref_iso, sig = anomaly
+                self._record_anomaly_in_tx(
+                    conn,
+                    ts_iso=ts_iso,
+                    anomaly_kind=kind,
+                    reference_iso=ref_iso,
+                    signature=sig,
+                    last_signature=ref_state.last_anomaly_signature,
+                    operator_id=op_id,
+                    operator_name=op_name,
+                    operator_role=op_role,
+                    detail="trigger=pre_operation",
+                )
+                conn.execute("COMMIT")
+                raise ClockAnomalyError(kind, msg, now_iso=ts_iso, reference_iso=ref_iso)
+            except ClockAnomalyError:
+                raise
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
     def _append_row_in_tx(
         self,
         conn: sqlite3.Connection,
@@ -660,14 +1031,18 @@ class AuditLogger:
         operator_name: str = "システム",
         operator_role: str = "system",
         timestamp: datetime | str | None = None,
+        enforce_clock_guard: bool | None = None,
     ) -> int:
         """ハッシュチェーン付き監査レコードを原子的に追記し、新規レコード ID を返す."""
         if isinstance(timestamp, datetime):
-            ts_iso = _format_iso(timestamp)
+            ts_dt = _now_jst(timestamp)
+            ts_iso = _format_iso(ts_dt)
         elif isinstance(timestamp, str) and timestamp.strip():
             ts_iso = timestamp.strip()
+            ts_dt = _parse_iso(ts_iso) or _now_jst()
         else:
-            ts_iso = _format_iso(_now_jst())
+            ts_dt = _now_jst()
+            ts_iso = _format_iso(ts_dt)
 
         counts_json = json.dumps(entity_counts or {}, ensure_ascii=False, sort_keys=True)
         op_id = (operator_id or "SYSTEM").strip() or "SYSTEM"
@@ -675,18 +1050,70 @@ class AuditLogger:
         op_role = (operator_role or "system").strip() or "system"
         resolved_input_sha = (input_sha256 or file_sha256 or "").strip()
         manual_flag = 1 if bool(manual_edited) else 0
+        clean_action = str(action).strip()
+        clean_status = str(status).strip()
+        clean_note = str(note or "")
+
+        should_guard = self.enforce_clock_guard if enforce_clock_guard is None else bool(enforce_clock_guard)
+        floor_ts, floor_label = self._resolve_release_floor() if should_guard else (None, "")
 
         with closing(self._connect(manual_tx=True)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if should_guard:
+                    ref_state = self._read_clock_reference_in_tx(conn)
+                    anomaly = _detect_clock_anomaly(
+                        ts_dt,
+                        ref_state.trusted_latest_ts,
+                        release_floor_ts=floor_ts,
+                        release_floor_label=floor_label,
+                    )
+                    if anomaly is not None:
+                        kind, msg, ref_iso, sig = anomaly
+                        if clean_action not in CLOCK_GUARD_BYPASS_ACTIONS:
+                            self._record_anomaly_in_tx(
+                                conn,
+                                ts_iso=ts_iso,
+                                anomaly_kind=kind,
+                                reference_iso=ref_iso,
+                                signature=sig,
+                                last_signature=ref_state.last_anomaly_signature,
+                                operator_id=op_id,
+                                operator_name=op_name,
+                                operator_role=op_role,
+                                detail=f"blocked_action={clean_action}",
+                            )
+                            conn.execute("COMMIT")
+                            raise ClockAnomalyError(kind, msg, now_iso=ts_iso, reference_iso=ref_iso)
+                        if (
+                            clean_action not in {"CLOCK_ANOMALY", "TIME_CHECK", "TIME_ADJUST"}
+                            and CLOCK_UNTRUSTED_MARKER not in clean_note
+                        ):
+                            clean_note = (
+                                f"{clean_note}; {CLOCK_UNTRUSTED_MARKER}"
+                                if clean_note
+                                else CLOCK_UNTRUSTED_MARKER
+                            )
+                    elif (
+                        ref_state.last_anomaly_signature
+                        and clean_action in CLOCK_GUARD_BYPASS_ACTIONS
+                        and clean_action not in {"CLOCK_ANOMALY", "TIME_CHECK", "TIME_ADJUST"}
+                        and CLOCK_UNTRUSTED_MARKER not in clean_note
+                    ):
+                        clean_note = (
+                            f"{clean_note}; {CLOCK_UNTRUSTED_MARKER}"
+                            if clean_note
+                            else CLOCK_UNTRUSTED_MARKER
+                        )
+
                 row_id = self._append_row_in_tx(
                     conn,
                     timestamp=ts_iso,
                     operator_id=op_id,
                     operator_name=op_name,
                     operator_role=op_role,
-                    action=str(action).strip(),
-                    status=str(status).strip(),
+                    action=clean_action,
+                    status=clean_status,
                     filename=str(filename or ""),
                     input_sha256=resolved_input_sha,
                     output_sha256=str(output_sha256 or "").strip(),
@@ -695,10 +1122,39 @@ class AuditLogger:
                     recheck_warnings_count=int(recheck_warnings_count),
                     manual_edited=manual_flag,
                     processing_ms=int(processing_ms),
-                    note=str(note or ""),
+                    note=clean_note,
                 )
+                if clean_action in {"TIME_CHECK", "TIME_ADJUST"} and clean_status in {"PASS", "INFO"}:
+                    conn.execute(
+                        "DELETE FROM audit_meta WHERE key = ?",
+                        (_META_LAST_ANOMALY_SIG_KEY,),
+                    )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, ?)",
+                        (_META_LAST_CLOCK_CHECK_AT_KEY, ts_iso),
+                    )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, ?)",
+                        (_META_LAST_CLOCK_CHECK_ACTION_KEY, clean_action),
+                    )
+
+                is_trusted_row = (
+                    clean_action != "CLOCK_ANOMALY"
+                    and CLOCK_UNTRUSTED_MARKER not in clean_note
+                    and not (
+                        clean_action in {"TIME_CHECK", "TIME_ADJUST"}
+                        and clean_status not in {"PASS", "INFO"}
+                    )
+                )
+                if is_trusted_row:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO audit_meta (key, value) VALUES (?, ?)",
+                        (_META_CLOCK_MONITOR_STARTED_AT_KEY, ts_iso),
+                    )
                 conn.execute("COMMIT")
                 return row_id
+            except ClockAnomalyError:
+                raise
             except Exception:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
@@ -946,11 +1402,9 @@ class AuditLogger:
 
                 # 安全弁②: OS 時計異常（巻き戻し／30日超の未来飛び）時は誤消去を防止してスキップ
                 if enforce_clock_guard:
-                    parsed_ts = [
-                        dt for dt in (_parse_iso(str(r["timestamp"])) for r in rows) if dt is not None
-                    ]
-                    if parsed_ts:
-                        latest_ts = max(parsed_ts)
+                    ref_state = _compute_clock_reference_from_rows(rows)
+                    latest_ts = ref_state.trusted_latest_ts
+                    if latest_ts is not None:
                         if now_dt < latest_ts:
                             conn.execute("COMMIT")
                             return RetentionPruneResult(
@@ -970,11 +1424,18 @@ class AuditLogger:
                                 cutoff_timestamp=cutoff_iso,
                             )
 
-                # チェーンの途中欠損を防ぐため、最古行から連続して cutoff 未満のプリフィックスのみ削除対象とする
+                # チェーンの途中欠損を防ぎつつ、電池切れ直後の 1970 年 CLOCK_ANOMALY 等が
+                # 翌日に誤削除されないよう、非信頼時刻行は後続の信頼行が期限切れになった時点で初めて削除対象へ含める
                 expired_rows: list[dict[str, Any]] = []
+                pending_untrusted: list[dict[str, Any]] = []
                 for row in rows:
+                    if _is_untrusted_clock_row(row):
+                        pending_untrusted.append(row)
+                        continue
                     row_dt = _parse_iso(str(row["timestamp"]))
                     if row_dt is not None and row_dt < cutoff_dt:
+                        expired_rows.extend(pending_untrusted)
+                        pending_untrusted.clear()
                         expired_rows.append(row)
                     else:
                         break
@@ -987,6 +1448,43 @@ class AuditLogger:
                         checkpoint_id=None,
                         cutoff_timestamp=cutoff_iso,
                     )
+
+                # ローテーションで削除される行に最終点検や最古信頼時刻が含まれる場合も audit_meta へ保全する
+                pre_ref = _compute_clock_reference_from_rows(rows)
+                if pre_ref.latest_check_or_adjust_ts is not None:
+                    existing_meta_chk = conn.execute(
+                        "SELECT value FROM audit_meta WHERE key = ?",
+                        (_META_LAST_CLOCK_CHECK_AT_KEY,),
+                    ).fetchone()
+                    existing_chk_dt = (
+                        _parse_iso(str(existing_meta_chk["value"]))
+                        if existing_meta_chk is not None
+                        else None
+                    )
+                    if existing_chk_dt is None or pre_ref.latest_check_or_adjust_ts > existing_chk_dt:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, ?)",
+                            (_META_LAST_CLOCK_CHECK_AT_KEY, _format_iso(pre_ref.latest_check_or_adjust_ts)),
+                        )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, ?)",
+                            (_META_LAST_CLOCK_CHECK_ACTION_KEY, pre_ref.latest_check_or_adjust_action),
+                        )
+                if pre_ref.oldest_trusted_ts is not None:
+                    existing_meta_start = conn.execute(
+                        "SELECT value FROM audit_meta WHERE key = ?",
+                        (_META_CLOCK_MONITOR_STARTED_AT_KEY,),
+                    ).fetchone()
+                    existing_start_dt = (
+                        _parse_iso(str(existing_meta_start["value"]))
+                        if existing_meta_start is not None
+                        else None
+                    )
+                    if existing_start_dt is None or pre_ref.oldest_trusted_ts < existing_start_dt:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, ?)",
+                            (_META_CLOCK_MONITOR_STARTED_AT_KEY, _format_iso(pre_ref.oldest_trusted_ts)),
+                        )
 
                 last_expired = expired_rows[-1]
                 pruned_until_id = int(last_expired["id"])
