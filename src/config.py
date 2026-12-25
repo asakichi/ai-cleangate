@@ -57,12 +57,28 @@ class DataPaths:
         return self.processing / "mappings"
 
     @property
+    def db_dir(self) -> Path:
+        return self.root / "db"
+
+    @property
+    def dictionary_db(self) -> Path:
+        return self.db_dir / "dictionary.db"
+
+    @property
     def audit_db(self) -> Path:
         return self.processing / "audit_log.db"
 
     def ensure_dirs(self) -> None:
-        """DATA 配下の 5 フォルダと内部管理ディレクトリを作成する."""
-        for d in (self.raw, self.processing, self.anonymized, self.clean, self.error, self.mappings):
+        """DATA 配下の 5 フォルダと内部管理ディレクトリ・永続 DB 領域を作成する."""
+        for d in (
+            self.raw,
+            self.processing,
+            self.anonymized,
+            self.clean,
+            self.error,
+            self.mappings,
+            self.db_dir,
+        ):
             d.mkdir(parents=True, exist_ok=True)
 
 
@@ -76,6 +92,7 @@ DIR_CLEAN = DEFAULT_PATHS.clean
 DIR_ERROR = DEFAULT_PATHS.error
 MAPPING_DIR = DEFAULT_PATHS.mappings
 AUDIT_DB_PATH = DEFAULT_PATHS.audit_db
+DICTIONARY_DB_PATH = DEFAULT_PATHS.dictionary_db
 
 
 def ensure_data_dirs() -> None:

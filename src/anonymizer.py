@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from src.config import LOCAL_DICT_PATH
 from src.dictionary import LocalDictionary, load_local_dictionary  # noqa: F401
 
 
@@ -101,9 +102,15 @@ def _resolve_overlaps(matches: list[SpanMatch]) -> list[SpanMatch]:
 class JapaneseAnonymizer:
     """Presidio + spaCy(ja_core_news_md) + 事前コンパイル正規表現 + 地元辞書による匿名化エンジン."""
 
-    def __init__(self, local_dict_path: Path, use_presidio: bool = True) -> None:
+    def __init__(
+        self,
+        local_dict_path: Path,
+        use_presidio: bool = True,
+        *,
+        seed_json_path: Path | None = LOCAL_DICT_PATH,
+    ) -> None:
         self.local_dict_path = local_dict_path
-        self.dictionary = LocalDictionary(local_dict_path)
+        self.dictionary = LocalDictionary(local_dict_path, seed_json_path=seed_json_path)
         self.use_presidio = use_presidio
         self._analyzer: Any = None
         self.engine_mode = "regex+dict_only"
@@ -115,6 +122,11 @@ class JapaneseAnonymizer:
     def local_dict(self) -> dict[str, list[str]]:
         """後方互換プロパティ：カテゴリ別語句一覧を返す."""
         return self.dictionary.categories
+
+    @property
+    def dictionary_sha256(self) -> str:
+        """現在有効な地元辞書の正規化 SHA-256 を返す."""
+        return self.dictionary.dictionary_sha256
 
     def reload_dictionary(self) -> None:
         self.dictionary.reload()

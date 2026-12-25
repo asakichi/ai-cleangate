@@ -119,6 +119,7 @@ New-Item -ItemType Directory -Force -Path $updateDir | Out-Null
 $releasePaths = @(
     "app.py",
     "pyproject.toml",
+    "requirements.txt",
     ".streamlit/config.toml",
     "config/local_dictionary.json",
     "src",
@@ -132,6 +133,7 @@ $releasePaths = @(
     "scripts/reload-touchpad.service",
     "scripts/cleangate-airgap.sh",
     "tests/test_mvp.py",
+    "tests/test_dictionary_db.py",
     "tests/sample_data/sample_01_consultation.txt",
     "tests/sample_data/sample_02_report.csv",
     "tests/sample_data/sample_03_interview.xlsx",
@@ -145,6 +147,7 @@ if ($WithBenchmarks) {
     $releasePaths += @(
         "scripts/benchmark_50.py",
         "scripts/benchmark_llm.py",
+        "scripts/benchmark_dictionary.py",
         "tests/eval_dataset_50.json",
         "tests/eval_300_txt"
     )

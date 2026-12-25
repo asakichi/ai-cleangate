@@ -85,7 +85,7 @@ for dir_name in src scripts tests; do
 done
 
 # 単体ファイル反映
-for file_name in app.py pyproject.toml cleangate-install.sh .streamlit/config.toml; do
+for file_name in app.py pyproject.toml requirements.txt cleangate-install.sh .streamlit/config.toml; do
   if [ -f "$STAGE_DIR/$file_name" ]; then
     cp "$STAGE_DIR/$file_name" "$APP_DIR/$file_name"
   fi

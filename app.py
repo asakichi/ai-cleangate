@@ -18,6 +18,7 @@ from src.config import (
     APP_VERSION,
     AUDIT_DB_PATH,
     BUILD_TIMESTAMP,
+    DICTIONARY_DB_PATH,
     LOCAL_DICT_PATH,
     SUPPORTED_EXTENSIONS,
     USB_OUTPUT_DIRNAME,
@@ -61,7 +62,7 @@ UPLOAD_TYPES = sorted(ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS)
 
 @st.cache_resource
 def get_anonymizer() -> JapaneseAnonymizer:
-    return JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=True)
+    return JapaneseAnonymizer(DICTIONARY_DB_PATH, use_presidio=True, seed_json_path=LOCAL_DICT_PATH)
 
 
 def get_logger() -> AuditLogger:
