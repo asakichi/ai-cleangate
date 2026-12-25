@@ -1,0 +1,5 @@
+{
+  "plan": "standard",
+  "audit_retention_days": 1825,
+  "description": "標準プラン（5年間保持）"
+}

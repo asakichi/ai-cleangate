@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
 import html
 import inspect
 import io
@@ -13,7 +14,7 @@ import pandas as pd
 import streamlit as st
 
 from src.anonymizer import JapaneseAnonymizer
-from src.audit_log import AuditLogger
+from src.audit_log import JST, AuditLogger, AuditVerificationResult, resolve_export_date_range
 from src.auth import (
     ROLE_LABELS,
     AppSettings,
@@ -29,8 +30,11 @@ from src.config import (
     DICTIONARY_DB_PATH,
     IDLE_TIMEOUT_MAX_MINUTES,
     IDLE_TIMEOUT_MIN_MINUTES,
+    LEGACY_AUDIT_DB_PATH,
     LOCAL_DICT_PATH,
+    PLAN_POLICY_PATH,
     SUPPORTED_EXTENSIONS,
+    USB_AUDIT_EXPORT_DIRNAME,
     USB_OUTPUT_DIRNAME,
     ensure_data_dirs,
     find_usb_mounts,
@@ -58,6 +62,8 @@ from src.rechecker import recheck_anonymized_text
 from src.ui_components import (
     MINIMAL_CSS,
     SVG_ICONS,
+    render_audit_policy_card,
+    render_audit_verify_banner,
     render_auth_hero,
     render_complete_card,
     render_drop_hero,
@@ -81,8 +87,22 @@ def get_anonymizer() -> JapaneseAnonymizer:
     return JapaneseAnonymizer(DICTIONARY_DB_PATH, use_presidio=True, seed_json_path=LOCAL_DICT_PATH)
 
 
+@st.cache_resource
 def get_logger() -> AuditLogger:
-    return AuditLogger(AUDIT_DB_PATH)
+    return AuditLogger(
+        AUDIT_DB_PATH,
+        legacy_db_path=LEGACY_AUDIT_DB_PATH,
+        policy_path=PLAN_POLICY_PATH,
+    )
+
+
+@st.cache_resource
+def _run_daily_audit_maintenance(jst_date_key: str) -> bool:
+    """起動時および JST 日付跨ぎ時（1 日 1 回）に保持期間ローテーション（安全弁付き）を実行する."""
+    _ = jst_date_key
+    logger = get_logger()
+    logger.prune_expired_logs()
+    return True
 
 
 def get_auth_store() -> AuthStore:
@@ -114,6 +134,7 @@ def _clear_auth_session(*, notice: str = "") -> None:
     st.session_state["show_add_uploader"] = False
     st.session_state.pop("completed_info", None)
     st.session_state.pop("pending_download", None)
+    st.session_state.pop("last_audit_verify", None)
     if notice:
         st.session_state["auth_notice"] = notice
 
@@ -672,33 +693,190 @@ def _render_admin_options_tab(
 
 
 def _render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
-    """管理者専用：監査ログ閲覧（削除・編集・初期化は完全禁止）."""
+    """管理者専用：監査ログ閲覧・改ざん整合性検証・提出用 USB エクスポート（削除・編集は完全禁止）."""
     if not has_permission(current_user.role, "view_audit_logs"):
         st.error("この操作は管理者のみ実行できます。")
         return
 
-    st.caption("※監査ログは閲覧専用です（管理者を含め削除・編集はできません）。")
-    logs = logger.fetch_recent(100)
+    st.caption("※監査ログは追記専用・閲覧専用です（管理者を含め削除・編集はできません）。")
+
+    # 1. 保持ポリシー（読み取り専用）
+    policy = logger.get_plan_policy()
+    st.markdown(
+        render_audit_policy_card(
+            policy.description,
+            policy.audit_retention_days,
+            fallback_reason=policy.fallback_reason,
+        ),
+        unsafe_allow_html=True,
+    )
+
+    # 2. ハッシュチェーン整合性検証
+    st.markdown("**改ざん検知・整合性検証**")
+    if st.button(
+        "ハッシュチェーン整合性検証を実行",
+        key="audit_verify_chain_btn",
+        use_container_width=True,
+    ):
+        verify_res = logger.verify_chain(
+            record_audit=True,
+            **_operator_kwargs(current_user),
+        )
+        st.session_state["last_audit_verify"] = verify_res
+
+    last_verify: AuditVerificationResult | None = st.session_state.get("last_audit_verify")
+    if last_verify is not None:
+        st.markdown(
+            render_audit_verify_banner(
+                ok=last_verify.ok,
+                total_rows=last_verify.total_rows,
+                verified_rows=last_verify.verified_rows,
+                legacy_rows=last_verify.legacy_rows,
+                tampered_ids=last_verify.tampered_ids,
+                checked_at=last_verify.checked_at,
+            ),
+            unsafe_allow_html=True,
+        )
+        if last_verify.issues:
+            for issue in last_verify.issues[:10]:
+                st.error(f"ID {issue.row_id}: {issue.reason}")
+            if len(last_verify.issues) > 10:
+                st.caption(f"…ほか {len(last_verify.issues) - 10} 件の不整合")
+
+    # 3. 監査提出用 USB エクスポート
+    st.divider()
+    st.markdown(f"**監査提出用 USB エクスポート（USB / {USB_AUDIT_EXPORT_DIRNAME}）**")
+    if has_permission(current_user.role, "export_audit_logs"):
+        preset_labels = {
+            "this_month": "今月",
+            "last_month": "前月",
+            "this_fiscal_year": "今年度（4月〜現在）",
+            "all": "全期間",
+            "custom": "任意期間を指定",
+        }
+        preset = st.selectbox(
+            "出力対象期間",
+            options=list(preset_labels.keys()),
+            format_func=lambda k: preset_labels[k],
+            key="audit_export_preset",
+        )
+        custom_from: date | None = None
+        custom_to: date | None = None
+        if preset == "custom":
+            today_jst = datetime.now(JST).date()
+            dc1, dc2 = st.columns(2)
+            with dc1:
+                custom_from = st.date_input("開始日", value=today_jst.replace(day=1), key="audit_exp_from")
+            with dc2:
+                custom_to = st.date_input("終了日", value=today_jst, key="audit_exp_to")
+
+        usb_mounts = find_usb_mounts()
+        target_usb = None
+        if len(usb_mounts) == 1:
+            target_usb = usb_mounts[0]
+            st.caption(f"出力先：{target_usb.name or str(target_usb)} / {USB_AUDIT_EXPORT_DIRNAME}")
+        elif len(usb_mounts) > 1:
+            target_usb = st.selectbox(
+                "出力先 USB",
+                options=usb_mounts,
+                format_func=lambda p: p.name or str(p),
+                key="audit_export_usb_select",
+            )
+        else:
+            st.caption("USB メモリを接続すると監査提出用ファイル（CSV＋検証レポート）を書き出せます。")
+
+        if st.button(
+            f"USB（{USB_AUDIT_EXPORT_DIRNAME}）へ出力する",
+            type="primary",
+            disabled=target_usb is None,
+            use_container_width=True,
+            key="audit_export_usb_btn",
+        ):
+            assert target_usb is not None
+            try:
+                d_from, d_to = resolve_export_date_range(
+                    preset,
+                    custom_from=custom_from,
+                    custom_to=custom_to,
+                )
+                exp_res = logger.export_audit_package(
+                    target_usb,
+                    date_from=d_from,
+                    date_to=d_to,
+                    policy=policy,
+                    **_operator_kwargs(current_user),
+                )
+                st.session_state["last_audit_verify"] = exp_res.verification
+                st.success(
+                    f"{exp_res.exported_count} 件を書き出しました："
+                    f"{exp_res.csv_path.name} / {exp_res.report_path.name}"
+                )
+                st.caption(f"CSV SHA-256: {exp_res.csv_sha256}")
+            except (ValueError, OSError) as exc:
+                st.error(f"監査ログの出力に失敗しました: {exc}")
+
+    # 4. 監査ログ一覧（直近 200 件・フィルタ付き）
+    st.divider()
+    st.markdown("**直近の監査ログ**")
+    action_filter = st.selectbox(
+        "操作種別で絞り込み",
+        options=[
+            "ALL",
+            "ANONYMIZE",
+            "APPROVE_EXPORT",
+            "APPROVE_DOWNLOAD",
+            "QUARANTINE",
+            "DISCARD",
+            "DICT_ADD",
+            "DICT_DELETE",
+            "LOGIN_OK",
+            "LOGIN_FAIL",
+            "LOGOUT",
+            "AUTO_LOCK",
+            "USER_ADD",
+            "USER_DISABLE",
+            "USER_PIN_RESET",
+            "SETTINGS_UPDATE",
+            "AUDIT_VERIFY",
+            "AUDIT_EXPORT",
+            "RETENTION_PRUNE",
+        ],
+        format_func=lambda a: "すべて表示" if a == "ALL" else a,
+        key="audit_log_action_filter",
+    )
+    logs = logger.fetch_recent(
+        200,
+        action=None if action_filter == "ALL" else action_filter,
+    )
     if logs:
         df = pd.DataFrame(logs)
+        for hash_col in ("input_sha256", "output_sha256", "dictionary_sha256"):
+            if hash_col in df.columns:
+                df[hash_col] = df[hash_col].map(lambda v: str(v)[:12] if v else "")
+        if "manual_edited" in df.columns:
+            df["manual_edited"] = df["manual_edited"].map(lambda v: "あり" if int(v or 0) else "なし")
         cols = [
             c
             for c in (
+                "id",
                 "timestamp",
                 "operator_id",
                 "operator_name",
                 "action",
                 "status",
                 "filename",
+                "manual_edited",
                 "recheck_warnings_count",
-                "processing_ms",
+                "input_sha256",
+                "output_sha256",
+                "dictionary_sha256",
                 "note",
             )
             if c in df.columns
         ]
         st.dataframe(df[cols], use_container_width=True, hide_index=True)
     else:
-        st.caption("まだ記録がありません。")
+        st.caption("該当する記録がありません。")
 
 
 @st.dialog("⚙️ 設定", **_dialog_kwargs(_close_settings_dialog))
@@ -1150,6 +1328,7 @@ def main() -> None:
     _init_session_defaults()
 
     anonymizer = get_anonymizer()
+    _run_daily_audit_maintenance(datetime.now(JST).date().isoformat())
     logger = get_logger()
     auth_store = get_auth_store()
     app_settings = auth_store.get_settings()

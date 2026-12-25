@@ -73,7 +73,7 @@ _hash_touchpad() {
 }
 BEFORE_TP_HASH="$(_hash_touchpad)"
 
-echo "[3/5] 最新コードを $APP_DIR へクリーン反映しています（.venv・DATA・既存辞書は保持）..."
+echo "[3/5] 最新コードを $APP_DIR へクリーン反映しています（.venv・DATA・既存辞書・保持ポリシー設定は保持）..."
 mkdir -p "$APP_DIR" "$APP_DIR/config" "$APP_DIR/.streamlit"
 
 # コード・スクリプト・テスト領域は旧不要ファイルが残らないようクリーン同期
@@ -98,6 +98,16 @@ if [ -f "$STAGE_DIR/config/local_dictionary.json" ]; then
   else
     cp "$STAGE_DIR/config/local_dictionary.json" "$APP_DIR/config/local_dictionary.json"
     echo "      初期辞書 $APP_DIR/config/local_dictionary.json を配置しました。"
+  fi
+fi
+
+# プラン別保持ポリシー設定は納品時の契約設定を消さないよう既存優先で保護
+if [ -f "$STAGE_DIR/config/plan_policy.json" ]; then
+  if [ -f "$APP_DIR/config/plan_policy.json" ]; then
+    echo "      既存の $APP_DIR/config/plan_policy.json を保持しました（上書きスキップ）。"
+  else
+    cp "$STAGE_DIR/config/plan_policy.json" "$APP_DIR/config/plan_policy.json"
+    echo "      初期保持ポリシー $APP_DIR/config/plan_policy.json を配置しました。"
   fi
 fi
 

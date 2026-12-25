@@ -10,11 +10,17 @@ from pathlib import Path
 from typing import Any
 
 from src.anonymizer import JapaneseAnonymizer
-from src.audit_log import AuditLogger, compute_sha256
+from src.audit_log import (
+    AuditLogger,
+    compute_bytes_sha256,
+    compute_sha256,
+    compute_text_sha256,
+)
 from src.config import (
     DEFAULT_PATHS,
     LOCAL_DICT_PATH,
     SUPPORTED_EXTENSIONS,
+    USB_AUDIT_EXPORT_DIRNAME,
     USB_ERROR_DIRNAME,
     USB_OUTPUT_DIRNAME,
     DataPaths,
@@ -54,6 +60,20 @@ def _anonymized_path(item_id: str, paths: DataPaths) -> Path:
 
 def _clean_path(item_id: str, paths: DataPaths) -> Path:
     return paths.clean / f"{item_id}_clean.txt"
+
+
+def _resolve_dictionary_sha256(
+    local_dict_source: Path | LocalDictionary,
+    fallback: str = "",
+) -> str:
+    if isinstance(local_dict_source, LocalDictionary):
+        return local_dict_source.dictionary_sha256
+    if fallback:
+        return fallback
+    try:
+        return LocalDictionary(local_dict_source).dictionary_sha256
+    except Exception:
+        return ""
 
 
 def _list_regular_files(directory: Path) -> list[Path]:
@@ -218,6 +238,7 @@ def process_raw_file(
     paths.ensure_dirs()
     t0 = time.perf_counter()
     file_hash = compute_sha256(raw_path)
+    dict_sha256 = anonymizer.dictionary.dictionary_sha256
     item_id = f"{raw_path.stem}_{file_hash[:8]}"
     proc_copy = paths.processing / raw_path.name
 
@@ -227,6 +248,7 @@ def process_raw_file(
         original_text = extracted.text
         result = anonymizer.anonymize(original_text, score_threshold=score_threshold)
         warnings = recheck_anonymized_text(result.anonymized_text, anonymizer.dictionary)
+        initial_anon_sha256 = compute_text_sha256(result.anonymized_text)
 
         # 仮出力を 03_Anonymized へ保存（UTF-8 BOMなし・LF）
         write_utf8_lf(_anonymized_path(item_id, paths), result.anonymized_text)
@@ -240,6 +262,9 @@ def process_raw_file(
             "item_id": item_id,
             "filename": raw_path.name,
             "file_sha256": file_hash,
+            "dictionary_sha256": dict_sha256,
+            "initial_anonymized_sha256": initial_anon_sha256,
+            "manual_edited": False,
             "owner_operator_id": operator_id.strip(),
             "owner_display_name": operator_name.strip(),
             "engine_mode": result.engine_mode,
@@ -277,10 +302,11 @@ def process_raw_file(
         raw_path.unlink(missing_ok=True)
 
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        status = "RECHECK_WARN" if warnings else "PASS"
+        status = "WARN" if warnings else "PASS"
         logger.log_event(
             filename=raw_path.name,
-            file_sha256=file_hash,
+            input_sha256=file_hash,
+            dictionary_sha256=dict_sha256,
             action="ANONYMIZE",
             status=status,
             entity_counts=result.entity_counts,
@@ -311,7 +337,8 @@ def process_raw_file(
 
         logger.log_event(
             filename=raw_path.name,
-            file_sha256=file_hash,
+            input_sha256=file_hash,
+            dictionary_sha256=dict_sha256,
             action="ANONYMIZE",
             status="ERROR",
             processing_ms=elapsed_ms,
@@ -349,6 +376,12 @@ def approve_to_clean(
 
     out_path = _clean_path(item_id, paths)
     write_utf8_lf(out_path, final_text)
+    out_sha256 = compute_sha256(out_path)
+    dict_sha256 = _resolve_dictionary_sha256(local_dict_source, str(meta.get("dictionary_sha256", "")))
+    initial_sha = str(meta.get("initial_anonymized_sha256", ""))
+    manual_edited = bool(meta.get("manual_edited", False)) or (
+        bool(initial_sha) and compute_text_sha256(final_text) != initial_sha
+    )
 
     # 処理済みの一時データ・生データコピーを削除
     _anonymized_path(item_id, paths).unlink(missing_ok=True)
@@ -357,11 +390,14 @@ def approve_to_clean(
 
     logger.log_event(
         filename=meta["filename"],
-        file_sha256=meta["file_sha256"],
-        action="APPROVE",
-        status="APPROVED_WITH_WARN" if warnings else "APPROVED",
+        input_sha256=meta["file_sha256"],
+        output_sha256=out_sha256,
+        dictionary_sha256=dict_sha256,
+        action="APPROVE_EXPORT",
+        status="WARN" if warnings else "PASS",
         entity_counts=meta.get("entity_counts", {}),
         recheck_warnings_count=len(warnings),
+        manual_edited=manual_edited,
         note=f"output={out_path.name}",
         operator_id=operator_id,
         operator_name=operator_name,
@@ -422,9 +458,10 @@ def quarantine_item(
 
     logger.log_event(
         filename=orig_filename,
-        file_sha256=meta["file_sha256"],
+        input_sha256=meta["file_sha256"],
+        dictionary_sha256=str(meta.get("dictionary_sha256", "")),
         action="QUARANTINE",
-        status="NG_QUARANTINED",
+        status="WARN",
         note=reason,
         operator_id=operator_id,
         operator_name=operator_name,
@@ -479,6 +516,9 @@ def save_item_review(
     warnings = recheck_anonymized_text(edited_text, local_dict_source)
 
     write_utf8_lf(_anonymized_path(item_id, paths), edited_text)
+    initial_sha = str(meta.get("initial_anonymized_sha256", ""))
+    edited_sha = compute_text_sha256(edited_text)
+    meta["manual_edited"] = (edited_sha != initial_sha) if initial_sha else True
     meta["recheck_warnings"] = [
         {
             "rule_name": w.rule_name,
@@ -521,7 +561,16 @@ def delete_matching_usb_sources(
     if not target_map:
         return 0
 
-    excluded_dirs = {USB_OUTPUT_DIRNAME, USB_ERROR_DIRNAME, "04_CleanData", "05_Error_Files"}
+    excluded_dirs = {
+        USB_OUTPUT_DIRNAME,
+        USB_ERROR_DIRNAME,
+        USB_AUDIT_EXPORT_DIRNAME,
+        "辞書_出力",
+        "バックアップ_出力",
+        "UPDATE",
+        "04_CleanData",
+        "05_Error_Files",
+    }
     deleted = 0
 
     def _walk(directory: Path) -> None:
@@ -567,33 +616,55 @@ def finalize_and_export_to_usb(
 
     pending = list_pending_reviews(paths)
     exported_names: list[str] = []
-    source_targets: list[tuple[str, str]] = []
+    deleted_src_total = 0
 
     for item in pending:
         item_id = item["item_id"]
         orig_filename = item["filename"]
+        orig_sha = str(item.get("file_sha256", ""))
         final_text = item["anonymized_text"]
         reviewed_tag = "manual" if item.get("reviewed") else "auto"
 
         warnings = recheck_anonymized_text(final_text, local_dict_source)
         out_path = _unique_dest_path(dest_dir, orig_filename)
         write_utf8_lf(out_path, final_text)
+        out_sha256 = compute_sha256(out_path)
+        dict_sha256 = _resolve_dictionary_sha256(
+            local_dict_source, str(item.get("dictionary_sha256", ""))
+        )
+        initial_sha = str(item.get("initial_anonymized_sha256", ""))
+        manual_edited = bool(item.get("manual_edited", False)) or (
+            bool(initial_sha) and compute_text_sha256(final_text) != initial_sha
+        )
+
         exported_names.append(out_path.name)
-        source_targets.append((orig_filename, item.get("file_sha256", "")))
 
         # ローカル一時データと元ファイルコピーを完全消去
         _anonymized_path(item_id, paths).unlink(missing_ok=True)
         (paths.processing / orig_filename).unlink(missing_ok=True)
         _meta_path(item_id, paths).unlink(missing_ok=True)
 
+        item_deleted_src = 0
+        if delete_usb_source and orig_filename and orig_sha:
+            item_deleted_src = delete_matching_usb_sources(usb_mount, [(orig_filename, orig_sha)])
+            deleted_src_total += item_deleted_src
+
+        # 途中失敗時の証跡欠落を防ぐため、搬出完了した 1 ファイルごとに即時記録する
         logger.log_event(
             filename=orig_filename,
-            file_sha256=item.get("file_sha256", ""),
-            action="APPROVE",
-            status="APPROVED_WITH_WARN" if warnings else "APPROVED",
+            input_sha256=orig_sha,
+            output_sha256=out_sha256,
+            dictionary_sha256=dict_sha256,
+            action="APPROVE_EXPORT",
+            status="WARN" if warnings else "PASS",
             entity_counts=item.get("entity_counts", {}),
             recheck_warnings_count=len(warnings),
-            note=f"output={out_path.name};review={reviewed_tag}",
+            manual_edited=manual_edited,
+            note=(
+                f"output={out_path.name}; review={reviewed_tag}; "
+                f"delete_usb_source={int(bool(delete_usb_source))}; "
+                f"deleted_src_count={item_deleted_src}"
+            ),
             operator_id=operator_id,
             operator_name=operator_name,
             operator_role=operator_role,
@@ -608,15 +679,11 @@ def finalize_and_export_to_usb(
         cf.unlink(missing_ok=True)
         exported_names.append(dest_file.name)
 
-    deleted_src = 0
-    if delete_usb_source and source_targets:
-        deleted_src = delete_matching_usb_sources(usb_mount, source_targets)
-
     return ExportSummary(
         exported_count=len(exported_names),
         dest_dir=dest_dir,
         exported_names=exported_names,
-        deleted_source_count=deleted_src,
+        deleted_source_count=deleted_src_total,
     )
 
 
@@ -652,7 +719,16 @@ def finalize_and_collect_downloads(
             idx += 1
         used_names.add(out_name)
 
-        results.append((out_name, normalized.encode("utf-8")))
+        out_bytes = normalized.encode("utf-8")
+        out_sha256 = compute_bytes_sha256(out_bytes)
+        dict_sha256 = _resolve_dictionary_sha256(
+            local_dict_source, str(item.get("dictionary_sha256", ""))
+        )
+        initial_sha = str(item.get("initial_anonymized_sha256", ""))
+        manual_edited = bool(item.get("manual_edited", False)) or (
+            bool(initial_sha) and compute_text_sha256(final_text) != initial_sha
+        )
+        results.append((out_name, out_bytes))
 
         _anonymized_path(item_id, paths).unlink(missing_ok=True)
         (paths.processing / orig_filename).unlink(missing_ok=True)
@@ -660,12 +736,15 @@ def finalize_and_collect_downloads(
 
         logger.log_event(
             filename=orig_filename,
-            file_sha256=item.get("file_sha256", ""),
-            action="APPROVE",
-            status="APPROVED_WITH_WARN" if warnings else "APPROVED",
+            input_sha256=item.get("file_sha256", ""),
+            output_sha256=out_sha256,
+            dictionary_sha256=dict_sha256,
+            action="APPROVE_DOWNLOAD",
+            status="WARN" if warnings else "PASS",
             entity_counts=item.get("entity_counts", {}),
             recheck_warnings_count=len(warnings),
-            note=f"download={out_name};review={reviewed_tag}",
+            manual_edited=manual_edited,
+            note=f"download={out_name}; review={reviewed_tag}",
             operator_id=operator_id,
             operator_name=operator_name,
             operator_role=operator_role,
@@ -760,6 +839,7 @@ def add_dictionary_term_with_audit(
         logger.log_event(
             action="DICT_ADD",
             status="INFO",
+            dictionary_sha256=dictionary.dictionary_sha256,
             note=f"category={category}; count=1; dictionary_sha256={dictionary.dictionary_sha256}",
             operator_id=operator_id,
             operator_name=operator_name,
@@ -784,6 +864,7 @@ def disable_dictionary_term_with_audit(
         logger.log_event(
             action="DICT_DELETE",
             status="INFO",
+            dictionary_sha256=dictionary.dictionary_sha256,
             note=f"category={category}; count=1; dictionary_sha256={dictionary.dictionary_sha256}",
             operator_id=operator_id,
             operator_name=operator_name,

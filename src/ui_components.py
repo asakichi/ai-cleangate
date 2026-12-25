@@ -1142,6 +1142,33 @@ html, body, [class*="css"] {
     font-size: 0.92rem;
     margin: 12px 0;
 }
+.cg-verdict-danger {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    background: #FEF2F2;
+    border: 1.5px solid #EF4444;
+    border-radius: 10px;
+    padding: 11px 14px;
+    color: #991B1B;
+    font-weight: 700;
+    font-size: 0.92rem;
+    margin: 12px 0;
+}
+.cg-policy-box {
+    background: #F8FAFC;
+    border: 1px solid #CBD5E1;
+    border-radius: 10px;
+    padding: 10px 14px;
+    color: #1E293B;
+    font-size: 0.88rem;
+    margin: 6px 0 12px 0;
+}
+.cg-policy-sub {
+    color: #64748B;
+    font-size: 0.8rem;
+    margin-top: 3px;
+}
 
 /* ===== Widget Polish ===== */
 div[data-testid="stVerticalBlockBorderWrapper"] {
@@ -1343,4 +1370,58 @@ def render_complete_card(
         f'<div class="cg-done-dest">{html.escape(dest_label)}（{exported_count}件）</div>'
         f"{sub_html}"
         "</div>"
+    )
+
+
+def render_audit_policy_card(
+    plan_description: str,
+    retention_days: int,
+    *,
+    fallback_reason: str = "",
+) -> str:
+    """監査ログ保持ポリシーの読み取り専用表示カード."""
+    warn_html = (
+        f'<div style="color:#B45309;font-size:0.8rem;margin-top:4px;font-weight:700;">'
+        f"⚠️ {html.escape(fallback_reason)}</div>"
+        if fallback_reason
+        else ""
+    )
+    return (
+        '<div class="cg-policy-box">'
+        f"<strong>保持ポリシー（固定設定）:</strong> {html.escape(plan_description)}"
+        f"（保持期間: {int(retention_days)} 日間）"
+        '<div class="cg-policy-sub">※保持期間は納品時の設定ファイルで固定されており、画面からは変更できません。</div>'
+        f"{warn_html}"
+        "</div>"
+    )
+
+
+def render_audit_verify_banner(
+    *,
+    ok: bool,
+    total_rows: int,
+    verified_rows: int,
+    legacy_rows: int,
+    tampered_ids: tuple[int, ...] | list[int] = (),
+    checked_at: str = "",
+) -> str:
+    """ハッシュチェーン整合性検証結果のバナー（PASS＝緑／改ざん検知＝赤）."""
+    meta = f"総件数 {int(total_rows)} 件（チェーン検証 {int(verified_rows)} 件 / 旧形式移行 {int(legacy_rows)} 件）"
+    if checked_at:
+        meta += f" ｜ 検証日時: {html.escape(checked_at)}"
+
+    if ok:
+        return (
+            f'<div class="cg-verdict-pass">{SVG_ICONS["check"]} '
+            f'<div><div>PASS：改ざん検知 0 件（全レコードの整合性を確認しました）</div>'
+            f'<div style="font-size:0.8rem;font-weight:600;margin-top:2px;">{meta}</div></div></div>'
+        )
+
+    ids_text = ", ".join(str(i) for i in tampered_ids[:20])
+    if len(tampered_ids) > 20:
+        ids_text += f" …ほか {len(tampered_ids) - 20} 件"
+    return (
+        f'<div class="cg-verdict-danger">{SVG_ICONS["warn"]} '
+        f'<div><div>FAIL：改ざんまたはレコード欠損を検知しました（{len(tampered_ids)} 件 / 該当 ID: {html.escape(ids_text)}）</div>'
+        f'<div style="font-size:0.8rem;font-weight:600;margin-top:2px;">{meta}</div></div></div>'
     )

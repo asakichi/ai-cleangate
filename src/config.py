@@ -18,12 +18,16 @@ DATA_ROOT = Path(os.environ.get("CLEANGATE_DATA_DIR", str(PROJECT_ROOT / "DATA")
 # 地元辞書パス
 LOCAL_DICT_PATH = PROJECT_ROOT / "config" / "local_dictionary.json"
 
+# プラン別監査ログ保持ポリシー設定（納品時固定・UI 変更不可）
+PLAN_POLICY_PATH = PROJECT_ROOT / "config" / "plan_policy.json"
+
 # 対応拡張子（MVP 段階）
 SUPPORTED_EXTENSIONS = {".txt", ".csv", ".docx", ".xlsx", ".pdf"}
 
 # USB 保存時の自動作成フォルダ名（フォルダ前提なし・自動生成）
 USB_OUTPUT_DIRNAME = "安全化済み"
 USB_ERROR_DIRNAME = "要確認_隔離"
+USB_AUDIT_EXPORT_DIRNAME = "監査ログ_出力"
 
 # 無操作自動ロック時間（分：既定 3 分、管理者が 1〜10 分で変更可）
 IDLE_TIMEOUT_DEFAULT_MINUTES = 3
