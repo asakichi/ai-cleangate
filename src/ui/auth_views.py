@@ -1,0 +1,254 @@
+"""AI CleanGate 認証・初回セットアップ・前担当者未保存作業ガード画面."""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from typing import Any
+
+import streamlit as st
+
+from src.audit_log import AuditLogger, ClockAnomalyError
+from src.auth import AuthStore, AuthUser
+from src.bcp_backup import (
+    BcpInspectResult,
+    discover_usb_bcp_backups,
+    inspect_bcp_backup,
+    restore_bcp_backup,
+)
+from src.config import USB_BACKUP_EXPORT_DIRNAME
+from src.pipeline import discard_pending_items
+from src.ui.helpers import operator_kwargs, render_bcp_inspect_preview
+from src.ui.session import logout_and_lock, rerun_app, reset_runtime_after_bcp_restore
+from src.ui_components import render_auth_hero, render_pending_owner_guard_card
+
+
+def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
+    with st.container(border=True):
+        st.markdown(
+            render_auth_hero(
+                "初回セットアップ（管理者登録 / バックアップ復元）",
+                "新規に管理者を登録するか、故障代替機・端末移行時は USB の暗号化バックアップから復元できます。",
+            ),
+            unsafe_allow_html=True,
+        )
+        tab_new, tab_restore = st.tabs(["新規に管理者を登録", "📦 バックアップから復元（代替機・移行）"])
+
+        with tab_new:
+            with st.form("initial_admin_setup_form"):
+                admin_id = st.text_input("管理者 ID（半角英数字）", placeholder="例：admin01")
+                admin_name = st.text_input("管理者氏名", placeholder="例：管理 太郎")
+                c1, c2 = st.columns(2)
+                with c1:
+                    pin1 = st.text_input("初期 PIN（4〜6桁数字）", type="password", max_chars=6)
+                with c2:
+                    pin2 = st.text_input("初期 PIN（確認）", type="password", max_chars=6)
+                submitted = st.form_submit_button(
+                    "管理者を登録して開始する",
+                    type="primary",
+                    use_container_width=True,
+                )
+
+            if submitted:
+                if pin1 != pin2:
+                    st.error("確認用 PIN が一致しません。")
+                else:
+                    try:
+                        admin = auth_store.create_initial_admin(admin_id, admin_name, pin1)
+                        logger.log_event(
+                            action="USER_ADD",
+                            status="INFO",
+                            note=f"target_id={admin.operator_id}; role=admin; initial_setup=1",
+                            operator_id=admin.operator_id,
+                            operator_name=admin.display_name,
+                            operator_role=admin.role,
+                        )
+                        logger.log_event(
+                            action="LOGIN_OK",
+                            status="PASS",
+                            note="initial_setup",
+                            operator_id=admin.operator_id,
+                            operator_name=admin.display_name,
+                            operator_role=admin.role,
+                        )
+                        st.session_state["auth_user"] = admin
+                        st.session_state["last_activity_ts"] = time.time()
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
+
+        with tab_restore:
+            st.caption(
+                "バックアップ用パスフレーズに加え、復元元バックアップ内に登録されている有効管理者の ID・PIN で本人確認を行います。"
+            )
+            usb_backups = discover_usb_bcp_backups()
+            if not usb_backups:
+                st.info(f"USB メモリ（{USB_BACKUP_EXPORT_DIRNAME} フォルダ等）を接続してください。")
+                if st.button("USB を再検出", key="init_bcp_rescan_btn", use_container_width=True):
+                    st.rerun()
+                return
+
+            picked_init_bcp = st.selectbox(
+                "復元するバックアップ（.cgbackup）",
+                options=usb_backups,
+                format_func=lambda p: f"{p.parent.name}/{p.name}",
+                key="init_bcp_select",
+            )
+            with st.form("init_bcp_inspect_form", clear_on_submit=True):
+                insp_pass = st.text_input("バックアップ用パスフレーズ（事前検証）", type="password")
+                if st.form_submit_button("① バックアップを検証する", use_container_width=True):
+                    st.session_state["init_bcp_inspect"] = inspect_bcp_backup(picked_init_bcp, insp_pass)
+
+            init_insp: BcpInspectResult | None = st.session_state.get("init_bcp_inspect")
+            admin_options = render_bcp_inspect_preview(
+                init_insp,
+                picked_init_bcp,
+                compact_policy_notice=True,
+            )
+
+            with st.form("init_bcp_restore_form", clear_on_submit=True):
+                rst_pass = st.text_input("バックアップ用パスフレーズ", type="password")
+                if admin_options:
+                    rst_admin_id = st.selectbox(
+                        "バックアップ内 管理者アカウント",
+                        options=[aid for aid, _ in admin_options],
+                        format_func=lambda aid: next(
+                            f"{aname}（{aid}）" for a, aname in admin_options if a == aid
+                        ),
+                    )
+                else:
+                    rst_admin_id = st.text_input("バックアップ内 管理者 ID", placeholder="例：admin01")
+                rst_admin_pin = st.text_input("バックアップ内 管理者 PIN（4〜6桁数字）", type="password", max_chars=6)
+                init_rst_sub = st.form_submit_button(
+                    "② バックアップから復元して開始する",
+                    type="primary",
+                    use_container_width=True,
+                )
+
+            if init_rst_sub:
+                try:
+                    res = restore_bcp_backup(
+                        picked_init_bcp,
+                        rst_pass,
+                        admin_operator_id=rst_admin_id,
+                        admin_pin=rst_admin_pin,
+                        is_initial_setup=True,
+                    )
+                    if res.ok:
+                        reset_runtime_after_bcp_restore(
+                            notice=f"{res.message} 復元された管理者アカウントでログインしてください。"
+                        )
+                        rerun_app()
+                    else:
+                        st.error(res.message)
+                except (PermissionError, ClockAnomalyError, OSError, sqlite3.Error, ValueError) as exc:
+                    st.error(str(exc))
+
+
+def render_login_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
+    notice = st.session_state.pop("auth_notice", None)
+    if notice:
+        st.info(notice)
+
+    active_users = auth_store.list_active_users()
+    lock_rem = auth_store.get_terminal_lock_remaining()
+
+    with st.container(border=True):
+        st.markdown(
+            render_auth_hero(
+                "担当者ログイン",
+                "担当者を選択し、個人 PIN（4〜6桁の数字）を入力してください。",
+            ),
+            unsafe_allow_html=True,
+        )
+        if lock_rem > 0:
+            st.error(f"認証に連続して失敗したため、一時的にロックされています（残り約 {lock_rem} 秒）。")
+
+        with st.form("operator_login_form", clear_on_submit=True):
+            user_map = {u.operator_id: u for u in active_users}
+            selected_id = st.selectbox(
+                "担当者",
+                options=[u.operator_id for u in active_users],
+                format_func=lambda oid: f"{user_map[oid].display_name}（{oid}）",
+            )
+            pin_input = st.text_input("個人 PIN（4〜6桁数字）", type="password", max_chars=6)
+            submitted = st.form_submit_button("ログイン", type="primary", use_container_width=True)
+
+        if submitted:
+            res = auth_store.authenticate(selected_id, pin_input)
+            if res.ok and res.user is not None:
+                logger.log_event(
+                    action="LOGIN_OK",
+                    status="PASS",
+                    note="",
+                    **operator_kwargs(res.user),
+                )
+                st.session_state["auth_user"] = res.user
+                st.session_state["last_activity_ts"] = time.time()
+                st.rerun()
+            else:
+                target_user = auth_store.get_user(selected_id)
+                fail_status = "BLOCKED" if res.locked_remaining_seconds > 0 else "WARN"
+                note_parts = [f"target_id={selected_id}"]
+                if res.locked_remaining_seconds > 0:
+                    note_parts.append(f"locked_sec={res.locked_remaining_seconds}")
+                logger.log_event(
+                    action="LOGIN_FAIL",
+                    status=fail_status,
+                    note="; ".join(note_parts),
+                    operator_id=selected_id,
+                    operator_name=target_user.display_name if target_user else selected_id,
+                    operator_role=target_user.role if target_user else "unknown",
+                )
+                st.error(res.error)
+
+
+def render_other_pending_guard_screen(
+    prev_owner_id: str,
+    prev_owner_name: str,
+    pending_items: list[dict[str, Any]],
+    logger: AuditLogger,
+    current_user: AuthUser,
+) -> None:
+    with st.container(border=True):
+        st.markdown(
+            render_pending_owner_guard_card(
+                prev_owner_name=prev_owner_name,
+                prev_owner_id=prev_owner_id,
+                pending_count=len(pending_items),
+                filenames=[str(it.get("filename", "")) for it in pending_items],
+            ),
+            unsafe_allow_html=True,
+        )
+        c1, c2 = st.columns(2)
+        with c1:
+            if st.button(
+                "キャンセルしてロックへ戻る",
+                type="primary",
+                use_container_width=True,
+                key="guard_cancel_lock_btn",
+            ):
+                logout_and_lock(
+                    logger,
+                    action="LOGOUT",
+                    note=f"cancel_other_pending_guard; prev_owner={prev_owner_id}",
+                    notice="前担当者の未保存作業を保持したままロック画面へ戻りました。",
+                )
+        with c2:
+            if st.button(
+                "前担当者の未保存作業を破棄して新規開始",
+                use_container_width=True,
+                key="guard_discard_start_btn",
+            ):
+                try:
+                    discard_pending_items(
+                        logger=logger,
+                        reason=f"other_operator_discard:{prev_owner_id}",
+                        **operator_kwargs(current_user),
+                    )
+                except ClockAnomalyError as exc:
+                    st.error(str(exc))
+                    st.rerun()
+                    return
+                st.session_state["show_add_uploader"] = False
+                st.rerun()

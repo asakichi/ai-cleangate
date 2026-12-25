@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import csv
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
 import sqlite3
@@ -37,9 +37,8 @@ from src.pipeline import (
     list_pending_reviews,
     save_item_review,
 )
+from src.common import JST
 from src.ui_components import render_audit_policy_card, render_audit_verify_banner
-
-JST = timezone(timedelta(hours=9))
 
 
 def test_plan_policy_loading_and_fallback(tmp_path: Path) -> None:

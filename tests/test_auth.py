@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 import sqlite3
 
@@ -31,13 +31,12 @@ from src.pipeline import (
     ingest_uploaded_file,
     list_pending_reviews,
 )
+from src.common import JST
 from src.ui_components import (
     render_auth_hero,
     render_minimal_brand,
     render_pending_owner_guard_card,
 )
-
-JST = timezone(timedelta(hours=9))
 
 
 def test_initial_admin_setup_and_pin_hashing(tmp_path: Path) -> None:

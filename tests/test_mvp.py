@@ -531,12 +531,18 @@ def test_linux_network_status_detection_and_header_ui(tmp_path: Path) -> None:
 
     # 7. 利用者の目に触れる UI コードに「エアギャップ」が含まれていないこと
     root = Path(__file__).resolve().parent.parent
-    for rel in (
-        "app.py",
-        "src/ui_components.py",
-        "src/network_status.py",
-        "scripts/desktop/cleangate-ui.desktop",
-        "scripts/desktop/cleangate-shutdown.desktop",
-    ):
-        body = (root / rel).read_text(encoding="utf-8")
+    ui_targets = [
+        root / "app.py",
+        root / "src/ui_components.py",
+        root / "src/network_status.py",
+        root / "scripts/desktop/cleangate-ui.desktop",
+        root / "scripts/desktop/cleangate-shutdown.desktop",
+        *sorted((root / "src/ui").rglob("*.py")),
+        *sorted((root / "src/ui").rglob("*.css")),
+    ]
+    assert any(p.suffix == ".css" for p in ui_targets)
+    assert any(p.parent.name == "settings_tabs" for p in ui_targets)
+    for target in ui_targets:
+        body = target.read_text(encoding="utf-8")
+        rel = target.relative_to(root).as_posix()
         assert "エアギャップ" not in body, f"Client-facing file contains jargon: {rel}"

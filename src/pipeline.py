@@ -150,7 +150,7 @@ def list_error_files(paths: DataPaths = DEFAULT_PATHS) -> list[Path]:
 # USB 連携操作（UI 層からファイル I/O を分離）
 # ==============================================================================
 def list_usb_raw_files(usb_data_root: Path) -> list[Path]:
-    """USB の DATA/01_RawData 内にある対応拡張子ファイル一覧を返す."""
+    """USB の DATA/01_RawData 内にある対応拡張子ファイル一覧を返す（旧 4 ステップ互換 API：テスト・バッチ検証用）."""
     usb_raw_dir = usb_data_root / "01_RawData"
     if not usb_raw_dir.is_dir():
         return []
@@ -166,7 +166,7 @@ def import_from_usb(
     remove_source: bool = True,
     paths: DataPaths = DEFAULT_PATHS,
 ) -> int:
-    """USB の 01_RawData からローカル 01_RawData へファイルを取り込む."""
+    """USB の 01_RawData からローカル 01_RawData へファイルを取り込む（旧 4 ステップ互換 API：テスト・バッチ検証用）."""
     paths.ensure_dirs()
     targets = list_usb_raw_files(usb_data_root)
     count = 0
@@ -184,7 +184,7 @@ def export_clean_to_usb(
     remove_local: bool = True,
     paths: DataPaths = DEFAULT_PATHS,
 ) -> int:
-    """ローカル 04_CleanData を USB の 04_CleanData へ書き出す."""
+    """ローカル 04_CleanData を USB の 04_CleanData へ書き出す（旧 4 ステップ互換 API：テスト・バッチ検証用）."""
     clean_files = list_clean_files(paths)
     if not clean_files:
         return 0
@@ -205,7 +205,7 @@ def export_errors_to_usb(
     *,
     paths: DataPaths = DEFAULT_PATHS,
 ) -> int:
-    """ローカル 05_Error_Files を USB の 05_Error_Files へ書き出す."""
+    """ローカル 05_Error_Files を USB の 05_Error_Files へ書き出す（旧 4 ステップ互換 API：テスト・バッチ検証用）."""
     err_files = list_error_files(paths)
     if not err_files:
         return 0
@@ -383,7 +383,7 @@ def approve_to_clean(
     operator_name: str = "",
     operator_role: str = "",
 ) -> Path:
-    """目視確認・手動修正済みのテキストを再検査し、04_CleanData へ確定出力する."""
+    """目視確認・手動修正済みのテキストを再検査し、04_CleanData へ確定出力する（旧 4 ステップ互換 API：テスト・バッチ検証用）."""
     op = resolve_operator(
         operator,
         operator_id=operator_id,

@@ -1,0 +1,216 @@
+"""設定モーダル：監査ログタブ（管理者専用：閲覧・整合性検証・提出用 USB エクスポート）."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+
+import pandas as pd
+import streamlit as st
+
+from src.audit_log import AuditLogger, AuditVerificationResult, resolve_export_date_range
+from src.auth import AuthUser, has_permission
+from src.common import JST
+from src.config import USB_AUDIT_EXPORT_DIRNAME
+from src.ui.helpers import operator_kwargs, select_target_usb
+from src.ui_components import render_audit_policy_card, render_audit_verify_banner
+
+
+def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
+    """管理者専用：監査ログ閲覧・改ざん整合性検証・提出用 USB エクスポート（削除・編集は完全禁止）."""
+    if not has_permission(current_user.role, "view_audit_logs"):
+        st.error("この操作は管理者のみ実行できます。")
+        return
+
+    st.caption("※監査ログは追記専用・閲覧専用です（管理者を含め削除・編集はできません）。")
+
+    # 1. 保持ポリシー（読み取り専用）
+    policy = logger.get_plan_policy()
+    st.markdown(
+        render_audit_policy_card(
+            policy.description,
+            policy.audit_retention_days,
+            fallback_reason=policy.fallback_reason,
+        ),
+        unsafe_allow_html=True,
+    )
+
+    # 2. ハッシュチェーン整合性検証
+    st.markdown("**改ざん検知・整合性検証**")
+    if st.button(
+        "ハッシュチェーン整合性検証を実行",
+        key="audit_verify_chain_btn",
+        use_container_width=True,
+    ):
+        verify_res = logger.verify_chain(
+            record_audit=True,
+            **operator_kwargs(current_user),
+        )
+        st.session_state["last_audit_verify"] = verify_res
+
+    last_verify: AuditVerificationResult | None = st.session_state.get("last_audit_verify")
+    if last_verify is not None:
+        st.markdown(
+            render_audit_verify_banner(
+                ok=last_verify.ok,
+                total_rows=last_verify.total_rows,
+                verified_rows=last_verify.verified_rows,
+                legacy_rows=last_verify.legacy_rows,
+                tampered_ids=last_verify.tampered_ids,
+                checked_at=last_verify.checked_at,
+            ),
+            unsafe_allow_html=True,
+        )
+        if last_verify.issues:
+            for issue in last_verify.issues[:10]:
+                st.error(f"ID {issue.row_id}: {issue.reason}")
+            if len(last_verify.issues) > 10:
+                st.caption(f"…ほか {len(last_verify.issues) - 10} 件の不整合")
+
+    # 3. 監査提出用 USB エクスポート
+    st.divider()
+    st.markdown(f"**監査提出用 USB エクスポート（USB / {USB_AUDIT_EXPORT_DIRNAME}）**")
+    if has_permission(current_user.role, "export_audit_logs"):
+        preset_labels = {
+            "this_month": "今月",
+            "last_month": "前月",
+            "this_fiscal_year": "今年度（4月〜現在）",
+            "all": "全期間",
+            "custom": "任意期間を指定",
+        }
+        preset = st.selectbox(
+            "出力対象期間",
+            options=list(preset_labels.keys()),
+            format_func=lambda k: preset_labels[k],
+            key="audit_export_preset",
+        )
+        custom_from: date | None = None
+        custom_to: date | None = None
+        if preset == "custom":
+            min_pick = date(2020, 1, 1)
+            max_pick = date(2099, 12, 31)
+            today_jst = datetime.now(JST).date()
+            safe_today = max(min_pick, min(max_pick, today_jst))
+            dc1, dc2 = st.columns(2)
+            with dc1:
+                custom_from = st.date_input(
+                    "開始日",
+                    value=safe_today.replace(day=1),
+                    min_value=min_pick,
+                    max_value=max_pick,
+                    key="audit_exp_from",
+                )
+            with dc2:
+                custom_to = st.date_input(
+                    "終了日",
+                    value=safe_today,
+                    min_value=min_pick,
+                    max_value=max_pick,
+                    key="audit_exp_to",
+                )
+
+        target_usb = select_target_usb(
+            USB_AUDIT_EXPORT_DIRNAME,
+            key="audit_export_usb_select",
+            empty_caption="USB メモリを接続すると監査提出用ファイル（CSV＋検証レポート）を書き出せます。",
+        )
+
+        if st.button(
+            f"USB（{USB_AUDIT_EXPORT_DIRNAME}）へ出力する",
+            type="primary",
+            disabled=target_usb is None,
+            use_container_width=True,
+            key="audit_export_usb_btn",
+        ):
+            assert target_usb is not None
+            try:
+                d_from, d_to = resolve_export_date_range(
+                    preset,
+                    custom_from=custom_from,
+                    custom_to=custom_to,
+                )
+                exp_res = logger.export_audit_package(
+                    target_usb,
+                    date_from=d_from,
+                    date_to=d_to,
+                    policy=policy,
+                    **operator_kwargs(current_user),
+                )
+                st.session_state["last_audit_verify"] = exp_res.verification
+                st.success(
+                    f"{exp_res.exported_count} 件を書き出しました："
+                    f"{exp_res.csv_path.name} / {exp_res.report_path.name}"
+                )
+                st.caption(f"CSV SHA-256: {exp_res.csv_sha256}")
+            except (ValueError, OSError) as exc:
+                st.error(f"監査ログの出力に失敗しました: {exc}")
+
+    # 4. 監査ログ一覧（直近 200 件・フィルタ付き）
+    st.divider()
+    st.markdown("**直近の監査ログ**")
+    action_filter = st.selectbox(
+        "操作種別で絞り込み",
+        options=[
+            "ALL",
+            "ANONYMIZE",
+            "APPROVE_EXPORT",
+            "APPROVE_DOWNLOAD",
+            "QUARANTINE",
+            "DISCARD",
+            "DICT_ADD",
+            "DICT_DELETE",
+            "DICT_EXPORT",
+            "DICT_IMPORT",
+            "DICT_PACK_IMPORT",
+            "LOGIN_OK",
+            "LOGIN_FAIL",
+            "LOGOUT",
+            "AUTO_LOCK",
+            "USER_ADD",
+            "USER_DISABLE",
+            "USER_PIN_RESET",
+            "SETTINGS_UPDATE",
+            "AUDIT_VERIFY",
+            "AUDIT_EXPORT",
+            "RETENTION_PRUNE",
+            "BACKUP_EXPORT",
+            "BACKUP_RESTORE",
+            "TIME_CHECK",
+            "TIME_ADJUST",
+            "CLOCK_ANOMALY",
+        ],
+        format_func=lambda a: "すべて表示" if a == "ALL" else a,
+        key="audit_log_action_filter",
+    )
+    logs = logger.fetch_recent(
+        200,
+        action=None if action_filter == "ALL" else action_filter,
+    )
+    if logs:
+        df = pd.DataFrame(logs)
+        for hash_col in ("input_sha256", "output_sha256", "dictionary_sha256"):
+            if hash_col in df.columns:
+                df[hash_col] = df[hash_col].map(lambda v: str(v)[:12] if v else "")
+        if "manual_edited" in df.columns:
+            df["manual_edited"] = df["manual_edited"].map(lambda v: "あり" if int(v or 0) else "なし")
+        cols = [
+            c
+            for c in (
+                "id",
+                "timestamp",
+                "operator_id",
+                "operator_name",
+                "action",
+                "status",
+                "filename",
+                "manual_edited",
+                "recheck_warnings_count",
+                "input_sha256",
+                "output_sha256",
+                "dictionary_sha256",
+                "note",
+            )
+            if c in df.columns
+        ]
+        st.dataframe(df[cols], use_container_width=True, hide_index=True)
+    else:
+        st.caption("該当する記録がありません。")

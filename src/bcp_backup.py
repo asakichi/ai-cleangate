@@ -214,6 +214,148 @@ def _collect_db_counts(audit_db: Path, dict_db: Path) -> dict[str, int]:
     return counts
 
 
+@dataclass(frozen=True)
+class _LiveDbSnapshot:
+    """バックアップ作成時のオンラインスナップショット検証結果."""
+
+    verification: AuditVerificationResult
+    dictionary_sha256: str
+    counts: dict[str, int]
+
+
+@dataclass(frozen=True)
+class _PreRestoreSnapshot:
+    """復元前の既存ローカル DB・設定ファイルの退避状態."""
+
+    pre_restore_dir: Path | None
+    had_audit_db: bool
+    had_dict_db: bool
+    had_policy_file: bool
+    had_seed_file: bool
+
+
+def _snapshot_and_verify_live_dbs(
+    paths: DataPaths,
+    stage_dir: Path,
+    *,
+    plan_policy_path: Path,
+    now_dt: datetime,
+) -> tuple[_LiveDbSnapshot | None, BcpExportResult | None]:
+    """稼働中 2DB のオンラインスナップショット取得・ハッシュチェーン検証・DELETE ジャーナル確定を行う."""
+    staged_audit = stage_dir / "db" / "audit.db"
+    staged_dict = stage_dir / "db" / "dictionary.db"
+
+    _sqlite_online_backup(paths.audit_db, staged_audit)
+    _sqlite_online_backup(paths.dictionary_db, staged_dict)
+
+    snap_logger = AuditLogger(staged_audit, policy_path=plan_policy_path, enforce_clock_guard=False)
+    verification = snap_logger.verify_chain(record_audit=False, now=now_dt)
+    if not verification.ok:
+        return None, BcpExportResult(
+            ok=False,
+            message=(
+                f"監査ログのハッシュチェーンに不整合（{len(verification.tampered_ids)} 件）が検知されたため、"
+                "バックアップ作成を中止しました。先に監査ログの整合性検証を確認してください。"
+            ),
+            verification=verification,
+        )
+
+    snap_dict = LocalDictionary(staged_dict, seed_json_path=None)
+    dict_sha256 = snap_dict.dictionary_sha256
+    counts = _collect_db_counts(staged_audit, staged_dict)
+
+    # ステージング DB の検証アクセス後に単一ファイル（DELETE ジャーナル）へ確定させ -wal/-shm を排除
+    _finalize_snapshot_journal(staged_audit)
+    _finalize_snapshot_journal(staged_dict)
+    _verify_sqlite_integrity(staged_audit)
+    _verify_sqlite_integrity(staged_dict)
+    return _LiveDbSnapshot(
+        verification=verification,
+        dictionary_sha256=dict_sha256,
+        counts=counts,
+    ), None
+
+
+def _stage_config_files(
+    stage_dir: Path,
+    *,
+    plan_policy_path: Path,
+    local_dict_path: Path | None,
+) -> dict[str, Any] | None:
+    """保持ポリシー・初期辞書シード設定をステージング領域へ同梱し、読み込んだポリシー辞書を返す."""
+    staged_policy_obj: dict[str, Any] | None = None
+    if plan_policy_path.is_file():
+        dst_policy = stage_dir / "config" / "plan_policy.json"
+        dst_policy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(plan_policy_path, dst_policy)
+        try:
+            loaded_p = json.loads(dst_policy.read_text(encoding="utf-8"))
+            if isinstance(loaded_p, dict):
+                staged_policy_obj = loaded_p
+        except (OSError, ValueError):
+            staged_policy_obj = None
+
+    if local_dict_path is not None and local_dict_path.is_file():
+        dst_seed = stage_dir / "config" / "local_dictionary.json"
+        dst_seed.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(local_dict_path, dst_seed)
+
+    return staged_policy_obj
+
+
+def _write_backup_manifest(
+    stage_dir: Path,
+    *,
+    now_dt: datetime,
+    actor_id: str,
+    actor_name: str,
+    plan_policy_path: Path,
+    staged_policy_obj: dict[str, Any] | None,
+    snapshot: _LiveDbSnapshot,
+) -> dict[str, Any]:
+    """同梱全ファイルの SHA-256・サイズを記録した backup_manifest.json を書き出す."""
+    files_manifest: dict[str, dict[str, Any]] = {}
+    for fpath in sorted(stage_dir.rglob("*")):
+        if not fpath.is_file() or fpath.name.endswith(("-wal", "-shm", "-journal")):
+            continue
+        rel = fpath.relative_to(stage_dir).as_posix()
+        files_manifest[rel] = {
+            "sha256": compute_file_sha256(fpath),
+            "size": fpath.stat().st_size,
+        }
+
+    policy_info = load_plan_policy(plan_policy_path)
+    verification = snapshot.verification
+    manifest = {
+        "format_version": MANIFEST_FORMAT_VERSION,
+        "app_version": APP_VERSION,
+        "created_at": format_iso(now_dt),
+        "created_by_id": actor_id,
+        "created_by_name": actor_name,
+        "plan_policy": staged_policy_obj
+        or {
+            "plan": policy_info.plan,
+            "audit_retention_days": policy_info.audit_retention_days,
+            "description": policy_info.description,
+        },
+        "counts": snapshot.counts,
+        "dictionary_sha256": snapshot.dictionary_sha256,
+        "audit_verification": {
+            "ok": verification.ok,
+            "total_rows": verification.total_rows,
+            "verified_rows": verification.verified_rows,
+            "legacy_rows": verification.legacy_rows,
+            "tampered_ids": list(verification.tampered_ids),
+            "checked_at": verification.checked_at,
+        },
+        "files": files_manifest,
+    }
+    (stage_dir / MANIFEST_FILENAME).write_bytes(
+        (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    )
+    return manifest
+
+
 def create_bcp_backup(
     usb_mount: Path,
     logger: AuditLogger,
@@ -277,95 +419,34 @@ def create_bcp_backup(
 
     with tempfile.TemporaryDirectory(prefix="cleangate_bcp_exp_") as tmp_str:
         stage_dir = Path(tmp_str)
-        staged_audit = stage_dir / "db" / "audit.db"
-        staged_dict = stage_dir / "db" / "dictionary.db"
 
-        # 3. sqlite3.Connection.backup() によるトランザクション一貫スナップショット取得
-        _sqlite_online_backup(paths.audit_db, staged_audit)
-        _sqlite_online_backup(paths.dictionary_db, staged_dict)
+        # 3. オンラインスナップショット取得・検証・設定同梱・マニフェスト生成
+        snapshot, snap_err = _snapshot_and_verify_live_dbs(
+            paths,
+            stage_dir,
+            plan_policy_path=plan_policy_path,
+            now_dt=now_dt,
+        )
+        if snap_err is not None or snapshot is None:
+            assert snap_err is not None
+            return snap_err
 
-        # スナップショット時点のハッシュチェーン全件検証（改ざんがある場合は作成中止）
-        snap_logger = AuditLogger(staged_audit, policy_path=plan_policy_path, enforce_clock_guard=False)
-        verification = snap_logger.verify_chain(record_audit=False, now=now_dt)
-        if not verification.ok:
-            return BcpExportResult(
-                ok=False,
-                message=(
-                    f"監査ログのハッシュチェーンに不整合（{len(verification.tampered_ids)} 件）が検知されたため、"
-                    "バックアップ作成を中止しました。先に監査ログの整合性検証を確認してください。"
-                ),
-                verification=verification,
-            )
-
-        snap_dict = LocalDictionary(staged_dict, seed_json_path=None)
-        dict_sha256 = snap_dict.dictionary_sha256
-        counts = _collect_db_counts(staged_audit, staged_dict)
-
-        # ステージング DB の検証アクセス後に単一ファイル（DELETE ジャーナル）へ確定させ -wal/-shm を排除
-        _finalize_snapshot_journal(staged_audit)
-        _finalize_snapshot_journal(staged_dict)
-        _verify_sqlite_integrity(staged_audit)
-        _verify_sqlite_integrity(staged_dict)
-
-        # 設定ファイル同梱
-        staged_policy_obj: dict[str, Any] | None = None
-        if plan_policy_path.is_file():
-            dst_policy = stage_dir / "config" / "plan_policy.json"
-            dst_policy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(plan_policy_path, dst_policy)
-            try:
-                loaded_p = json.loads(dst_policy.read_text(encoding="utf-8"))
-                if isinstance(loaded_p, dict):
-                    staged_policy_obj = loaded_p
-            except (OSError, ValueError):
-                staged_policy_obj = None
-
-        if local_dict_path is not None and local_dict_path.is_file():
-            dst_seed = stage_dir / "config" / "local_dictionary.json"
-            dst_seed.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(local_dict_path, dst_seed)
-
-        # 4. backup_manifest.json 生成（同梱全ファイルの SHA-256・サイズを記録）
-        files_manifest: dict[str, dict[str, Any]] = {}
-        for fpath in sorted(stage_dir.rglob("*")):
-            if not fpath.is_file() or fpath.name.endswith(("-wal", "-shm", "-journal")):
-                continue
-            rel = fpath.relative_to(stage_dir).as_posix()
-            files_manifest[rel] = {
-                "sha256": compute_file_sha256(fpath),
-                "size": fpath.stat().st_size,
-            }
-
-        policy_info = load_plan_policy(plan_policy_path)
-        manifest = {
-            "format_version": MANIFEST_FORMAT_VERSION,
-            "app_version": APP_VERSION,
-            "created_at": format_iso(now_dt),
-            "created_by_id": authed_user.operator_id,
-            "created_by_name": authed_user.display_name,
-            "plan_policy": staged_policy_obj
-            or {
-                "plan": policy_info.plan,
-                "audit_retention_days": policy_info.audit_retention_days,
-                "description": policy_info.description,
-            },
-            "counts": counts,
-            "dictionary_sha256": dict_sha256,
-            "audit_verification": {
-                "ok": verification.ok,
-                "total_rows": verification.total_rows,
-                "verified_rows": verification.verified_rows,
-                "legacy_rows": verification.legacy_rows,
-                "tampered_ids": list(verification.tampered_ids),
-                "checked_at": verification.checked_at,
-            },
-            "files": files_manifest,
-        }
-        (stage_dir / MANIFEST_FILENAME).write_bytes(
-            (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        staged_policy_obj = _stage_config_files(
+            stage_dir,
+            plan_policy_path=plan_policy_path,
+            local_dict_path=local_dict_path,
+        )
+        _write_backup_manifest(
+            stage_dir,
+            now_dt=now_dt,
+            actor_id=authed_user.operator_id,
+            actor_name=authed_user.display_name,
+            plan_policy_path=plan_policy_path,
+            staged_policy_obj=staged_policy_obj,
+            snapshot=snapshot,
         )
 
-        # 5. USB:/バックアップ_出力/ へ AES-256-GCM 暗号化アーカイブ＋.sha256 を出力
+        # 4. USB:/バックアップ_出力/ へ AES-256-GCM 暗号化アーカイブ＋.sha256 を出力
         dest_dir = Path(usb_mount) / USB_BACKUP_EXPORT_DIRNAME
         dest_dir.mkdir(parents=True, exist_ok=True)
         stamp = now_dt.strftime("%Y%m%d_%H%M%S")
@@ -377,7 +458,11 @@ def create_bcp_backup(
             archive_type="bcp_backup",
         )
 
-    # 6. ライブ audit.db へ BACKUP_EXPORT を追記記録
+    counts = snapshot.counts
+    verification = snapshot.verification
+    dict_sha256 = snapshot.dictionary_sha256
+
+    # 5. ライブ audit.db へ BACKUP_EXPORT を追記記録
     logger.log_event(
         action="BACKUP_EXPORT",
         status="PASS",
@@ -568,6 +653,306 @@ def inspect_bcp_backup(
     )
 
 
+def _authenticate_restore_actor(
+    *,
+    is_initial_setup: bool,
+    paths: DataPaths,
+    plan_policy_path: Path,
+    operator_role: str,
+    admin_operator_id: str,
+    admin_pin: str,
+    now_dt: datetime,
+    staged_audit: Path | None = None,
+) -> tuple[tuple[str, str] | None, BcpRestoreResult | None]:
+    """復元実行管理者の認証・権限・（稼働中端末時は）時刻安全性を検証する."""
+    if staged_audit is not None:
+        # 初期セットアップ復元（案A③）：復元元 audit.db に登録済みの有効管理者 ID・PIN を照合
+        staged_auth = AuthStore(staged_audit)
+        staged_auth_res = staged_auth.verify_pin(admin_operator_id, admin_pin, now=now_dt)
+        if not staged_auth_res.ok:
+            return None, BcpRestoreResult(
+                ok=False,
+                message=staged_auth_res.error or "バックアップ内管理者の ID または PIN が一致しません。",
+                auth_failed=True,
+            )
+        if (
+            staged_auth_res.user is None
+            or not staged_auth_res.user.is_active
+            or not has_permission(staged_auth_res.user.role, "manage_backup")
+        ):
+            return None, BcpRestoreResult(
+                ok=False,
+                message="指定されたアカウントはバックアップ内の有効な管理者ではありません。",
+                auth_failed=True,
+            )
+        return (staged_auth_res.user.operator_id, staged_auth_res.user.display_name), None
+
+    if is_initial_setup:
+        if paths.audit_db.is_file() and AuthStore(paths.audit_db).has_any_active_admin():
+            return None, BcpRestoreResult(
+                ok=False,
+                message="この端末にはすでに管理者が登録されています。管理者でログインして設定画面から復元してください。",
+            )
+        return ("", ""), None
+
+    if not has_permission(operator_role, "manage_backup"):
+        raise PermissionError("BCP バックアップの復元は管理者のみ実行できます。")
+
+    live_auth_store = AuthStore(paths.audit_db)
+    live_logger = AuditLogger(paths.audit_db, policy_path=plan_policy_path, enforce_clock_guard=True)
+    reauth = verify_admin_reauth(
+        live_auth_store,
+        live_logger,
+        operator_id=admin_operator_id,
+        admin_pin=admin_pin,
+        required_permission="manage_backup",
+        context="bcp_restore_reauth",
+        now=now_dt,
+        permission_error_message="BCP バックアップの復元は有効な管理者アカウントのみ実行できます。",
+    )
+    if not reauth.ok or reauth.user is None:
+        return None, BcpRestoreResult(
+            ok=False,
+            message=reauth.error,
+            auth_failed=True,
+        )
+
+    actor_id = reauth.user.operator_id
+    actor_name = reauth.user.display_name
+    try:
+        live_logger.assert_clock_safe(
+            now=now_dt,
+            operator_id=actor_id,
+            operator_name=actor_name,
+            operator_role="admin",
+        )
+    except ClockAnomalyError as exc:
+        return None, BcpRestoreResult(ok=False, message=str(exc))
+
+    return (actor_id, actor_name), None
+
+
+def _verify_restore_clock_bounds(
+    staged_audit: Path,
+    manifest: dict[str, Any],
+    *,
+    now_dt: datetime,
+    local_release_info: Path | None,
+) -> tuple[bool, BcpRestoreResult | None]:
+    """復元先端末時刻の下限違反チェックおよび 30 日超経過時の時刻確認要否を判定する."""
+    staged_ref = AuditLogger(staged_audit, enforce_clock_guard=False).get_clock_reference_state()
+    lower_candidates: list[tuple[datetime, str]] = []
+    if staged_ref.trusted_latest_ts is not None:
+        lower_candidates.append((staged_ref.trusted_latest_ts, "バックアップ内の最新監査記録"))
+    created_dt = parse_iso(str(manifest.get("created_at", "")))
+    if created_dt is not None:
+        lower_candidates.append((created_dt, "バックアップ作成日時"))
+    floor_info = find_release_floor(
+        usb_mounts=[],
+        local_release_info=local_release_info,
+    )
+    if floor_info is not None:
+        lower_candidates.append((floor_info.built_at, "配布パッケージ作成日時"))
+
+    for lb_dt, lb_label in lower_candidates:
+        if now_dt < lb_dt:
+            return False, BcpRestoreResult(
+                ok=False,
+                message=(
+                    f"この端末の現在時刻（{format_iso(now_dt)}）が{lb_label}"
+                    f"（{format_iso(lb_dt)}）より過去になっています。"
+                    "先に端末の時刻を合わせてから復元を実行してください。"
+                ),
+            )
+
+    requires_clock_confirmation = bool(
+        staged_ref.trusted_latest_ts is not None
+        and (now_dt - staged_ref.trusted_latest_ts) > timedelta(days=FUTURE_JUMP_GUARD_DAYS)
+    )
+    return requires_clock_confirmation, None
+
+
+def _backup_existing_local_dbs(
+    paths: DataPaths,
+    *,
+    plan_policy_path: Path,
+    local_dict_path: Path | None,
+    now_dt: datetime,
+    archive_sha256: str,
+) -> tuple[_PreRestoreSnapshot | None, BcpRestoreResult | None]:
+    """復元前の既存ローカル DB および plan_policy.json を _pre_restore_backups/ へ自動退避する."""
+    pre_restore_dir: Path | None = None
+    had_audit_db = paths.audit_db.is_file()
+    had_dict_db = paths.dictionary_db.is_file()
+    had_policy_file = plan_policy_path.is_file()
+    had_seed_file = bool(local_dict_path is not None and local_dict_path.is_file())
+
+    try:
+        if had_audit_db or had_dict_db:
+            stamp = now_dt.strftime("%Y%m%d_%H%M%S")
+            pre_restore_dir = unique_path(paths.pre_restore_backup_dir, f"pre_restore_{stamp}", "")
+            pre_restore_dir.mkdir(parents=True, exist_ok=True)
+            if had_audit_db:
+                _sqlite_online_backup(paths.audit_db, pre_restore_dir / "audit.db", finalize_delete_journal=True)
+            if had_dict_db:
+                _sqlite_online_backup(
+                    paths.dictionary_db,
+                    pre_restore_dir / "dictionary.db",
+                    finalize_delete_journal=True,
+                )
+            if had_policy_file:
+                shutil.copy2(plan_policy_path, pre_restore_dir / "plan_policy.json")
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        return None, BcpRestoreResult(
+            ok=False,
+            message=f"復元前の既存データ退避に失敗したため復元を中止しました: {exc}",
+            archive_sha256=archive_sha256,
+            pre_restore_backup_dir=pre_restore_dir,
+        )
+
+    return _PreRestoreSnapshot(
+        pre_restore_dir=pre_restore_dir,
+        had_audit_db=had_audit_db,
+        had_dict_db=had_dict_db,
+        had_policy_file=had_policy_file,
+        had_seed_file=had_seed_file,
+    ), None
+
+
+def _apply_restored_state(
+    *,
+    stage_dir: Path,
+    staged: _StagedBackupContext,
+    paths: DataPaths,
+    plan_policy_path: Path,
+    local_dict_path: Path | None,
+    pre_snapshot: _PreRestoreSnapshot,
+    is_initial_setup: bool,
+    actor_id: str,
+    actor_name: str,
+    requires_clock_confirmation: bool,
+    archive_name: str,
+    now_dt: datetime,
+) -> tuple[bool, AuditVerificationResult | None, BcpRestoreResult | None]:
+    """2DB 復元・未存在設定の補完・BACKUP_RESTORE 追記・復元後検証を実行し、失敗時は自動ロールバックする."""
+    staged_audit = stage_dir / "db" / "audit.db"
+    staged_dict = stage_dir / "db" / "dictionary.db"
+    pre_restore_dir = pre_snapshot.pre_restore_dir
+    archive_sha256 = staged.archive_sha256
+
+    policy_preserved = True
+    created_policy_file = False
+    created_seed_file = False
+
+    def _rollback_live_dbs() -> list[str]:
+        rollback_errors: list[str] = []
+        if pre_restore_dir is not None:
+            if pre_snapshot.had_audit_db and (pre_restore_dir / "audit.db").is_file():
+                try:
+                    _sqlite_online_backup(pre_restore_dir / "audit.db", paths.audit_db)
+                except (OSError, sqlite3.Error, ValueError) as rb_exc:
+                    rollback_errors.append(f"audit.db 復元失敗: {rb_exc}")
+            if pre_snapshot.had_dict_db and (pre_restore_dir / "dictionary.db").is_file():
+                try:
+                    _sqlite_online_backup(pre_restore_dir / "dictionary.db", paths.dictionary_db)
+                except (OSError, sqlite3.Error, ValueError) as rb_exc:
+                    rollback_errors.append(f"dictionary.db 復元失敗: {rb_exc}")
+        if created_policy_file and not pre_snapshot.had_policy_file:
+            try:
+                plan_policy_path.unlink(missing_ok=True)
+            except OSError as rb_exc:
+                rollback_errors.append(f"plan_policy.json 掃除失敗: {rb_exc}")
+        if created_seed_file and local_dict_path is not None and not pre_snapshot.had_seed_file:
+            try:
+                local_dict_path.unlink(missing_ok=True)
+            except OSError as rb_exc:
+                rollback_errors.append(f"local_dictionary.json 掃除失敗: {rb_exc}")
+        return rollback_errors
+
+    def _format_rollback_notice(rb_errors: list[str]) -> str:
+        if not rb_errors:
+            return ""
+        dir_hint = str(pre_restore_dir) if pre_restore_dir is not None else "退避先なし"
+        return f"（※自動ロールバック中に一部エラーが発生しました: {'; '.join(rb_errors)} / 退避先: {dir_hint}）"
+
+    try:
+        _sqlite_online_backup(staged_audit, paths.audit_db)
+        _sqlite_online_backup(staged_dict, paths.dictionary_db)
+
+        # 案A②: 復元先端末に既存の plan_policy.json がある場合は上書きせず保護（未存在時のみ復元）
+        staged_policy_file = stage_dir / "config" / "plan_policy.json"
+        if staged_policy_file.is_file() and not pre_snapshot.had_policy_file:
+            plan_policy_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(staged_policy_file, plan_policy_path)
+            policy_preserved = False
+            created_policy_file = True
+
+        staged_seed_file = stage_dir / "config" / "local_dictionary.json"
+        if local_dict_path is not None and staged_seed_file.is_file() and not pre_snapshot.had_seed_file:
+            local_dict_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(staged_seed_file, local_dict_path)
+            created_seed_file = True
+
+        # ⑥ 復元済み audit.db のハッシュチェーン末尾へ BACKUP_RESTORE を追記し連続性を確定検証
+        restored_dict = LocalDictionary(paths.dictionary_db, seed_json_path=None)
+        restored_logger = AuditLogger(
+            paths.audit_db,
+            policy_path=plan_policy_path,
+            enforce_clock_guard=False,
+        )
+        pre_dir_name = pre_restore_dir.name if pre_restore_dir is not None else "none"
+        note_parts = [
+            f"source_created_at={staged.manifest.get('created_at', '')}",
+            f"audit_rows={staged.counts['audit_logs']}",
+            f"dict_terms={staged.counts['dictionary_terms']}",
+            f"verify_ok={int(staged.verification.ok)}",
+            f"initial_setup={int(is_initial_setup)}",
+            f"policy_preserved={int(policy_preserved)}",
+            f"pre_restore={pre_dir_name}",
+        ]
+        if requires_clock_confirmation:
+            note_parts.append(CLOCK_UNTRUSTED_MARKER)
+
+        restored_logger.log_event(
+            action="BACKUP_RESTORE",
+            status="PASS",
+            filename=archive_name,
+            input_sha256=archive_sha256,
+            dictionary_sha256=restored_dict.dictionary_sha256,
+            note="; ".join(note_parts),
+            operator_id=actor_id,
+            operator_name=actor_name,
+            operator_role="admin",
+            timestamp=now_dt,
+        )
+        post_verify = restored_logger.verify_chain(record_audit=False, now=now_dt)
+        if not post_verify.ok:
+            rb_errors = _rollback_live_dbs()
+            return policy_preserved, post_verify, BcpRestoreResult(
+                ok=False,
+                message=(
+                    "復元後の監査ログ整合性確認に失敗したため、元の状態へロールバックしました。"
+                    + _format_rollback_notice(rb_errors)
+                ),
+                archive_sha256=archive_sha256,
+                pre_restore_backup_dir=pre_restore_dir,
+                post_verification=post_verify,
+            )
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        rb_errors = _rollback_live_dbs()
+        return policy_preserved, None, BcpRestoreResult(
+            ok=False,
+            message=(
+                f"復元処理中にエラーが発生したため元の状態へロールバックしました: {exc}"
+                + _format_rollback_notice(rb_errors)
+            ),
+            archive_sha256=archive_sha256,
+            pre_restore_backup_dir=pre_restore_dir,
+        )
+
+    return policy_preserved, post_verify, None
+
+
 def restore_bcp_backup(
     archive_path: Path,
     passphrase: str,
@@ -588,52 +973,20 @@ def restore_bcp_backup(
     path = Path(archive_path)
     paths.ensure_dirs()
 
-    # 通常運用時の復元は現行端末の有効管理者＋PIN 再認証＋時刻異常ガードを検証
-    live_auth_store: AuthStore | None = None
-    live_logger: AuditLogger | None = None
-    actor_id = ""
-    actor_name = ""
-
-    if is_initial_setup:
-        if paths.audit_db.is_file() and AuthStore(paths.audit_db).has_any_active_admin():
-            return BcpRestoreResult(
-                ok=False,
-                message="この端末にはすでに管理者が登録されています。管理者でログインして設定画面から復元してください。",
-            )
-    else:
-        if not has_permission(operator_role, "manage_backup"):
-            raise PermissionError("BCP バックアップの復元は管理者のみ実行できます。")
-        live_auth_store = AuthStore(paths.audit_db)
-        live_logger = AuditLogger(paths.audit_db, policy_path=plan_policy_path, enforce_clock_guard=True)
-        reauth = verify_admin_reauth(
-            live_auth_store,
-            live_logger,
-            operator_id=admin_operator_id,
-            admin_pin=admin_pin,
-            required_permission="manage_backup",
-            context="bcp_restore_reauth",
-            now=now_dt,
-            permission_error_message="BCP バックアップの復元は有効な管理者アカウントのみ実行できます。",
-        )
-        if not reauth.ok or reauth.user is None:
-            return BcpRestoreResult(
-                ok=False,
-                message=reauth.error,
-                auth_failed=True,
-            )
-        actor_id = reauth.user.operator_id
-        actor_name = reauth.user.display_name
-
-        # 稼働中端末が時刻異常中の場合は復元を拒否（先に時刻点検・校正を要求）
-        try:
-            live_logger.assert_clock_safe(
-                now=now_dt,
-                operator_id=actor_id,
-                operator_name=actor_name,
-                operator_role="admin",
-            )
-        except ClockAnomalyError as exc:
-            return BcpRestoreResult(ok=False, message=str(exc))
+    # 事前認証（稼働中端末時は現行管理者 PIN 再認証＋時刻ガード、初期セットアップ時は既存管理者不在確認）
+    actor_pair, auth_err = _authenticate_restore_actor(
+        is_initial_setup=is_initial_setup,
+        paths=paths,
+        plan_policy_path=plan_policy_path,
+        operator_role=operator_role,
+        admin_operator_id=admin_operator_id,
+        admin_pin=admin_pin,
+        now_dt=now_dt,
+    )
+    if auth_err is not None or actor_pair is None:
+        assert auth_err is not None
+        return auth_err
+    actor_id, actor_name = actor_pair
 
     # ①〜④ ステージング検証（失敗時は既存 DB へ一切触れない）
     with tempfile.TemporaryDirectory(prefix="cleangate_bcp_rst_") as tmp_str:
@@ -649,219 +1002,67 @@ def restore_bcp_backup(
         except (CryptoArchiveError, ValueError, OSError, sqlite3.Error) as exc:
             return BcpRestoreResult(ok=False, message=str(exc))
 
-        archive_sha256 = staged.archive_sha256
-        manifest = staged.manifest
-        verification = staged.verification
-        counts = staged.counts
-        local_policy = staged.local_policy
-        policy_differs = staged.plan_policy_differs
-
         staged_audit = stage_dir / "db" / "audit.db"
-        staged_dict = stage_dir / "db" / "dictionary.db"
-
-        # 初期セットアップ復元（案A③）：復元元 audit.db に登録済みの有効管理者 ID・PIN を照合
         if is_initial_setup:
-            staged_auth = AuthStore(staged_audit)
-            staged_auth_res = staged_auth.verify_pin(admin_operator_id, admin_pin, now=now_dt)
-            if not staged_auth_res.ok:
-                return BcpRestoreResult(
-                    ok=False,
-                    message=staged_auth_res.error or "バックアップ内管理者の ID または PIN が一致しません。",
-                    auth_failed=True,
-                )
-            if (
-                staged_auth_res.user is None
-                or not staged_auth_res.user.is_active
-                or not has_permission(staged_auth_res.user.role, "manage_backup")
-            ):
-                return BcpRestoreResult(
-                    ok=False,
-                    message="指定されたアカウントはバックアップ内の有効な管理者ではありません。",
-                    auth_failed=True,
-                )
-            actor_id = staged_auth_res.user.operator_id
-            actor_name = staged_auth_res.user.display_name
+            staged_actor, staged_auth_err = _authenticate_restore_actor(
+                is_initial_setup=True,
+                paths=paths,
+                plan_policy_path=plan_policy_path,
+                operator_role=operator_role,
+                admin_operator_id=admin_operator_id,
+                admin_pin=admin_pin,
+                now_dt=now_dt,
+                staged_audit=staged_audit,
+            )
+            if staged_auth_err is not None or staged_actor is None:
+                assert staged_auth_err is not None
+                return staged_auth_err
+            actor_id, actor_name = staged_actor
 
-        # 復元先端末の時計が下限（バックアップ最新ログ・作成日時・リリース日時）より過去なら安全停止
-        staged_ref = AuditLogger(staged_audit, enforce_clock_guard=False).get_clock_reference_state()
-        lower_candidates: list[tuple[datetime, str]] = []
-        if staged_ref.trusted_latest_ts is not None:
-            lower_candidates.append((staged_ref.trusted_latest_ts, "バックアップ内の最新監査記録"))
-        created_dt = parse_iso(str(manifest.get("created_at", "")))
-        if created_dt is not None:
-            lower_candidates.append((created_dt, "バックアップ作成日時"))
-        floor_info = find_release_floor(
-            usb_mounts=[],
+        requires_clock_confirmation, clock_err = _verify_restore_clock_bounds(
+            staged_audit,
+            staged.manifest,
+            now_dt=now_dt,
             local_release_info=local_release_info,
         )
-        if floor_info is not None:
-            lower_candidates.append((floor_info.built_at, "配布パッケージ作成日時"))
+        if clock_err is not None:
+            return clock_err
 
-        for lb_dt, lb_label in lower_candidates:
-            if now_dt < lb_dt:
-                return BcpRestoreResult(
-                    ok=False,
-                    message=(
-                        f"この端末の現在時刻（{format_iso(now_dt)}）が{lb_label}"
-                        f"（{format_iso(lb_dt)}）より過去になっています。"
-                        "先に端末の時刻を合わせてから復元を実行してください。"
-                    ),
-                )
-
-        # バックアップ最新ログから 30 日超進んでいる場合は、復元直後の自動ローテーションによる
-        # 過去監査ログ誤消去を防ぐため BACKUP_RESTORE へ clock_untrusted=1 を付与し、
-        # ログイン後の管理者時刻確認（TIME_CHECK / TIME_ADJUST）を要求する
-        requires_clock_confirmation = bool(
-            staged_ref.trusted_latest_ts is not None
-            and (now_dt - staged_ref.trusted_latest_ts) > timedelta(days=FUTURE_JUMP_GUARD_DAYS)
+        # ⑤ 既存ローカル DB の自動退避
+        pre_snapshot, pre_err = _backup_existing_local_dbs(
+            paths,
+            plan_policy_path=plan_policy_path,
+            local_dict_path=local_dict_path,
+            now_dt=now_dt,
+            archive_sha256=staged.archive_sha256,
         )
+        if pre_err is not None or pre_snapshot is None:
+            assert pre_err is not None
+            return pre_err
 
-        # ⑤ 既存ローカル DB の自動退避（DATA/db/_pre_restore_backups/）
-        pre_restore_dir: Path | None = None
-        had_audit_db = paths.audit_db.is_file()
-        had_dict_db = paths.dictionary_db.is_file()
-        had_policy_file = plan_policy_path.is_file()
-        had_seed_file = bool(local_dict_path is not None and local_dict_path.is_file())
-
-        try:
-            if had_audit_db or had_dict_db:
-                stamp = now_dt.strftime("%Y%m%d_%H%M%S")
-                pre_restore_dir = unique_path(paths.pre_restore_backup_dir, f"pre_restore_{stamp}", "")
-                pre_restore_dir.mkdir(parents=True, exist_ok=True)
-                if had_audit_db:
-                    _sqlite_online_backup(paths.audit_db, pre_restore_dir / "audit.db", finalize_delete_journal=True)
-                if had_dict_db:
-                    _sqlite_online_backup(
-                        paths.dictionary_db,
-                        pre_restore_dir / "dictionary.db",
-                        finalize_delete_journal=True,
-                    )
-                if had_policy_file:
-                    shutil.copy2(plan_policy_path, pre_restore_dir / "plan_policy.json")
-        except (OSError, sqlite3.Error, ValueError) as exc:
-            return BcpRestoreResult(
-                ok=False,
-                message=f"復元前の既存データ退避に失敗したため復元を中止しました: {exc}",
-                archive_sha256=archive_sha256,
-                pre_restore_backup_dir=pre_restore_dir,
-            )
-
-        # ⑤後半〜⑥ 復元適用＋BACKUP_RESTORE 追記（途中失敗時は退避先から自動ロールバック）
-        policy_preserved = True
-        created_policy_file = False
-        created_seed_file = False
-
-        def _rollback_live_dbs() -> list[str]:
-            rollback_errors: list[str] = []
-            if pre_restore_dir is not None:
-                if had_audit_db and (pre_restore_dir / "audit.db").is_file():
-                    try:
-                        _sqlite_online_backup(pre_restore_dir / "audit.db", paths.audit_db)
-                    except (OSError, sqlite3.Error, ValueError) as rb_exc:
-                        rollback_errors.append(f"audit.db 復元失敗: {rb_exc}")
-                if had_dict_db and (pre_restore_dir / "dictionary.db").is_file():
-                    try:
-                        _sqlite_online_backup(pre_restore_dir / "dictionary.db", paths.dictionary_db)
-                    except (OSError, sqlite3.Error, ValueError) as rb_exc:
-                        rollback_errors.append(f"dictionary.db 復元失敗: {rb_exc}")
-            if created_policy_file and not had_policy_file:
-                try:
-                    plan_policy_path.unlink(missing_ok=True)
-                except OSError as rb_exc:
-                    rollback_errors.append(f"plan_policy.json 掃除失敗: {rb_exc}")
-            if created_seed_file and local_dict_path is not None and not had_seed_file:
-                try:
-                    local_dict_path.unlink(missing_ok=True)
-                except OSError as rb_exc:
-                    rollback_errors.append(f"local_dictionary.json 掃除失敗: {rb_exc}")
-            return rollback_errors
-
-        def _format_rollback_notice(rb_errors: list[str]) -> str:
-            if not rb_errors:
-                return ""
-            dir_hint = str(pre_restore_dir) if pre_restore_dir is not None else "退避先なし"
-            return f"（※自動ロールバック中に一部エラーが発生しました: {'; '.join(rb_errors)} / 退避先: {dir_hint}）"
-
-        try:
-            _sqlite_online_backup(staged_audit, paths.audit_db)
-            _sqlite_online_backup(staged_dict, paths.dictionary_db)
-
-            # 案A②: 復元先端末に既存の plan_policy.json がある場合は上書きせず保護（未存在時のみ復元）
-            staged_policy_file = stage_dir / "config" / "plan_policy.json"
-            if staged_policy_file.is_file() and not had_policy_file:
-                plan_policy_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(staged_policy_file, plan_policy_path)
-                policy_preserved = False
-                created_policy_file = True
-
-            staged_seed_file = stage_dir / "config" / "local_dictionary.json"
-            if local_dict_path is not None and staged_seed_file.is_file() and not had_seed_file:
-                local_dict_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(staged_seed_file, local_dict_path)
-                created_seed_file = True
-
-            # ⑥ 復元済み audit.db のハッシュチェーン末尾へ BACKUP_RESTORE を追記し連続性を確定検証
-            restored_dict = LocalDictionary(paths.dictionary_db, seed_json_path=None)
-            restored_logger = AuditLogger(
-                paths.audit_db,
-                policy_path=plan_policy_path,
-                enforce_clock_guard=False,
-            )
-            pre_dir_name = pre_restore_dir.name if pre_restore_dir is not None else "none"
-            note_parts = [
-                f"source_created_at={manifest.get('created_at', '')}",
-                f"audit_rows={counts['audit_logs']}",
-                f"dict_terms={counts['dictionary_terms']}",
-                f"verify_ok={int(verification.ok)}",
-                f"initial_setup={int(is_initial_setup)}",
-                f"policy_preserved={int(policy_preserved)}",
-                f"pre_restore={pre_dir_name}",
-            ]
-            if requires_clock_confirmation:
-                note_parts.append(CLOCK_UNTRUSTED_MARKER)
-
-            restored_logger.log_event(
-                action="BACKUP_RESTORE",
-                status="PASS",
-                filename=path.name,
-                input_sha256=archive_sha256,
-                dictionary_sha256=restored_dict.dictionary_sha256,
-                note="; ".join(note_parts),
-                operator_id=actor_id,
-                operator_name=actor_name,
-                operator_role="admin",
-                timestamp=now_dt,
-            )
-            post_verify = restored_logger.verify_chain(record_audit=False, now=now_dt)
-            if not post_verify.ok:
-                rb_errors = _rollback_live_dbs()
-                return BcpRestoreResult(
-                    ok=False,
-                    message=(
-                        "復元後の監査ログ整合性確認に失敗したため、元の状態へロールバックしました。"
-                        + _format_rollback_notice(rb_errors)
-                    ),
-                    archive_sha256=archive_sha256,
-                    pre_restore_backup_dir=pre_restore_dir,
-                    post_verification=post_verify,
-                )
-        except (OSError, sqlite3.Error, ValueError) as exc:
-            rb_errors = _rollback_live_dbs()
-            return BcpRestoreResult(
-                ok=False,
-                message=(
-                    f"復元処理中にエラーが発生したため元の状態へロールバックしました: {exc}"
-                    + _format_rollback_notice(rb_errors)
-                ),
-                archive_sha256=archive_sha256,
-                pre_restore_backup_dir=pre_restore_dir,
-            )
+        # ⑤後半〜⑥ 復元適用＋BACKUP_RESTORE 追記＋連続性検証（失敗時は自動ロールバック）
+        policy_preserved, post_verify, apply_err = _apply_restored_state(
+            stage_dir=stage_dir,
+            staged=staged,
+            paths=paths,
+            plan_policy_path=plan_policy_path,
+            local_dict_path=local_dict_path,
+            pre_snapshot=pre_snapshot,
+            is_initial_setup=is_initial_setup,
+            actor_id=actor_id,
+            actor_name=actor_name,
+            requires_clock_confirmation=requires_clock_confirmation,
+            archive_name=path.name,
+            now_dt=now_dt,
+        )
+        if apply_err is not None:
+            return apply_err
 
     msg_parts = [
-        f"バックアップを復元しました（監査ログ {counts['audit_logs']} 件・辞書 {counts['dictionary_terms']} 件・ハッシュチェーン連続性 PASS）。"
+        f"バックアップを復元しました（監査ログ {staged.counts['audit_logs']} 件・辞書 {staged.counts['dictionary_terms']} 件・ハッシュチェーン連続性 PASS）。"
     ]
-    if policy_preserved and policy_differs:
-        msg_parts.append(f"※端末固定の保持ポリシー（{local_policy.plan}）を維持しました。")
+    if policy_preserved and staged.plan_policy_differs:
+        msg_parts.append(f"※端末固定の保持ポリシー（{staged.local_policy.plan}）を維持しました。")
     if requires_clock_confirmation:
         msg_parts.append(
             "※前回の記録から 30 日以上経過しているため、ログイン後に「時刻点検・校正」で現在時刻の確認（TIME_CHECK）を行ってください。"
@@ -870,12 +1071,12 @@ def restore_bcp_backup(
     return BcpRestoreResult(
         ok=True,
         message=" ".join(msg_parts),
-        archive_sha256=archive_sha256,
-        pre_restore_backup_dir=pre_restore_dir,
-        restored_audit_rows=counts["audit_logs"],
-        restored_dict_terms=counts["dictionary_terms"],
+        archive_sha256=staged.archive_sha256,
+        pre_restore_backup_dir=pre_snapshot.pre_restore_dir,
+        restored_audit_rows=staged.counts["audit_logs"],
+        restored_dict_terms=staged.counts["dictionary_terms"],
         policy_preserved=policy_preserved,
-        plan_policy_differs=policy_differs,
+        plan_policy_differs=staged.plan_policy_differs,
         post_verification=post_verify,
         restored_actor_id=actor_id,
         restored_actor_name=actor_name,

@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+import re
 
 APP_VERSION = "0.5.0-mvp"
 BUILD_TIMESTAMP = "2026-12-12 21:30 JST"
+_BUILD_AT_LINE_RE = re.compile(r"^\s*Built\s+At\s*:\s*(.+?)\s*$", re.IGNORECASE)
 
 # プロジェクトルート（src/ の親ディレクトリ）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -120,6 +122,20 @@ DEFAULT_PATHS = DataPaths(DATA_ROOT)
 AUDIT_DB_PATH = DEFAULT_PATHS.audit_db
 LEGACY_AUDIT_DB_PATH = DEFAULT_PATHS.legacy_audit_db
 DICTIONARY_DB_PATH = DEFAULT_PATHS.dictionary_db
+
+
+def get_build_timestamp(release_info_path: Path = LOCAL_RELEASE_INFO_PATH) -> str:
+    """ローカル控え RELEASE_INFO.txt の Built At を動的取得し、未存在時は既定 BUILD_TIMESTAMP を返す."""
+    path = Path(release_info_path)
+    if path.is_file():
+        try:
+            for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                m = _BUILD_AT_LINE_RE.match(line)
+                if m and m.group(1).strip():
+                    return m.group(1).strip()
+        except OSError:
+            pass
+    return BUILD_TIMESTAMP
 
 
 def ensure_data_dirs() -> None:

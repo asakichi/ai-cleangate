@@ -1,0 +1,216 @@
+"""Phase 3: UI 純粋ロジック・CSS 外出し・監査分割ファサード・ビルド情報・配布同期テスト."""
+
+from __future__ import annotations
+
+from datetime import date
+import io
+from pathlib import Path
+import zipfile
+
+import app as app_mod
+import src.audit_log as audit_log_mod
+import src.audit_migration as audit_migration_mod
+import src.audit_policy as audit_policy_mod
+import src.audit_verify as audit_verify_mod
+from src.auth import AuthUser
+from src.clock_guard import ClockStatus, ReleaseFloorInfo
+from src.config import BUILD_TIMESTAMP, get_build_timestamp
+from src.ui.helpers import (
+    build_download_payload,
+    item_status,
+    operator_kwargs,
+    resolve_safe_clock_input_date,
+    sanitize_uploaded_filename,
+    sort_items,
+    stage_uploaded_payloads,
+)
+from src.ui_components import MINIMAL_CSS, MINIMAL_CSS_PATH, load_minimal_css
+
+
+def test_build_download_payload_single_and_zip() -> None:
+    """単体ファイルは text/plain、複数ファイルは ZIP へ正しく構築されること."""
+    single_name, single_bytes, single_mime = build_download_payload([("doc1.txt", b"hello\n")])
+    assert single_name == "doc1.txt"
+    assert single_bytes == b"hello\n"
+    assert single_mime == "text/plain; charset=utf-8"
+
+    zip_name, zip_bytes, zip_mime = build_download_payload(
+        [("a.txt", "あいう\n".encode("utf-8")), ("b.txt", b"123\n")]
+    )
+    assert zip_name == "安全化済みファイル.zip"
+    assert zip_mime == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), mode="r") as zf:
+        assert sorted(zf.namelist()) == ["a.txt", "b.txt"]
+        assert zf.read("a.txt") == "あいう\n".encode("utf-8")
+        assert zf.read("b.txt") == b"123\n"
+
+
+def test_item_status_and_sort_items_priority() -> None:
+    """warn → auto → done の優先順（警告あり確認済は done）および同順位のファイル名昇順を検証."""
+    it_done = {"filename": "a_done.txt", "reviewed": True, "recheck_warnings": []}
+    it_done_with_warn = {
+        "filename": "z_done_warn.txt",
+        "reviewed": True,
+        "recheck_warnings": [{"rule": "JP_PHONE"}],
+    }
+    it_auto_b = {"filename": "b_auto.txt", "reviewed": False, "recheck_warnings": []}
+    it_auto_a = {"filename": "a_auto.txt", "reviewed": False, "recheck_warnings": []}
+    it_warn_b = {
+        "filename": "z_warn.txt",
+        "reviewed": False,
+        "recheck_warnings": [{"rule": "JP_PHONE"}],
+    }
+    it_warn_a = {
+        "filename": "a_warn.txt",
+        "reviewed": False,
+        "recheck_warnings": [{"rule": "LOCAL_DICT"}],
+    }
+
+    assert item_status(it_warn_a) == "warn"
+    assert item_status(it_warn_b) == "warn"
+    assert item_status(it_auto_a) == "auto"
+    assert item_status(it_done) == "done"
+    assert item_status(it_done_with_warn) == "done"
+
+    ordered = sort_items([it_done_with_warn, it_done, it_auto_b, it_warn_b, it_auto_a, it_warn_a])
+    assert [it["filename"] for it in ordered] == [
+        "a_warn.txt",
+        "z_warn.txt",
+        "a_auto.txt",
+        "b_auto.txt",
+        "a_done.txt",
+        "z_done_warn.txt",
+    ]
+
+
+def test_resolve_safe_clock_input_date_all_fallbacks(make_jst) -> None:
+    """正常範囲・trusted_latest・release_floor・最終既定値 2026-01-01 の全分岐と app 互換を検証."""
+    now_dt = make_jst(2026, 12, 25, 10, 0, 0)
+    floor = ReleaseFloorInfo(
+        built_at=make_jst(2026, 12, 20, 9, 0, 0),
+        source_path=Path("RELEASE_INFO.txt"),
+        source_kind="local",
+    )
+
+    def _status(*, trusted=None, rel_floor=None) -> ClockStatus:
+        return ClockStatus(
+            ok=False,
+            now=now_dt,
+            anomaly_kind="rollback",
+            message="",
+            trusted_latest=trusted,
+            release_floor=rel_floor,
+            last_check_or_adjust=None,
+            last_check_or_adjust_action="",
+            days_since_last_check=None,
+            reminder_due=False,
+            can_resolve_by_time_check=False,
+        )
+
+    # 1. 有効レンジ内はそのまま返却
+    assert resolve_safe_clock_input_date(date(2026, 12, 25), _status()) == date(2026, 12, 25)
+    # 2. 範囲外 → trusted_latest 優先
+    assert (
+        resolve_safe_clock_input_date(date(1970, 1, 1), _status(trusted=make_jst(2026, 12, 24), rel_floor=floor))
+        == date(2026, 12, 24)
+    )
+    # 3. trusted_latest なし（または範囲外）→ release_floor
+    assert (
+        resolve_safe_clock_input_date(date(2105, 5, 1), _status(trusted=make_jst(1999, 1, 1), rel_floor=floor))
+        == date(2026, 12, 20)
+    )
+    # 4. どちらもなし → 既定 2026-01-01
+    assert resolve_safe_clock_input_date(date(1970, 1, 1), _status()) == date(2026, 1, 1)
+    # 5. app._resolve_safe_clock_input_date 互換エイリアス
+    assert app_mod._resolve_safe_clock_input_date is resolve_safe_clock_input_date
+
+
+def test_sanitize_and_stage_uploaded_payloads_and_operator_kwargs() -> None:
+    """アップロード名のパストラバーサル除去・一時書き出し自動掃除・operator_kwargs 変換を検証."""
+    assert sanitize_uploaded_filename("../../etc/passwd", "fallback.json") == "passwd"
+    assert sanitize_uploaded_filename(r"C:\evil\pack.json", "fallback.json") == "pack.json"
+    assert sanitize_uploaded_filename("", "fallback.json") == "fallback.json"
+    assert sanitize_uploaded_filename("..", "fallback.json") == "fallback.json"
+
+    with stage_uploaded_payloads(
+        [("../pack.json", b'{"a":1}'), ("pack.json.sha256", b"abcd")],
+        prefix="cg_test_up_",
+    ) as staged:
+        assert len(staged) == 2
+        assert staged[0].name == "pack.json"
+        assert staged[1].name == "pack.json.sha256"
+        assert staged[0].read_bytes() == b'{"a":1}'
+        assert staged[1].read_bytes() == b"abcd"
+        tmp_parent = staged[0].parent
+        assert tmp_parent.is_dir()
+    assert not tmp_parent.exists()
+
+    user = AuthUser(
+        operator_id="admin01",
+        display_name="管理 太郎",
+        role="admin",
+        is_active=True,
+        failed_attempts=0,
+        locked_until="",
+        created_at="",
+        updated_at="",
+    )
+    assert operator_kwargs(user) == {
+        "operator_id": "admin01",
+        "operator_name": "管理 太郎",
+        "operator_role": "admin",
+    }
+
+
+def test_minimal_css_externalized_and_cached() -> None:
+    """src/ui/minimal.css からの外出し読込・キャッシュ・互換定数・禁止用語不在を検証."""
+    assert MINIMAL_CSS_PATH.is_file()
+    assert MINIMAL_CSS_PATH.name == "minimal.css"
+    assert MINIMAL_CSS == load_minimal_css()
+    assert MINIMAL_CSS.strip().startswith("<style>")
+    assert MINIMAL_CSS.strip().endswith("</style>")
+    assert ".cg-min-topbar" in MINIMAL_CSS
+    assert ".cg-bcp-card" in MINIMAL_CSS
+    assert "エアギャップ" not in MINIMAL_CSS
+
+
+def test_get_build_timestamp_and_audit_facade_and_bundle_whitelist(
+    tmp_path: Path,
+    terminal_factory,
+    stores_factory,
+    make_jst,
+) -> None:
+    """ビルド日時動的取得・audit_log 分割再エクスポート互換・conftest フィクスチャ・配布リスト同期を検証."""
+    # 1. get_build_timestamp()
+    assert get_build_timestamp(tmp_path / "missing_release.txt") == BUILD_TIMESTAMP
+    rel_file = tmp_path / "RELEASE_INFO.txt"
+    rel_file.write_text("Built At : 2026-12-26 01:30:00 +09:00\n", encoding="utf-8")
+    assert get_build_timestamp(rel_file) == "2026-12-26 01:30:00 +09:00"
+    broken_file = tmp_path / "BROKEN_INFO.txt"
+    broken_file.write_text("Summary : no built line\n", encoding="utf-8")
+    assert get_build_timestamp(broken_file) == BUILD_TIMESTAMP
+
+    # 2. audit_log ファサード再エクスポート同一性
+    assert audit_log_mod.PlanPolicy is audit_policy_mod.PlanPolicy
+    assert audit_log_mod.load_plan_policy is audit_policy_mod.load_plan_policy
+    assert audit_log_mod.resolve_export_date_range is audit_policy_mod.resolve_export_date_range
+    assert audit_log_mod.LEGACY_MARKER == audit_migration_mod.LEGACY_MARKER
+    assert audit_log_mod.compute_entry_hash is audit_verify_mod.compute_entry_hash
+    assert audit_log_mod.verify_audit_rows is audit_verify_mod.verify_audit_rows
+    assert audit_log_mod.AuditVerificationResult is audit_verify_mod.AuditVerificationResult
+    assert audit_log_mod.AuditExportResult is audit_verify_mod.AuditExportResult
+
+    # 3. conftest フィクスチャ疎通
+    env = terminal_factory(tmp_path / "term", create_default_users=True, initial_time=make_jst(2026, 12, 1, 9, 0))
+    assert env.auth.has_any_active_admin() is True
+    assert env.usb.is_dir()
+    logger, auth = stores_factory(tmp_path / "stores")
+    assert auth.has_any_active_admin() is True
+    assert logger.verify_chain(record_audit=False).ok is True
+
+    # 4. cleangate-bundle.ps1 配布ホワイトリスト同期
+    root = Path(__file__).resolve().parent.parent
+    bundle_text = (root / "scripts/cleangate-bundle.ps1").read_text(encoding="utf-8")
+    assert '"src"' in bundle_text
+    assert '"tests/conftest.py"' in bundle_text
+    assert '"tests/test_ui_helpers.py"' in bundle_text

@@ -29,44 +29,31 @@ from src.pipeline import (
 )
 
 
-def _jst(year: int, month: int, day: int, hour: int = 10, minute: int = 0) -> datetime:
-    return datetime(year, month, day, hour, minute, 0, tzinfo=JST)
-
-
-def _setup_env(tmp_path: Path) -> tuple[LocalDictionary, AuditLogger, AuthStore, Path]:
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    seed = tmp_path / "seed.json"
-    seed.write_text(
-        json.dumps(
-            {
-                "description": "初期辞書",
-                "categories": {
-                    "LOCAL_FACILITY": ["さくら病院", "あおばクリニック"],
-                    "LOCAL_AREA": ["みどり区"],
-                },
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
+def _make_dict_env(
+    terminal_factory,
+    base: Path,
+) -> tuple[LocalDictionary, AuditLogger, AuthStore, Path]:
+    env = terminal_factory(
+        base,
+        seed_categories={
+            "LOCAL_FACILITY": ["さくら病院", "あおばクリニック"],
+            "LOCAL_AREA": ["みどり区"],
+        },
+        enforce_clock_guard=True,
+        create_default_users=True,
     )
-    dict_db = tmp_path / "DATA" / "db" / "dictionary.db"
-    audit_db = tmp_path / "DATA" / "db" / "audit.db"
-    dictionary = LocalDictionary(dict_db, seed_json_path=seed)
-    logger = AuditLogger(audit_db, enforce_clock_guard=True)
-    auth = AuthStore(audit_db)
-    t0 = _jst(2026, 12, 1, 9, 0)
-    auth.create_initial_admin("admin01", "管理 太郎", "1234", now=t0)
-    auth.add_user("emp001", "一般 花子", "operator", "5678", actor_id="admin01", now=t0)
-    usb = tmp_path / "usb"
-    usb.mkdir()
-    return dictionary, logger, auth, usb
+    return env.dictionary, env.logger, env.auth, env.usb
 
 
-def test_dict_export_guards_csv_json_sha256_and_no_plaintext_in_audit(tmp_path: Path) -> None:
-    dictionary, logger, auth, usb = _setup_env(tmp_path)
+def test_dict_export_guards_csv_json_sha256_and_no_plaintext_in_audit(
+    tmp_path: Path,
+    make_jst,
+    terminal_factory,
+) -> None:
+    dictionary, logger, auth, usb = _make_dict_env(terminal_factory, tmp_path)
     secret_term = "極秘取引先株式会社XYZ"
     dictionary.add_term("LOCAL_ORG", secret_term, added_by="admin01")
-    t1 = _jst(2026, 12, 25, 11, 0)
+    t1 = make_jst(2026, 12, 25, 11, 0)
 
     # 1. 一般担当者およびロール偽装は拒否
     with pytest.raises(PermissionError):
@@ -175,11 +162,15 @@ def test_dict_export_guards_csv_json_sha256_and_no_plaintext_in_audit(tmp_path: 
     assert secret_term not in json.dumps(exp_logs[0], ensure_ascii=False)
 
 
-def test_encrypted_dict_export_and_cross_site_merge_import(tmp_path: Path) -> None:
-    src_dict, src_logger, src_auth, usb = _setup_env(tmp_path / "site_a")
+def test_encrypted_dict_export_and_cross_site_merge_import(
+    tmp_path: Path,
+    make_jst,
+    terminal_factory,
+) -> None:
+    src_dict, src_logger, src_auth, usb = _make_dict_env(terminal_factory, tmp_path / "site_a")
     src_dict.add_term("LOCAL_ORG", "拠点A取引先株式会社", added_by="admin01")
     src_dict.add_term("PERSON_STAFF", "拠点A担当職員", added_by="admin01")
-    t1 = _jst(2026, 12, 25, 12, 0)
+    t1 = make_jst(2026, 12, 25, 12, 0)
 
     # 11 文字以下のパスフレーズは拒否（案A①）
     too_short = export_dictionary_to_usb(
@@ -225,7 +216,7 @@ def test_encrypted_dict_export_and_cross_site_merge_import(tmp_path: Path) -> No
     assert "拠点A取引先株式会社".encode("utf-8") not in enc_res.archive_path.read_bytes()
 
     # 別拠点（拠点 B）へ復号・非破壊マージ取込
-    dst_dict, dst_logger, dst_auth, _ = _setup_env(tmp_path / "site_b")
+    dst_dict, dst_logger, dst_auth, _ = _make_dict_env(terminal_factory, tmp_path / "site_b")
     dst_dict.add_term("LOCAL_ORG", "拠点B既存取引先", added_by="admin01")
 
     # 誤パスフレーズは拒否
@@ -265,9 +256,13 @@ def test_encrypted_dict_export_and_cross_site_merge_import(tmp_path: Path) -> No
     assert "拠点A取引先株式会社" not in json.dumps(imp_logs[0], ensure_ascii=False)
 
 
-def test_csv_shift_jis_import_and_signed_update_pack_non_destructive(tmp_path: Path) -> None:
-    dictionary, logger, auth, usb = _setup_env(tmp_path)
-    t1 = _jst(2026, 12, 25, 13, 0)
+def test_csv_shift_jis_import_and_signed_update_pack_non_destructive(
+    tmp_path: Path,
+    make_jst,
+    terminal_factory,
+) -> None:
+    dictionary, logger, auth, usb = _make_dict_env(terminal_factory, tmp_path)
+    t1 = make_jst(2026, 12, 25, 13, 0)
 
     # 現場が誤検出対策でマスタ語句を無効化 ＋ 育成語句を追加
     dictionary.disable_term("LOCAL_FACILITY", "あおばクリニック")
@@ -393,8 +388,11 @@ def test_csv_shift_jis_import_and_signed_update_pack_non_destructive(tmp_path: P
     assert len(logger.fetch_recent(10, action="DICT_PACK_IMPORT")) == 1
 
 
-def test_enable_term_audit_and_clock_anomaly_blocks_dict_transfer(tmp_path: Path) -> None:
-    dictionary, logger, auth, usb = _setup_env(tmp_path)
+def test_enable_term_audit_and_clock_anomaly_blocks_dict_transfer(
+    tmp_path: Path,
+    terminal_factory,
+) -> None:
+    dictionary, logger, auth, usb = _make_dict_env(terminal_factory, tmp_path)
     t_normal = datetime.now(JST)
 
     assert disable_dictionary_term_with_audit(

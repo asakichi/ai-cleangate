@@ -45,49 +45,21 @@ from src.dictionary import LocalDictionary
 from src.ui_components import render_bcp_inspect_card, render_sensitive_export_warning
 
 
-def _jst(year: int, month: int, day: int, hour: int = 10, minute: int = 0) -> datetime:
-    return datetime(year, month, day, hour, minute, 0, tzinfo=JST)
-
-
-def _build_terminal(
+def _make_bcp_terminal(
+    terminal_factory,
     base: Path,
     *,
     plan: str = "standard",
     retention_days: int = 1825,
     create_policy: bool = True,
 ) -> tuple[DataPaths, AuditLogger, AuthStore, LocalDictionary, Path, Path]:
-    paths = DataPaths(base / "DATA")
-    paths.ensure_dirs()
-    cfg_dir = base / "config"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-
-    policy_path = cfg_dir / "plan_policy.json"
-    if create_policy:
-        policy_path.write_text(
-            json.dumps(
-                {
-                    "plan": plan,
-                    "audit_retention_days": retention_days,
-                    "description": f"{plan} ({retention_days}日)",
-                },
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
-
-    seed_path = cfg_dir / "local_dictionary.json"
-    seed_path.write_text(
-        json.dumps(
-            {"description": "初期辞書", "categories": {"LOCAL_FACILITY": ["さくら病院", "あおば医院"]}},
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
+    env = terminal_factory(
+        base,
+        plan=plan,
+        retention_days=retention_days,
+        create_policy=create_policy,
     )
-
-    dictionary = LocalDictionary(paths.dictionary_db, seed_json_path=seed_path)
-    logger = AuditLogger(paths.audit_db, policy_path=policy_path, enforce_clock_guard=True)
-    auth = AuthStore(paths.audit_db)
-    return paths, logger, auth, dictionary, policy_path, seed_path
+    return env.paths, env.logger, env.auth, env.dictionary, env.policy_path, env.seed_path
 
 
 def _craft_malicious_archive(out_path: Path, passphrase: str, tar_builder) -> Path:
@@ -201,14 +173,19 @@ def test_crypto_archive_security_aad_tamper_type_mismatch_and_path_traversal(tmp
         decrypt_archive_to_directory(dos_archive, tmp_path / "out_dos", pw, expected_archive_type="bcp_backup")
 
 
-def test_bcp_backup_and_initial_setup_restore_45days_later_with_policy_protection(tmp_path: Path) -> None:
+def test_bcp_backup_and_initial_setup_restore_45days_later_with_policy_protection(
+    tmp_path: Path,
+    make_jst,
+    terminal_factory,
+) -> None:
     # 故障前端末（標準プラン 5 年）を構築
-    src_paths, src_logger, src_auth, src_dict, src_policy, src_seed = _build_terminal(
+    src_paths, src_logger, src_auth, src_dict, src_policy, src_seed = _make_bcp_terminal(
+        terminal_factory,
         tmp_path / "old_pc",
         plan="standard",
         retention_days=1825,
     )
-    t_init = _jst(2026, 11, 1, 9, 0)
+    t_init = make_jst(2026, 11, 1, 9, 0)
     src_auth.create_initial_admin("admin01", "管理 太郎", "1234", now=t_init)
     src_auth.add_user("emp001", "一般 花子", "operator", "5678", actor_id="admin01", now=t_init)
     src_dict.add_term("LOCAL_ORG", "顧客育成取引先株式会社", added_by="admin01")
@@ -284,7 +261,8 @@ def test_bcp_backup_and_initial_setup_restore_45days_later_with_policy_protectio
     assert discover_usb_bcp_backups(usb_mounts=[usb]) == [exp.archive_path]
 
     # 45 日後に新品代替機（管理者 0 名・既存の plan_policy.json が直販プラン設定）へ初期セットアップ復元
-    new_paths, _, _, _, new_policy, new_seed = _build_terminal(
+    new_paths, _, _, _, new_policy, new_seed = _make_bcp_terminal(
+        terminal_factory,
         tmp_path / "replacement_pc",
         plan="direct",
         retention_days=7,
@@ -324,7 +302,7 @@ def test_bcp_backup_and_initial_setup_restore_45days_later_with_policy_protectio
         paths=new_paths,
         plan_policy_path=new_policy,
         local_dict_path=new_seed,
-        now=_jst(1970, 1, 1, 9, 0),
+        now=make_jst(1970, 1, 1, 9, 0),
     )
     assert bad_clock.ok is False
     assert "過去" in bad_clock.message
@@ -401,7 +379,8 @@ def test_bcp_backup_and_initial_setup_restore_45days_later_with_policy_protectio
     assert second_init.ok is False
 
     # 未存在の plan_policy.json を持つ完全更地端末へ復元した場合はバックアップから復元される（案A②）
-    blank_paths, _, _, _, blank_policy, blank_seed = _build_terminal(
+    blank_paths, _, _, _, blank_policy, blank_seed = _make_bcp_terminal(
+        terminal_factory,
         tmp_path / "blank_pc",
         create_policy=False,
     )
@@ -422,9 +401,16 @@ def test_bcp_backup_and_initial_setup_restore_45days_later_with_policy_protectio
     assert load_plan_policy(blank_policy).plan == "standard"
 
 
-def test_running_terminal_restore_auto_backs_up_and_rejects_tampered_audit_db(tmp_path: Path) -> None:
-    paths, logger, auth, dictionary, policy_path, seed_path = _build_terminal(tmp_path / "prod_pc")
-    t0 = _jst(2026, 12, 10, 9, 0)
+def test_running_terminal_restore_auto_backs_up_and_rejects_tampered_audit_db(
+    tmp_path: Path,
+    make_jst,
+    terminal_factory,
+) -> None:
+    paths, logger, auth, dictionary, policy_path, seed_path = _make_bcp_terminal(
+        terminal_factory,
+        tmp_path / "prod_pc",
+    )
+    t0 = make_jst(2026, 12, 10, 9, 0)
     auth.create_initial_admin("admin01", "管理 太郎", "1234", now=t0)
     dictionary.add_term("LOCAL_ORG", "バックアップ時点の語句", added_by="admin01")
     logger.log_event(
@@ -566,10 +552,15 @@ def test_bcp_ui_xss_escape_and_bundle_whitelist() -> None:
 def test_bcp_restore_clock_guard_on_running_pc_and_partial_failure_rollback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    make_jst,
+    terminal_factory,
 ) -> None:
     """F-1（稼働中未来飛び時の復元ブロック＆LOGIN_FAIL汚染防止）と F-3（2DB途中失敗時の自動ロールバック）を検証."""
-    paths, logger, auth, dictionary, policy_path, seed_path = _build_terminal(tmp_path / "pc")
-    t0 = _jst(2026, 12, 1, 9, 0)
+    paths, logger, auth, dictionary, policy_path, seed_path = _make_bcp_terminal(
+        terminal_factory,
+        tmp_path / "pc",
+    )
+    t0 = make_jst(2026, 12, 1, 9, 0)
     auth.create_initial_admin("admin01", "管理 太郎", "1234", now=t0)
     dictionary.add_term("LOCAL_ORG", "バックアップ前語句", added_by="admin01")
     logger.log_event(

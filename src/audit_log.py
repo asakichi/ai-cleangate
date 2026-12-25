@@ -1,21 +1,45 @@
 """SQLite 監査ログ基盤（追記専用・SHA-256 ハッシュチェーン・保持ローテーション・提出用エクスポート）.
 
 生データ本文は一切記録しない（audit_and_auth_spec.md §1・§4 準拠）。
+ポリシー読込（src/audit_policy.py）・スキーマ/旧 DB 移行（src/audit_migration.py）・
+ハッシュチェーン検証/提出出力（src/audit_verify.py）を統合するファサード兼 AuditLogger 本体。
 """
 
 from __future__ import annotations
 
 from contextlib import closing
-import csv
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-import hashlib
-import io
 import json
 from pathlib import Path
 import sqlite3
 from typing import Any, Callable
 
+from src.audit_migration import (
+    LEGACY_MARKER,
+    create_audit_logs_table_sql,
+    maybe_migrate_legacy_db,
+    migrate_inplace_schema,
+)
+from src.audit_policy import (
+    DEFAULT_PLAN,
+    DEFAULT_RETENTION_DAYS,
+    DIRECT_RETENTION_DAYS,
+    PlanPolicy,
+    load_plan_policy,
+    resolve_export_date_range,
+)
+from src.audit_verify import (
+    AUDIT_CSV_COLUMNS,
+    GENESIS_HASH,
+    AuditExportResult,
+    AuditVerificationResult,
+    ChainIssue,
+    compute_entry_hash,
+    parse_prune_checkpoint,
+    verify_audit_rows,
+    write_audit_export_files,
+)
 from src.common import (
     JST,
     OperatorContext,
@@ -27,17 +51,9 @@ from src.common import (
     now_jst as _now_jst,
     parse_iso as _parse_iso,
     resolve_operator,
-    unique_path as _unique_output_path,
-    write_utf8_lf as _write_utf8_lf,
 )
-from src.config import CLOCK_FUTURE_JUMP_DAYS, PLAN_POLICY_PATH, USB_AUDIT_EXPORT_DIRNAME
+from src.config import CLOCK_FUTURE_JUMP_DAYS, PLAN_POLICY_PATH
 
-GENESIS_HASH = "GENESIS"
-LEGACY_MARKER = "LEGACY"
-
-DEFAULT_PLAN = "standard"
-DEFAULT_RETENTION_DAYS = 1825
-DIRECT_RETENTION_DAYS = 7
 FUTURE_JUMP_GUARD_DAYS = CLOCK_FUTURE_JUMP_DAYS
 
 # 時刻異常発生中であっても管理者ログイン・時刻校正・監査閲覧をデッドロックさせない制御イベント
@@ -94,69 +110,6 @@ class ClockReferenceState:
     oldest_trusted_ts: datetime | None
     last_anomaly_signature: str = ""
 
-# audit_and_auth_spec.md §4.5 の監査提出用 CSV 規定 16 カラム
-AUDIT_CSV_COLUMNS: tuple[str, ...] = (
-    "id",
-    "timestamp",
-    "operator_id",
-    "operator_name",
-    "action",
-    "status",
-    "filename",
-    "input_sha256",
-    "output_sha256",
-    "dictionary_sha256",
-    "entity_counts_json",
-    "recheck_warnings_count",
-    "manual_edited",
-    "note",
-    "prev_hash",
-    "entry_hash",
-)
-
-_PLAN_DESCRIPTIONS: dict[str, str] = {
-    "standard": "標準プラン（5年間保持）",
-    "direct": "直販プラン（7日間ローテーション）",
-}
-
-
-@dataclass(frozen=True)
-class PlanPolicy:
-    """config/plan_policy.json から読み込む監査ログ保持ポリシー（UI 変更不可）."""
-
-    plan: str
-    audit_retention_days: int
-    description: str
-    source_path: Path | None = None
-    fallback_reason: str = ""
-
-    @property
-    def is_fallback(self) -> bool:
-        return bool(self.fallback_reason)
-
-
-@dataclass(frozen=True)
-class ChainIssue:
-    """ハッシュチェーン整合性検証で検出された不整合 1 件."""
-
-    row_id: int
-    reason: str
-
-
-@dataclass(frozen=True)
-class AuditVerificationResult:
-    """全件ハッシュチェーン検証の実行結果."""
-
-    ok: bool
-    total_rows: int
-    verified_rows: int
-    legacy_rows: int
-    tampered_ids: tuple[int, ...]
-    issues: tuple[ChainIssue, ...]
-    pruned_checkpoint_count: int
-    latest_prune_note: str
-    checked_at: str
-
 
 @dataclass(frozen=True)
 class RetentionPruneResult:
@@ -167,124 +120,6 @@ class RetentionPruneResult:
     checkpoint_id: int | None
     skipped_reason: str = ""
     cutoff_timestamp: str = ""
-
-
-@dataclass(frozen=True)
-class AuditExportResult:
-    """監査提出用 USB エクスポート（CSV + 検証レポート TXT）の実行結果."""
-
-    dest_dir: Path
-    csv_path: Path
-    report_path: Path
-    csv_sha256: str
-    exported_count: int
-    date_from: str | None
-    date_to: str | None
-    verification: AuditVerificationResult
-
-
-def compute_entry_hash(prev_hash: str, fields: dict[str, Any]) -> str:
-    """監査レコード全主要フィールド＋prev_hash の正規化 JSON から SHA-256 を算出する."""
-    payload = {
-        "prev_hash": str(prev_hash),
-        "timestamp": str(fields.get("timestamp", "")),
-        "operator_id": str(fields.get("operator_id", "")),
-        "operator_name": str(fields.get("operator_name", "")),
-        "operator_role": str(fields.get("operator_role", "")),
-        "action": str(fields.get("action", "")),
-        "status": str(fields.get("status", "")),
-        "filename": str(fields.get("filename", "")),
-        "input_sha256": str(fields.get("input_sha256", "")),
-        "output_sha256": str(fields.get("output_sha256", "")),
-        "dictionary_sha256": str(fields.get("dictionary_sha256", "")),
-        "entity_counts_json": str(fields.get("entity_counts_json", "{}")),
-        "recheck_warnings_count": int(fields.get("recheck_warnings_count", 0)),
-        "manual_edited": int(fields.get("manual_edited", 0)),
-        "processing_ms": int(fields.get("processing_ms", 0)),
-        "note": str(fields.get("note", "")),
-    }
-    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def load_plan_policy(policy_path: Path = PLAN_POLICY_PATH) -> PlanPolicy:
-    """config/plan_policy.json を読み込む。欠損・破損時は安全側（標準 1825 日）へフォールバックする."""
-    path = Path(policy_path)
-    if not path.is_file():
-        return PlanPolicy(
-            plan=DEFAULT_PLAN,
-            audit_retention_days=DEFAULT_RETENTION_DAYS,
-            description=_PLAN_DESCRIPTIONS[DEFAULT_PLAN],
-            source_path=path,
-            fallback_reason="保持ポリシー設定ファイルが見つからないため既定値（5年間保持）を適用しています。",
-        )
-
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raise ValueError("JSON ルートがオブジェクトではありません。")
-        plan = str(raw.get("plan", "")).strip() or DEFAULT_PLAN
-        days_val = raw.get("audit_retention_days")
-        if isinstance(days_val, bool) or not isinstance(days_val, int) or days_val < 1:
-            raise ValueError("audit_retention_days は 1 以上の整数である必要があります。")
-        desc = str(raw.get("description", "")).strip() or _PLAN_DESCRIPTIONS.get(
-            plan, f"{plan}（{days_val}日間保持）"
-        )
-        return PlanPolicy(
-            plan=plan,
-            audit_retention_days=days_val,
-            description=desc,
-            source_path=path,
-        )
-    except (OSError, ValueError, TypeError) as exc:
-        return PlanPolicy(
-            plan=DEFAULT_PLAN,
-            audit_retention_days=DEFAULT_RETENTION_DAYS,
-            description=_PLAN_DESCRIPTIONS[DEFAULT_PLAN],
-            source_path=path,
-            fallback_reason=f"保持ポリシー設定の読み込みに失敗したため既定値（5年間保持）を適用しています（{exc}）。",
-        )
-
-
-def resolve_export_date_range(
-    preset: str,
-    *,
-    today: date | None = None,
-    custom_from: date | None = None,
-    custom_to: date | None = None,
-) -> tuple[date | None, date | None]:
-    """UI・テスト共通の監査ログ出力期間プリセットを (開始日, 終了日) へ解決する."""
-    ref = today or _now_jst().date()
-    if preset == "all":
-        return None, None
-    if preset == "this_month":
-        return ref.replace(day=1), ref
-    if preset == "last_month":
-        first_this_month = ref.replace(day=1)
-        last_prev = first_this_month - timedelta(days=1)
-        return last_prev.replace(day=1), last_prev
-    if preset == "this_fiscal_year":
-        fy_year = ref.year if ref.month >= 4 else ref.year - 1
-        return date(fy_year, 4, 1), ref
-    if preset == "custom":
-        if custom_from is not None and custom_to is not None and custom_from > custom_to:
-            raise ValueError("開始日は終了日以前の日付を指定してください。")
-        return custom_from, custom_to
-    raise ValueError(f"未対応の期間プリセットです: {preset}")
-
-
-def _parse_prune_checkpoint(note: str) -> dict[str, Any] | None:
-    if not note:
-        return None
-    try:
-        data = json.loads(note)
-    except ValueError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    if "pruned_tail_hash" not in data or "pruned_until_id" not in data:
-        return None
-    return data
 
 
 def _is_valid_time_anchor_row(row: dict[str, Any]) -> bool:
@@ -397,6 +232,7 @@ def detect_clock_anomaly(
 
 # 後方互換エイリアス
 _detect_clock_anomaly = detect_clock_anomaly
+_parse_prune_checkpoint = parse_prune_checkpoint
 
 
 class AuditLogger:
@@ -424,28 +260,7 @@ class AuditLogger:
 
     @staticmethod
     def _create_audit_logs_table_sql(table_name: str = "audit_logs") -> str:
-        return f"""
-            CREATE TABLE IF NOT EXISTS {table_name} (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                operator_id TEXT NOT NULL DEFAULT 'SYSTEM',
-                operator_name TEXT NOT NULL DEFAULT 'システム',
-                operator_role TEXT NOT NULL DEFAULT 'system',
-                action TEXT NOT NULL,
-                status TEXT NOT NULL,
-                filename TEXT NOT NULL DEFAULT '',
-                input_sha256 TEXT NOT NULL DEFAULT '',
-                output_sha256 TEXT NOT NULL DEFAULT '',
-                dictionary_sha256 TEXT NOT NULL DEFAULT '',
-                entity_counts_json TEXT NOT NULL DEFAULT '{{}}',
-                recheck_warnings_count INTEGER NOT NULL DEFAULT 0,
-                manual_edited INTEGER NOT NULL DEFAULT 0,
-                processing_ms INTEGER NOT NULL DEFAULT 0,
-                note TEXT NOT NULL DEFAULT '',
-                prev_hash TEXT NOT NULL,
-                entry_hash TEXT NOT NULL
-            )
-        """
+        return create_audit_logs_table_sql(table_name)
 
     def _init_db(self) -> None:
         with closing(self._connect(manual_tx=True)) as conn:
@@ -466,7 +281,7 @@ class AuditLogger:
                     is not None
                 )
                 if not table_exists:
-                    conn.execute(self._create_audit_logs_table_sql("audit_logs"))
+                    conn.execute(create_audit_logs_table_sql("audit_logs"))
                 else:
                     cols = {
                         str(row["name"])
@@ -481,7 +296,7 @@ class AuditLogger:
                         "entry_hash",
                     }
                     if not required_cols.issubset(cols):
-                        self._migrate_inplace_schema(conn, cols)
+                        migrate_inplace_schema(conn, cols)
 
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(timestamp)"
@@ -491,7 +306,7 @@ class AuditLogger:
                 )
 
                 if self.legacy_db_path is not None:
-                    self._maybe_migrate_legacy_db(conn, self.legacy_db_path)
+                    maybe_migrate_legacy_db(conn, self.db_path, self.legacy_db_path)
 
                 conn.execute("COMMIT")
             except Exception:
@@ -500,178 +315,10 @@ class AuditLogger:
                 raise
 
     def _migrate_inplace_schema(self, conn: sqlite3.Connection, existing_cols: set[str]) -> None:
-        """Step A 以前の旧スキーマ audit_logs を非破壊で新スキーマ（LEGACY 引き継ぎ）へ移行する."""
-        conn.execute("ALTER TABLE audit_logs RENAME TO audit_logs_legacy_tmp")
-        conn.execute(self._create_audit_logs_table_sql("audit_logs"))
-
-        op_id_expr = "COALESCE(operator_id, 'SYSTEM')" if "operator_id" in existing_cols else "'SYSTEM'"
-        op_name_expr = (
-            "COALESCE(operator_name, 'システム')" if "operator_name" in existing_cols else "'システム'"
-        )
-        op_role_expr = (
-            "COALESCE(operator_role, 'system')" if "operator_role" in existing_cols else "'system'"
-        )
-        if "input_sha256" in existing_cols:
-            in_hash_expr = "COALESCE(input_sha256, '')"
-        elif "file_sha256" in existing_cols:
-            in_hash_expr = "COALESCE(file_sha256, '')"
-        else:
-            in_hash_expr = "''"
-
-        out_hash_expr = "COALESCE(output_sha256, '')" if "output_sha256" in existing_cols else "''"
-        dict_hash_expr = (
-            "COALESCE(dictionary_sha256, '')" if "dictionary_sha256" in existing_cols else "''"
-        )
-        manual_expr = "COALESCE(manual_edited, 0)" if "manual_edited" in existing_cols else "0"
-        counts_expr = (
-            "COALESCE(entity_counts_json, '{}')" if "entity_counts_json" in existing_cols else "'{}'"
-        )
-        warn_expr = (
-            "COALESCE(recheck_warnings_count, 0)"
-            if "recheck_warnings_count" in existing_cols
-            else "0"
-        )
-        proc_expr = "COALESCE(processing_ms, 0)" if "processing_ms" in existing_cols else "0"
-        note_expr = "COALESCE(note, '')" if "note" in existing_cols else "''"
-        fname_expr = "COALESCE(filename, '')" if "filename" in existing_cols else "''"
-
-        conn.execute(
-            f"""
-            INSERT INTO audit_logs (
-                id, timestamp, operator_id, operator_name, operator_role,
-                action, status, filename, input_sha256, output_sha256,
-                dictionary_sha256, entity_counts_json, recheck_warnings_count,
-                manual_edited, processing_ms, note, prev_hash, entry_hash
-            )
-            SELECT
-                id, timestamp, {op_id_expr}, {op_name_expr}, {op_role_expr},
-                action, status, {fname_expr}, {in_hash_expr}, {out_hash_expr},
-                {dict_hash_expr}, {counts_expr}, {warn_expr},
-                {manual_expr}, {proc_expr}, {note_expr}, ?, ?
-            FROM audit_logs_legacy_tmp
-            ORDER BY id ASC
-            """,
-            (LEGACY_MARKER, LEGACY_MARKER),
-        )
-        conn.execute("DROP TABLE audit_logs_legacy_tmp")
-        conn.execute(
-            "INSERT OR REPLACE INTO audit_meta (key, value) VALUES ('schema_migrated_at', ?)",
-            (_format_iso(_now_jst()),),
-        )
+        migrate_inplace_schema(conn, existing_cols)
 
     def _maybe_migrate_legacy_db(self, conn: sqlite3.Connection, legacy_path: Path) -> None:
-        """旧 DATA/02_Processing/audit_log.db が存在し未移行の場合、先頭 LEGACY ブロックとしてコピー移行する."""
-        try:
-            if legacy_path.resolve() == self.db_path.resolve():
-                return
-        except OSError:
-            if legacy_path == self.db_path:
-                return
-
-        if not legacy_path.is_file():
-            return
-
-        already = conn.execute(
-            "SELECT value FROM audit_meta WHERE key = 'legacy_db_migrated'"
-        ).fetchone()
-        if already is not None:
-            return
-
-        existing_rows = [
-            dict(r) for r in conn.execute("SELECT * FROM audit_logs ORDER BY id ASC").fetchall()
-        ]
-        # すでにハッシュチェーン行が存在する場合は先頭挿入による ID・チェーン不整合を避けるためスキップ
-        has_chained_rows = any(
-            str(r["prev_hash"]) != LEGACY_MARKER or str(r["entry_hash"]) != LEGACY_MARKER
-            for r in existing_rows
-        )
-        if has_chained_rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO audit_meta (key, value) VALUES ('legacy_db_migrated', ?)",
-                (f"skipped_chained_non_empty:{_format_iso(_now_jst())}",),
-            )
-            return
-
-        with closing(sqlite3.connect(str(legacy_path), timeout=5.0)) as legacy_conn:
-            legacy_conn.row_factory = sqlite3.Row
-            has_table = (
-                legacy_conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_logs'"
-                ).fetchone()
-                is not None
-            )
-            if not has_table:
-                conn.execute(
-                    "INSERT OR REPLACE INTO audit_meta (key, value) VALUES ('legacy_db_migrated', ?)",
-                    (f"empty_source:{_format_iso(_now_jst())}",),
-                )
-                return
-
-            legacy_cols = {
-                str(r["name"]) for r in legacy_conn.execute("PRAGMA table_info(audit_logs)").fetchall()
-            }
-            legacy_rows = legacy_conn.execute("SELECT * FROM audit_logs ORDER BY id ASC").fetchall()
-
-        # 既存行がすべて LEGACY（MVP -> Step A -> Step B 連続移行直後）の場合は旧 DB 行を先頭へ統合する
-        if existing_rows and legacy_rows:
-            conn.execute("DELETE FROM audit_logs")
-
-        def _insert_legacy_dict(row_dict: dict[str, Any], *, from_legacy_db: bool) -> None:
-            if from_legacy_db:
-                raw_in = (
-                    row_dict.get("input_sha256")
-                    if "input_sha256" in legacy_cols
-                    else row_dict.get("file_sha256")
-                )
-            else:
-                raw_in = row_dict.get("input_sha256")
-            conn.execute(
-                """
-                INSERT INTO audit_logs (
-                    timestamp, operator_id, operator_name, operator_role,
-                    action, status, filename, input_sha256, output_sha256,
-                    dictionary_sha256, entity_counts_json, recheck_warnings_count,
-                    manual_edited, processing_ms, note, prev_hash, entry_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    str(row_dict.get("timestamp") or ""),
-                    str(row_dict.get("operator_id") or "SYSTEM"),
-                    str(row_dict.get("operator_name") or "システム"),
-                    str(row_dict.get("operator_role") or "system"),
-                    str(row_dict.get("action") or "LEGACY"),
-                    str(row_dict.get("status") or "INFO"),
-                    str(row_dict.get("filename") or ""),
-                    str(raw_in or ""),
-                    str(row_dict.get("output_sha256") or ""),
-                    str(row_dict.get("dictionary_sha256") or ""),
-                    str(row_dict.get("entity_counts_json") or "{}"),
-                    int(row_dict.get("recheck_warnings_count") or 0),
-                    int(row_dict.get("manual_edited") or 0),
-                    int(row_dict.get("processing_ms") or 0),
-                    str(row_dict.get("note") or ""),
-                    LEGACY_MARKER,
-                    LEGACY_MARKER,
-                ),
-            )
-
-        migrated = 0
-        for row in legacy_rows:
-            _insert_legacy_dict(dict(row), from_legacy_db=True)
-            migrated += 1
-
-        if existing_rows and legacy_rows:
-            for ex_row in existing_rows:
-                _insert_legacy_dict(ex_row, from_legacy_db=False)
-
-        conn.execute(
-            "INSERT OR REPLACE INTO audit_meta (key, value) VALUES ('legacy_db_migrated', ?)",
-            (_format_iso(_now_jst()),),
-        )
-        conn.execute(
-            "INSERT OR REPLACE INTO audit_meta (key, value) VALUES ('legacy_db_migrated_count', ?)",
-            (str(migrated),),
-        )
+        maybe_migrate_legacy_db(conn, self.db_path, legacy_path)
 
     def get_plan_policy(self) -> PlanPolicy:
         """現在の監査ログ保持ポリシー設定を読み込む."""
@@ -875,9 +522,11 @@ class AuditLogger:
     ) -> int | None:
         """同一異常エピソードにつき 1 回だけ CLOCK_ANOMALY を監査ログへ記録する."""
         ts_iso = _format_iso(_now_jst(now))
-        op_id = (operator_id or "SYSTEM").strip() or "SYSTEM"
-        op_name = (operator_name or ("システム" if op_id == "SYSTEM" else op_id)).strip()
-        op_role = (operator_role or "system").strip() or "system"
+        op = resolve_operator(
+            operator_id=operator_id,
+            operator_name=operator_name,
+            operator_role=operator_role,
+        )
         with closing(self._connect(manual_tx=True)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -893,9 +542,9 @@ class AuditLogger:
                     reference_iso=reference_iso,
                     signature=signature,
                     last_signature=last_sig,
-                    operator_id=op_id,
-                    operator_name=op_name,
-                    operator_role=op_role,
+                    operator_id=op.operator_id,
+                    operator_name=op.operator_name,
+                    operator_role=op.operator_role,
                     detail=detail,
                 )
                 conn.execute("COMMIT")
@@ -1253,106 +902,7 @@ class AuditLogger:
         *,
         checked_at: str,
     ) -> AuditVerificationResult:
-        total_rows = len(rows)
-        issues: list[ChainIssue] = []
-        tampered_id_set: set[int] = set()
-
-        def _record_issue(row_id: int, reason: str) -> None:
-            tampered_id_set.add(row_id)
-            issues.append(ChainIssue(row_id=row_id, reason=reason))
-
-        # 1. 先頭の連続する LEGACY 移行ブロックを分離
-        idx = 0
-        while idx < total_rows:
-            r = rows[idx]
-            if r["prev_hash"] == LEGACY_MARKER and r["entry_hash"] == LEGACY_MARKER:
-                idx += 1
-            else:
-                break
-        legacy_rows = idx
-        chain_rows = rows[idx:]
-
-        if not chain_rows:
-            return AuditVerificationResult(
-                ok=True,
-                total_rows=total_rows,
-                verified_rows=0,
-                legacy_rows=legacy_rows,
-                tampered_ids=(),
-                issues=(),
-                pruned_checkpoint_count=0,
-                latest_prune_note="",
-                checked_at=checked_at,
-            )
-
-        # 2. 各チェーン行の entry_hash 再計算と連鎖チェック
-        valid_prune_checkpoints: list[tuple[int, dict[str, Any], str]] = []
-        prev_row: dict[str, Any] | None = None
-
-        for pos, row in enumerate(chain_rows):
-            rid = int(row["id"])
-            if row["prev_hash"] == LEGACY_MARKER or row["entry_hash"] == LEGACY_MARKER:
-                _record_issue(rid, "チェーン開始後に LEGACY マーカーが混入しています。")
-                prev_row = row
-                continue
-
-            expected_hash = compute_entry_hash(str(row["prev_hash"]), row)
-            row_hash_valid = expected_hash == str(row["entry_hash"])
-            if not row_hash_valid:
-                _record_issue(rid, "entry_hash が再計算値と一致しません（レコード内容の改変疑い）。")
-
-            if pos > 0 and prev_row is not None:
-                if str(row["prev_hash"]) != str(prev_row["entry_hash"]):
-                    _record_issue(
-                        rid,
-                        "prev_hash が直前行の entry_hash と一致しません（途中行の削除または挿入疑い）。",
-                    )
-
-            if row["action"] == "RETENTION_PRUNE" and row_hash_valid:
-                cp = _parse_prune_checkpoint(str(row["note"]))
-                if cp is not None:
-                    valid_prune_checkpoints.append((rid, cp, str(row["note"])))
-
-            prev_row = row
-
-        # 3. チェーン先頭行の起点検証（GENESIS または正規 RETENTION_PRUNE チェックポイント）
-        first_row = chain_rows[0]
-        first_id = int(first_row["id"])
-        first_prev = str(first_row["prev_hash"])
-
-        latest_prune_note = valid_prune_checkpoints[-1][2] if valid_prune_checkpoints else ""
-
-        if first_prev != GENESIS_HASH:
-            matched_checkpoint = False
-            if valid_prune_checkpoints:
-                # 最新の有効な RETENTION_PRUNE チェックポイントと照合
-                _, latest_cp, _ = valid_prune_checkpoints[-1]
-                cp_tail = str(latest_cp.get("pruned_tail_hash", ""))
-                try:
-                    cp_until_id = int(latest_cp.get("pruned_until_id", -1))
-                except (TypeError, ValueError):
-                    cp_until_id = -1
-                if cp_tail == first_prev and cp_until_id < first_id:
-                    matched_checkpoint = True
-
-            if not matched_checkpoint:
-                _record_issue(
-                    first_id,
-                    "先頭行の prev_hash が GENESIS または正規の RETENTION_PRUNE チェックポイントと一致しません（先頭行の欠損疑い）。",
-                )
-
-        tampered_ids = tuple(sorted(tampered_id_set))
-        return AuditVerificationResult(
-            ok=len(tampered_ids) == 0,
-            total_rows=total_rows,
-            verified_rows=len(chain_rows),
-            legacy_rows=legacy_rows,
-            tampered_ids=tampered_ids,
-            issues=tuple(issues),
-            pruned_checkpoint_count=len(valid_prune_checkpoints),
-            latest_prune_note=latest_prune_note,
-            checked_at=checked_at,
-        )
+        return verify_audit_rows(rows, checked_at=checked_at)
 
     def verify_chain(
         self,
@@ -1371,7 +921,7 @@ class AuditLogger:
                 for r in conn.execute("SELECT * FROM audit_logs ORDER BY id ASC").fetchall()
             ]
 
-        result = self._verify_rows(rows, checked_at=checked_at)
+        result = verify_audit_rows(rows, checked_at=checked_at)
 
         if record_audit:
             note_parts = [
@@ -1425,7 +975,7 @@ class AuditLogger:
                     )
 
                 # 安全弁①: 既存チェーンに不整合がある場合は証拠保全のため削除しない
-                pre_verify = self._verify_rows(rows, checked_at=_format_iso(now_dt))
+                pre_verify = verify_audit_rows(rows, checked_at=_format_iso(now_dt))
                 if not pre_verify.ok:
                     conn.execute("COMMIT")
                     return RetentionPruneResult(
@@ -1592,158 +1142,58 @@ class AuditLogger:
                 for r in conn.execute("SELECT * FROM audit_logs ORDER BY id ASC").fetchall()
             ]
 
-        verification = self._verify_rows(all_rows, checked_at=_format_iso(now_dt))
-        if date_from is None and date_to is None:
-            rows = all_rows
-        else:
-            rows = []
-            for item in all_rows:
-                dt = _parse_iso(str(item.get("timestamp", "")))
-                if dt is None:
-                    continue
-                d = dt.date()
-                if date_from is not None and d < date_from:
-                    continue
-                if date_to is not None and d > date_to:
-                    continue
-                rows.append(item)
-        prune_rows = [r for r in all_rows if r.get("action") == "RETENTION_PRUNE"]
-
-        # ファイル名の日付レンジ決定
-        today_compact = now_dt.strftime("%Y%m%d")
-        if date_from is not None:
-            start_compact = date_from.strftime("%Y%m%d")
-        elif rows and _parse_iso(str(rows[0].get("timestamp", ""))) is not None:
-            start_compact = _parse_iso(str(rows[0]["timestamp"])).strftime("%Y%m%d")  # type: ignore[union-attr]
-        else:
-            start_compact = today_compact
-
-        if date_to is not None:
-            end_compact = date_to.strftime("%Y%m%d")
-        elif rows and _parse_iso(str(rows[-1].get("timestamp", ""))) is not None:
-            end_compact = _parse_iso(str(rows[-1]["timestamp"])).strftime("%Y%m%d")  # type: ignore[union-attr]
-        else:
-            end_compact = today_compact
-
-        dest_dir = Path(usb_mount) / USB_AUDIT_EXPORT_DIRNAME
-        dest_dir.mkdir(parents=True, exist_ok=True)
-
-        csv_path = _unique_output_path(dest_dir, f"audit_log_{start_compact}_{end_compact}", ".csv")
-        report_path = _unique_output_path(dest_dir, f"audit_verify_report_{today_compact}", ".txt")
-
-        # 1. CSV 生成（UTF-8 with BOM 既定・LF 改行）
-        csv_buf = io.StringIO()
-        writer = csv.writer(csv_buf, lineterminator="\n")
-        writer.writerow(AUDIT_CSV_COLUMNS)
-        for row in rows:
-            writer.writerow([row.get(col, "") for col in AUDIT_CSV_COLUMNS])
-        csv_bytes = csv_buf.getvalue().encode(csv_encoding)
-        csv_path.write_bytes(csv_bytes)
-        csv_sha256 = compute_bytes_sha256(csv_bytes)
-
-        # 2. 改ざん検証レポート TXT 生成（audit_and_auth_spec.md §4.5 全要件）
-        clock_anomalies = [r for r in rows if r.get("action") == "CLOCK_ANOMALY"]
-        time_adjusts = [r for r in rows if r.get("action") == "TIME_ADJUST"]
-
-        period_label = (
-            f"{date_from.isoformat() if date_from else '指定なし'} ～ "
-            f"{date_to.isoformat() if date_to else '指定なし'}"
-        )
-        verdict_line = (
-            "PASS: 改ざん検知 0 件"
-            if verification.ok
-            else f"FAIL: 改ざん検知 {len(verification.tampered_ids)} 件 (該当 ID: {', '.join(str(i) for i in verification.tampered_ids)})"
+        result, export_note = write_audit_export_files(
+            usb_mount=usb_mount,
+            all_rows=all_rows,
+            now_dt=now_dt,
+            operator_id=operator_id,
+            operator_name=operator_name,
+            date_from=date_from,
+            date_to=date_to,
+            active_policy=active_policy,
+            csv_encoding=csv_encoding,
         )
 
-        lines: list[str] = [
-            "========================================================================",
-            "AI CleanGate 監査ログ整合性検証レポート",
-            "========================================================================",
-            f"検証・出力日時       : {_format_iso(now_dt)}",
-            f"出力実行管理者       : {operator_name} ({operator_id})",
-            f"出力対象期間         : {period_label}",
-            f"出力レコード件数     : {len(rows)} 件",
-            "",
-            "[1. 全件ハッシュチェーン整合性検証結果]",
-            f"判定                 : {verdict_line}",
-            f"DB 総レコード件数    : {verification.total_rows} 件",
-            f"チェーン検証対象     : {verification.verified_rows} 件",
-            f"レガシー移行レコード : {verification.legacy_rows} 件",
-        ]
-        if verification.issues:
-            lines.append("検出された不整合詳細 :")
-            for issue in verification.issues:
-                lines.append(f"  - ID={issue.row_id}: {issue.reason}")
-
-        lines.extend(
-            [
-                "",
-                "[2. 保持ポリシーおよびローテーション履歴]",
-                f"適用プラン           : {active_policy.plan} ({active_policy.description})",
-                f"保持期間             : {active_policy.audit_retention_days} 日間",
-                f"RETENTION_PRUNE 履歴 : {'あり' if prune_rows else 'なし'} ({len(prune_rows)} 件)",
-            ]
-        )
-        if active_policy.is_fallback:
-            lines.append(f"設定ファイル注意     : {active_policy.fallback_reason}")
-        for pr in prune_rows[-10:]:
-            lines.append(f"  - ID={pr['id']} [{pr['timestamp']}] {pr['note']}")
-
-        lines.extend(
-            [
-                "",
-                "[3. 対象期間内の時刻異常・時刻校正履歴]",
-                f"CLOCK_ANOMALY（時刻異常）件数 : {len(clock_anomalies)} 件",
-            ]
-        )
-        for ca in clock_anomalies:
-            lines.append(
-                f"  - ID={ca['id']} [{ca['timestamp']}] operator={ca['operator_id']} status={ca['status']} note={ca['note']}"
-            )
-        lines.append(f"TIME_ADJUST（時刻校正）件数   : {len(time_adjusts)} 件")
-        for ta in time_adjusts:
-            lines.append(
-                f"  - ID={ta['id']} [{ta['timestamp']}] operator={ta['operator_id']} status={ta['status']} note={ta['note']}"
-            )
-
-        lines.extend(
-            [
-                "",
-                "[4. 同梱 CSV ファイル整合性情報]",
-                f"CSV ファイル名       : {csv_path.name}",
-                f"CSV SHA-256          : {csv_sha256}",
-                f"CSV 文字コード       : {csv_encoding}",
-                "========================================================================",
-                "",
-            ]
-        )
-        _write_utf8_lf(report_path, "\n".join(lines))
-
-        # 3. エクスポート実行自体を監査ログへ記録
-        export_note = (
-            f"period={start_compact}_{end_compact}; count={len(rows)}; "
-            f"csv={csv_path.name}; report={report_path.name}; "
-            f"verify_ok={int(verification.ok)}; csv_sha256={csv_sha256}"
-        )
+        # エクスポート実行自体を監査ログへ記録
         self.log_event(
             action="AUDIT_EXPORT",
-            status="PASS" if verification.ok else "WARN",
-            filename=csv_path.name,
-            output_sha256=csv_sha256,
+            status="PASS" if result.verification.ok else "WARN",
+            filename=result.csv_path.name,
+            output_sha256=result.csv_sha256,
             note=export_note,
             operator_id=operator_id,
             operator_name=operator_name,
             operator_role=operator_role,
             timestamp=now_dt,
         )
+        return result
 
-        return AuditExportResult(
-            dest_dir=dest_dir,
-            csv_path=csv_path,
-            report_path=report_path,
-            csv_sha256=csv_sha256,
-            exported_count=len(rows),
-            date_from=date_from.isoformat() if date_from else None,
-            date_to=date_to.isoformat() if date_to else None,
-            verification=verification,
-        )
+
+__all__ = [
+    "AUDIT_CSV_COLUMNS",
+    "CLOCK_GUARD_BYPASS_ACTIONS",
+    "CLOCK_UNTRUSTED_MARKER",
+    "DEFAULT_PLAN",
+    "DEFAULT_RETENTION_DAYS",
+    "DIRECT_RETENTION_DAYS",
+    "FUTURE_JUMP_GUARD_DAYS",
+    "GENESIS_HASH",
+    "JST",
+    "LEGACY_MARKER",
+    "AuditExportResult",
+    "AuditLogger",
+    "AuditVerificationResult",
+    "ChainIssue",
+    "ClockAnomalyError",
+    "ClockReferenceState",
+    "PlanPolicy",
+    "RetentionPruneResult",
+    "compute_bytes_sha256",
+    "compute_entry_hash",
+    "compute_sha256",
+    "compute_text_sha256",
+    "detect_clock_anomaly",
+    "load_plan_policy",
+    "resolve_export_date_range",
+    "verify_audit_rows",
+]

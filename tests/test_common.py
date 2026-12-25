@@ -42,18 +42,14 @@ from src.pipeline import finalize_and_export_to_usb, ingest_uploaded_file
 import src.ui_components as ui_components
 
 
-def _jst(year: int, month: int, day: int, hour: int = 10, minute: int = 0, second: int = 0) -> datetime:
-    return datetime(year, month, day, hour, minute, second, tzinfo=JST)
-
-
-def test_common_time_operator_hash_and_io_helpers(tmp_path: Path) -> None:
+def test_common_time_operator_hash_and_io_helpers(tmp_path: Path, make_jst) -> None:
     """時刻・操作者コンテキスト・SQLite・ハッシュ・サイドカー・一意パス・USB探索の共通基盤を検証."""
     naive = datetime(2026, 12, 25, 10, 0, 0)
     utc_dt = datetime(2026, 12, 25, 1, 0, 0, tzinfo=timezone.utc)
     assert format_iso(now_jst(naive)) == "2026-12-25T10:00:00+09:00"
     assert format_iso(now_jst(utc_dt)) == "2026-12-25T10:00:00+09:00"
-    assert parse_iso("2026-12-25T10:00:00+09:00") == _jst(2026, 12, 25, 10, 0, 0)
-    assert parse_iso("2026-12-25T10:00:00") == _jst(2026, 12, 25, 10, 0, 0)
+    assert parse_iso("2026-12-25T10:00:00+09:00") == make_jst(2026, 12, 25, 10, 0, 0)
+    assert parse_iso("2026-12-25T10:00:00") == make_jst(2026, 12, 25, 10, 0, 0)
     assert parse_iso("not-a-timestamp") is None
     assert parse_iso("") is None
 
@@ -111,13 +107,13 @@ def test_common_time_operator_hash_and_io_helpers(tmp_path: Path) -> None:
     assert found == [f_a, f_b]
 
 
-def test_verify_admin_reauth_unifies_locked_sec_and_permission_guard(tmp_path: Path) -> None:
+def test_verify_admin_reauth_unifies_locked_sec_and_permission_guard(tmp_path: Path, make_jst) -> None:
     """管理者 PIN 再認証共通化：権限違反遮断およびロックアウト時の locked_sec 記録統一を検証."""
     db_path = tmp_path / "audit.db"
     auth = AuthStore(db_path)
     logger = AuditLogger(db_path, enforce_clock_guard=False)
 
-    t0 = _jst(2026, 12, 25, 10, 0, 0)
+    t0 = make_jst(2026, 12, 25, 10, 0, 0)
     auth.create_initial_admin("admin01", "管理 太郎", "1234", now=t0)
     auth.add_user("op01", "一般 花子", "operator", "5678", actor_id="admin01", now=t0)
 
@@ -154,22 +150,22 @@ def test_verify_admin_reauth_unifies_locked_sec_and_permission_guard(tmp_path: P
     assert logs[0]["operator_name"] == "管理 太郎"
 
 
-def test_sql_clock_reference_matches_full_row_scan_and_handles_fallback(tmp_path: Path) -> None:
+def test_sql_clock_reference_matches_full_row_scan_and_handles_fallback(tmp_path: Path, make_jst) -> None:
     """SQL 集約版 _read_clock_reference_in_tx が Python 全行走査と完全一致し、破損時も安全フォールバックすることを検証."""
     db_path = tmp_path / "audit.db"
     logger = AuditLogger(db_path, enforce_clock_guard=False)
 
     # 1. 未来誤設定ログ → 巻き戻し TIME_ADJUST アンカー → 通常ログ → 非信頼行・CLOCK_ANOMALY 混在
-    logger.log_event(action="LOGIN_OK", status="PASS", timestamp=_jst(2027, 5, 1, 10, 0, 0))
-    logger.log_event(action="CLOCK_ANOMALY", status="BLOCKED", timestamp=_jst(2020, 1, 1, 0, 0, 0))
-    logger.log_event(action="TIME_ADJUST", status="ERROR", timestamp=_jst(2028, 1, 1, 0, 0, 0))
-    logger.log_event(action="TIME_ADJUST", status="PASS", timestamp=_jst(2026, 12, 25, 9, 0, 0))
-    logger.log_event(action="ANONYMIZE", status="PASS", timestamp=_jst(2026, 12, 25, 10, 30, 0))
+    logger.log_event(action="LOGIN_OK", status="PASS", timestamp=make_jst(2027, 5, 1, 10, 0, 0))
+    logger.log_event(action="CLOCK_ANOMALY", status="BLOCKED", timestamp=make_jst(2020, 1, 1, 0, 0, 0))
+    logger.log_event(action="TIME_ADJUST", status="ERROR", timestamp=make_jst(2028, 1, 1, 0, 0, 0))
+    logger.log_event(action="TIME_ADJUST", status="PASS", timestamp=make_jst(2026, 12, 25, 9, 0, 0))
+    logger.log_event(action="ANONYMIZE", status="PASS", timestamp=make_jst(2026, 12, 25, 10, 30, 0))
     logger.log_event(
         action="LOGIN_OK",
         status="PASS",
         note=CLOCK_UNTRUSTED_MARKER,
-        timestamp=_jst(2029, 1, 1, 0, 0, 0),
+        timestamp=make_jst(2029, 1, 1, 0, 0, 0),
     )
 
     sql_ref = logger.get_clock_reference_state()
@@ -178,11 +174,11 @@ def test_sql_clock_reference_matches_full_row_scan_and_handles_fallback(tmp_path
         rows = [dict(r) for r in conn.execute("SELECT id, timestamp, action, status, note FROM audit_logs ORDER BY id ASC").fetchall()]
     py_ref = _compute_clock_reference_from_rows(rows)
 
-    assert sql_ref.trusted_latest_ts == py_ref.trusted_latest_ts == _jst(2026, 12, 25, 10, 30, 0)
+    assert sql_ref.trusted_latest_ts == py_ref.trusted_latest_ts == make_jst(2026, 12, 25, 10, 30, 0)
     assert sql_ref.latest_anchor_id == py_ref.latest_anchor_id
-    assert sql_ref.latest_check_or_adjust_ts == py_ref.latest_check_or_adjust_ts == _jst(2026, 12, 25, 9, 0, 0)
+    assert sql_ref.latest_check_or_adjust_ts == py_ref.latest_check_or_adjust_ts == make_jst(2026, 12, 25, 9, 0, 0)
     assert sql_ref.latest_check_or_adjust_action == "TIME_ADJUST"
-    assert sql_ref.oldest_trusted_ts == py_ref.oldest_trusted_ts == _jst(2026, 12, 25, 9, 0, 0)
+    assert sql_ref.oldest_trusted_ts == py_ref.oldest_trusted_ts == make_jst(2026, 12, 25, 9, 0, 0)
 
     # 2. 不正タイムスタンプ文字列が DB へ混入しても安全フォールバックで破損行をスキップ
     with closing(sqlite3.connect(str(db_path))) as conn:
@@ -199,7 +195,7 @@ def test_sql_clock_reference_matches_full_row_scan_and_handles_fallback(tmp_path
         conn.commit()
 
     fallback_ref = logger.get_clock_reference_state()
-    assert fallback_ref.trusted_latest_ts == _jst(2026, 12, 25, 10, 30, 0)
+    assert fallback_ref.trusted_latest_ts == make_jst(2026, 12, 25, 10, 30, 0)
 
 
 def test_finalize_export_scans_usb_once_for_multiple_files(
@@ -254,6 +250,7 @@ def test_finalize_export_scans_usb_once_for_multiple_files(
 def test_bcp_rollback_failure_is_reported_not_silenced(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    make_jst,
 ) -> None:
     """BCP 復元失敗時に自動ロールバックも失敗した場合、エラー内容と退避先が返却メッセージへ明示されることを検証."""
     paths = DataPaths(tmp_path / "DATA")
@@ -263,7 +260,7 @@ def test_bcp_rollback_failure_is_reported_not_silenced(
     policy = tmp_path / "plan_policy.json"
     policy.write_text('{"plan":"standard","audit_retention_days":1825}', encoding="utf-8")
 
-    t0 = _jst(2026, 12, 25, 10, 0, 0)
+    t0 = make_jst(2026, 12, 25, 10, 0, 0)
     auth = AuthStore(paths.audit_db)
     auth.create_initial_admin("admin01", "管理 太郎", "1234", now=t0)
     logger = AuditLogger(paths.audit_db, policy_path=policy, enforce_clock_guard=False)

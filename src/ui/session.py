@@ -1,0 +1,215 @@
+"""AI CleanGate UI セッション管理・リソースキャッシュ・無操作自動ロック."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import inspect
+import time
+from typing import Any, Callable
+
+import streamlit as st
+
+from src.anonymizer import JapaneseAnonymizer
+from src.audit_log import AuditLogger
+from src.auth import AppSettings, AuthStore, AuthUser, is_session_idle_expired
+from src.clock_guard import ClockGuard, find_release_floor
+from src.config import (
+    AUDIT_DB_PATH,
+    CLOCK_HELPER_PATH,
+    DICTIONARY_DB_PATH,
+    LEGACY_AUDIT_DB_PATH,
+    LOCAL_DICT_PATH,
+    LOCAL_RELEASE_INFO_PATH,
+    PLAN_POLICY_PATH,
+)
+
+IDLE_WATCH_INTERVAL_SECONDS = 15
+
+
+@st.cache_resource
+def get_anonymizer() -> JapaneseAnonymizer:
+    return JapaneseAnonymizer(DICTIONARY_DB_PATH, use_presidio=True, seed_json_path=LOCAL_DICT_PATH)
+
+
+def _release_floor_provider() -> tuple[datetime | None, str]:
+    info = find_release_floor(local_release_info=LOCAL_RELEASE_INFO_PATH)
+    if info is None:
+        return None, ""
+    return info.built_at, info.label
+
+
+@st.cache_resource
+def get_logger() -> AuditLogger:
+    return AuditLogger(
+        AUDIT_DB_PATH,
+        legacy_db_path=LEGACY_AUDIT_DB_PATH,
+        policy_path=PLAN_POLICY_PATH,
+        enforce_clock_guard=True,
+        release_floor_provider=_release_floor_provider,
+    )
+
+
+@st.cache_resource
+def get_clock_guard() -> ClockGuard:
+    return ClockGuard(
+        get_logger(),
+        helper_path=CLOCK_HELPER_PATH,
+        local_release_info=LOCAL_RELEASE_INFO_PATH,
+    )
+
+
+@st.cache_resource
+def run_daily_audit_maintenance(jst_date_key: str) -> bool:
+    """起動時および JST 日付跨ぎ時（1 日 1 回）に保持期間ローテーション（安全弁付き）を実行する."""
+    _ = jst_date_key
+    logger = get_logger()
+    logger.prune_expired_logs()
+    return True
+
+
+@st.cache_resource
+def get_auth_store() -> AuthStore:
+    return AuthStore(AUDIT_DB_PATH)
+
+
+def init_session_defaults() -> None:
+    st.session_state.setdefault("uploader_nonce", 0)
+    st.session_state.setdefault("show_add_uploader", False)
+    st.session_state.setdefault("active_detail_id", None)
+    st.session_state.setdefault("show_settings", False)
+    st.session_state.setdefault("settings_focus_clock", False)
+    st.session_state.setdefault("settings_focus_bcp", False)
+    st.session_state.setdefault("auth_user", None)
+    st.session_state.setdefault("last_activity_ts", None)
+
+
+def rerun_app() -> None:
+    if "scope" in inspect.signature(st.rerun).parameters:
+        st.rerun(scope="app")
+    else:
+        st.rerun()
+
+
+def clear_auth_session(*, notice: str = "") -> None:
+    """認証セッションおよび画面一時状態のみを消去する（未保存ファイルは保持）."""
+    st.session_state["auth_user"] = None
+    st.session_state["last_activity_ts"] = None
+    st.session_state["active_detail_id"] = None
+    st.session_state["show_settings"] = False
+    st.session_state["settings_focus_clock"] = False
+    st.session_state["settings_focus_bcp"] = False
+    st.session_state["show_add_uploader"] = False
+    st.session_state.pop("completed_info", None)
+    st.session_state.pop("pending_download", None)
+    st.session_state.pop("last_audit_verify", None)
+    st.session_state.pop("bcp_inspect_result", None)
+    st.session_state.pop("init_bcp_inspect", None)
+    st.session_state.pop("dict_flash_success", None)
+    st.session_state.pop("bcp_flash_success", None)
+    st.session_state.pop("clock_flash_success", None)
+    if notice:
+        st.session_state["auth_notice"] = notice
+
+
+def logout_and_lock(
+    logger: AuditLogger,
+    *,
+    action: str = "LOGOUT",
+    note: str = "",
+    notice: str = "ロックしました。",
+    full_app_rerun: bool = False,
+) -> None:
+    user: AuthUser | None = st.session_state.get("auth_user")
+    if user is not None:
+        logger.log_event(
+            action=action,
+            status="INFO",
+            note=note,
+            operator_id=user.operator_id,
+            operator_name=user.display_name,
+            operator_role=user.role,
+        )
+    clear_auth_session(notice=notice)
+    if full_app_rerun:
+        rerun_app()
+    else:
+        st.rerun()
+
+
+@st.fragment(run_every=IDLE_WATCH_INTERVAL_SECONDS)
+def idle_lock_watcher(timeout_minutes: int) -> None:
+    """無操作タイムアウトを定期監視し、超過時のみ全画面を自動ロックする（last_activity_ts は更新しない）."""
+    user: AuthUser | None = st.session_state.get("auth_user")
+    last_ts = st.session_state.get("last_activity_ts")
+    if user is None or last_ts is None:
+        return
+    if is_session_idle_expired(float(last_ts), timeout_minutes):
+        logout_and_lock(
+            get_logger(),
+            action="AUTO_LOCK",
+            note=f"timeout_min={timeout_minutes}; trigger=watcher",
+            notice=f"一定時間（{timeout_minutes}分）操作がなかったため、自動的にロックしました。",
+            full_app_rerun=True,
+        )
+
+
+def validate_active_session(
+    auth_store: AuthStore,
+    logger: AuditLogger,
+    app_settings: AppSettings,
+) -> tuple[AuthUser | None, bool]:
+    """ログイン済みセッションの有効性・無操作タイムアウトをサーバー側検証し (有効ユーザー, ロック済フラグ) を返す."""
+    current_user: AuthUser | None = st.session_state.get("auth_user")
+    if current_user is None:
+        return None, False
+
+    fresh_user = auth_store.get_user(current_user.operator_id)
+    if fresh_user is None or not fresh_user.is_active:
+        logout_and_lock(
+            logger,
+            action="LOGOUT",
+            note="account_disabled",
+            notice="アカウントが無効化されたためロックしました。",
+        )
+        return None, True
+
+    st.session_state["auth_user"] = fresh_user
+    last_ts = st.session_state.get("last_activity_ts")
+    if last_ts is not None and is_session_idle_expired(
+        float(last_ts),
+        app_settings.idle_timeout_minutes,
+    ):
+        logout_and_lock(
+            logger,
+            action="AUTO_LOCK",
+            note=f"timeout_min={app_settings.idle_timeout_minutes}; trigger=request",
+            notice=f"一定時間（{app_settings.idle_timeout_minutes}分）操作がなかったため、自動的にロックしました。",
+        )
+        return None, True
+
+    st.session_state["last_activity_ts"] = time.time()
+    return fresh_user, False
+
+
+def close_detail_dialog() -> None:
+    st.session_state["active_detail_id"] = None
+
+
+def close_settings_dialog() -> None:
+    st.session_state["show_settings"] = False
+    st.session_state["settings_focus_clock"] = False
+    st.session_state["settings_focus_bcp"] = False
+
+
+def reset_runtime_after_bcp_restore(*, notice: str) -> None:
+    """BCP 復元直後にキャッシュ（辞書 Trie / Logger）とセッション状態を完全にリフレッシュする."""
+    st.cache_resource.clear()
+    clear_auth_session(notice=notice)
+
+
+def dialog_kwargs(on_dismiss: Callable[[], None]) -> dict[str, Any]:
+    """Streamlit バージョン差を吸収しつつ width='large' と on_dismiss を組み立てる."""
+    kwargs: dict[str, Any] = {"width": "large"}
+    if "on_dismiss" in inspect.signature(st.dialog).parameters:
+        kwargs["on_dismiss"] = on_dismiss
+    return kwargs

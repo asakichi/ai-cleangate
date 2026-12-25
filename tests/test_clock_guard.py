@@ -38,25 +38,11 @@ from src.ui_components import (
 )
 
 
-def _jst(year: int, month: int, day: int, hour: int = 9, minute: int = 0, second: int = 0) -> datetime:
-    return datetime(year, month, day, hour, minute, second, tzinfo=JST)
-
-
-def _setup_stores(tmp_path: Path, *, enforce_clock_guard: bool = True) -> tuple[AuditLogger, AuthStore]:
-    db_path = tmp_path / "DATA" / "db" / "audit.db"
-    logger = AuditLogger(db_path, enforce_clock_guard=enforce_clock_guard)
-    auth = AuthStore(db_path)
-    t0 = _jst(2026, 12, 1, 9, 0, 0)
-    auth.create_initial_admin("admin01", "管理 太郎", "1234", now=t0)
-    auth.add_user("emp001", "一般 花子", "operator", "5678", actor_id="admin01", now=t0)
-    return logger, auth
-
-
-def test_normal_clock_and_empty_db(tmp_path: Path) -> None:
-    logger, _ = _setup_stores(tmp_path)
+def test_normal_clock_and_empty_db(tmp_path: Path, make_jst, stores_factory) -> None:
+    logger, _ = stores_factory(tmp_path)
     guard = ClockGuard(logger, local_release_info=None)
 
-    st_empty = guard.evaluate(now=_jst(2026, 12, 1, 9, 0, 0), usb_mounts=[])
+    st_empty = guard.evaluate(now=make_jst(2026, 12, 1, 9, 0, 0), usb_mounts=[])
     assert st_empty.ok is True
     assert st_empty.anomaly_kind == ""
     assert st_empty.reminder_due is False
@@ -68,15 +54,15 @@ def test_normal_clock_and_empty_db(tmp_path: Path) -> None:
         operator_id="emp001",
         operator_name="一般 花子",
         operator_role="operator",
-        timestamp=_jst(2026, 12, 1, 10, 0, 0),
+        timestamp=make_jst(2026, 12, 1, 10, 0, 0),
     )
-    st_ok = guard.evaluate(now=_jst(2026, 12, 1, 10, 5, 0), usb_mounts=[])
+    st_ok = guard.evaluate(now=make_jst(2026, 12, 1, 10, 5, 0), usb_mounts=[])
     assert st_ok.ok is True
-    assert st_ok.trusted_latest == _jst(2026, 12, 1, 10, 0, 0)
+    assert st_ok.trusted_latest == make_jst(2026, 12, 1, 10, 0, 0)
 
 
-def test_rollback_detection_deduplication_and_time_check_blocked(tmp_path: Path) -> None:
-    logger, _ = _setup_stores(tmp_path)
+def test_rollback_detection_deduplication_and_time_check_blocked(tmp_path: Path, make_jst, stores_factory) -> None:
+    logger, _ = stores_factory(tmp_path)
     guard = ClockGuard(logger, local_release_info=None)
 
     logger.log_event(
@@ -86,11 +72,11 @@ def test_rollback_detection_deduplication_and_time_check_blocked(tmp_path: Path)
         operator_id="emp001",
         operator_name="一般 花子",
         operator_role="operator",
-        timestamp=_jst(2026, 12, 25, 14, 0, 0),
+        timestamp=make_jst(2026, 12, 25, 14, 0, 0),
     )
 
     # CMOS 電池切れによる 1970 年リセット
-    t_dead = _jst(1970, 1, 1, 9, 0, 0)
+    t_dead = make_jst(1970, 1, 1, 9, 0, 0)
     st1 = guard.evaluate(now=t_dead, usb_mounts=[], record_anomaly=True)
     assert st1.ok is False
     assert st1.anomaly_kind == "rollback"
@@ -114,11 +100,11 @@ def test_rollback_detection_deduplication_and_time_check_blocked(tmp_path: Path)
         )
 
 
-def test_future_jump_persists_across_login_and_resolves_by_time_check(tmp_path: Path) -> None:
-    logger, _ = _setup_stores(tmp_path)
+def test_future_jump_persists_across_login_and_resolves_by_time_check(tmp_path: Path, make_jst, stores_factory) -> None:
+    logger, _ = stores_factory(tmp_path)
     guard = ClockGuard(logger, local_release_info=None)
 
-    t0 = _jst(2026, 12, 1, 10, 0, 0)
+    t0 = make_jst(2026, 12, 1, 10, 0, 0)
     logger.log_event(
         action="ANONYMIZE",
         status="PASS",
@@ -182,8 +168,8 @@ def test_future_jump_persists_across_login_and_resolves_by_time_check(tmp_path: 
     assert st_after.last_check_or_adjust_action == "TIME_CHECK"
 
 
-def test_release_info_floor_usb_and_local_copy(tmp_path: Path) -> None:
-    logger, _ = _setup_stores(tmp_path)
+def test_release_info_floor_usb_and_local_copy(tmp_path: Path, make_jst, stores_factory) -> None:
+    logger, _ = stores_factory(tmp_path)
     usb_dir = tmp_path / "usb_drive"
     (usb_dir / "UPDATE").mkdir(parents=True)
     usb_info = usb_dir / "UPDATE" / "RELEASE_INFO.txt"
@@ -201,28 +187,28 @@ def test_release_info_floor_usb_and_local_copy(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    assert parse_release_info_built_at(usb_info) == _jst(2026, 12, 25, 14, 17, 14)
+    assert parse_release_info_built_at(usb_info) == make_jst(2026, 12, 25, 14, 17, 14)
 
     # USB とローカル両方ある場合は新しい方（USB）が優先される
     floor_both = find_release_floor(usb_mounts=[usb_dir], local_release_info=local_info)
     assert floor_both is not None
     assert floor_both.source_kind == "usb"
-    assert floor_both.built_at == _jst(2026, 12, 25, 14, 17, 14)
+    assert floor_both.built_at == make_jst(2026, 12, 25, 14, 17, 14)
 
     # USB 抜去後でもローカル控えにより初回空 DB で電池切れを検知できる（案A②）
     guard = ClockGuard(logger, local_release_info=local_info)
-    st_local_fail = guard.evaluate(now=_jst(2026, 12, 19, 23, 59, 59), usb_mounts=[])
+    st_local_fail = guard.evaluate(now=make_jst(2026, 12, 19, 23, 59, 59), usb_mounts=[])
     assert st_local_fail.ok is False
     assert st_local_fail.anomaly_kind == "release_floor"
     assert st_local_fail.can_resolve_by_time_check is False
 
     # 作成日時以降であれば正常
-    st_ok = guard.evaluate(now=_jst(2026, 12, 26, 9, 0, 0), usb_mounts=[usb_dir])
+    st_ok = guard.evaluate(now=make_jst(2026, 12, 26, 9, 0, 0), usb_mounts=[usb_dir])
     assert st_ok.ok is True
 
 
-def test_time_adjust_reauth_reason_rules_and_micro_rollback(tmp_path: Path) -> None:
-    logger, auth = _setup_stores(tmp_path)
+def test_time_adjust_reauth_reason_rules_and_micro_rollback(tmp_path: Path, make_jst, stores_factory) -> None:
+    logger, auth = stores_factory(tmp_path)
     calls: list[str] = []
 
     def fake_helper_ok(target_str: str) -> tuple[bool, str]:
@@ -234,7 +220,7 @@ def test_time_adjust_reauth_reason_rules_and_micro_rollback(tmp_path: Path) -> N
 
     guard = ClockGuard(logger, local_release_info=local_info, helper_executor=fake_helper_ok)
 
-    t_fast = _jst(2026, 12, 25, 14, 5, 0)
+    t_fast = make_jst(2026, 12, 25, 14, 5, 0)
     logger.log_event(
         action="ANONYMIZE",
         status="PASS",
@@ -248,7 +234,7 @@ def test_time_adjust_reauth_reason_rules_and_micro_rollback(tmp_path: Path) -> N
     # 1. 一般担当者は拒否
     with pytest.raises(PermissionError):
         guard.adjust_system_clock(
-            target_dt=_jst(2026, 12, 25, 14, 4, 30),
+            target_dt=make_jst(2026, 12, 25, 14, 4, 30),
             admin_pin="5678",
             auth_store=auth,
             operator_id="emp001",
@@ -261,7 +247,7 @@ def test_time_adjust_reauth_reason_rules_and_micro_rollback(tmp_path: Path) -> N
 
     # 2. 管理者 PIN 再認証失敗（案A①）→ ヘルパー未実行＆LOGIN_FAIL 記録
     bad_pin = guard.adjust_system_clock(
-        target_dt=_jst(2026, 12, 25, 14, 4, 30),
+        target_dt=make_jst(2026, 12, 25, 14, 4, 30),
         admin_pin="9999",
         auth_store=auth,
         operator_id="admin01",
@@ -283,7 +269,7 @@ def test_time_adjust_reauth_reason_rules_and_micro_rollback(tmp_path: Path) -> N
     assert requires_adjust_reason(86401) is True
 
     missing_reason = guard.adjust_system_clock(
-        target_dt=_jst(2026, 12, 25, 14, 3, 0),
+        target_dt=make_jst(2026, 12, 25, 14, 3, 0),
         admin_pin="1234",
         auth_store=auth,
         operator_id="admin01",
@@ -299,7 +285,7 @@ def test_time_adjust_reauth_reason_rules_and_micro_rollback(tmp_path: Path) -> N
 
     # 4. リリース下限より過去への設定は拒否
     before_floor = guard.adjust_system_clock(
-        target_dt=_jst(2026, 11, 30, 12, 0, 0),
+        target_dt=make_jst(2026, 11, 30, 12, 0, 0),
         admin_pin="1234",
         auth_store=auth,
         operator_id="admin01",
@@ -315,7 +301,7 @@ def test_time_adjust_reauth_reason_rules_and_micro_rollback(tmp_path: Path) -> N
 
     # 5. 微小戻し（-30秒）は理由なしでも成功し、直後の評価で誤ロックしないこと
     ok_micro = guard.adjust_system_clock(
-        target_dt=_jst(2026, 12, 25, 14, 4, 30),
+        target_dt=make_jst(2026, 12, 25, 14, 4, 30),
         admin_pin="1234",
         auth_store=auth,
         operator_id="admin01",
@@ -328,20 +314,20 @@ def test_time_adjust_reauth_reason_rules_and_micro_rollback(tmp_path: Path) -> N
     assert ok_micro.delta_seconds == -30
     assert calls == ["2026-12-25 14:04:30"]
 
-    st_after_micro = guard.evaluate(now=_jst(2026, 12, 25, 14, 4, 31), usb_mounts=[])
+    st_after_micro = guard.evaluate(now=make_jst(2026, 12, 25, 14, 4, 31), usb_mounts=[])
     assert st_after_micro.ok is True
-    assert st_after_micro.trusted_latest == _jst(2026, 12, 25, 14, 4, 30)
+    assert st_after_micro.trusted_latest == make_jst(2026, 12, 25, 14, 4, 30)
 
     # 6. 大幅な戻し（-5分）も理由ありなら成功し、監査ログに before/after/delta_sec/reason が残る
     ok_reason = guard.adjust_system_clock(
-        target_dt=_jst(2026, 12, 25, 13, 59, 30),
+        target_dt=make_jst(2026, 12, 25, 13, 59, 30),
         admin_pin="1234",
         auth_store=auth,
         operator_id="admin01",
         operator_name="管理 太郎",
         operator_role="admin",
         reason="RTC進みズレ補正",
-        now=_jst(2026, 12, 25, 14, 4, 30),
+        now=make_jst(2026, 12, 25, 14, 4, 30),
         usb_mounts=[],
     )
     assert ok_reason.ok is True
@@ -349,12 +335,12 @@ def test_time_adjust_reauth_reason_rules_and_micro_rollback(tmp_path: Path) -> N
     adj_rows = logger.fetch_recent(5, action="TIME_ADJUST")
     assert "delta_sec=-300" in adj_rows[0]["note"]
     assert "reason=RTC進みズレ補正" in adj_rows[0]["note"]
-    assert guard.evaluate(now=_jst(2026, 12, 25, 13, 59, 35), usb_mounts=[]).ok is True
+    assert guard.evaluate(now=make_jst(2026, 12, 25, 13, 59, 35), usb_mounts=[]).ok is True
 
 
-def test_failed_time_adjust_does_not_clear_anomaly_and_recovery_preserves_chain(tmp_path: Path) -> None:
-    logger, auth = _setup_stores(tmp_path)
-    t_normal = _jst(2026, 12, 25, 14, 0, 0)
+def test_failed_time_adjust_does_not_clear_anomaly_and_recovery_preserves_chain(tmp_path: Path, make_jst, stores_factory) -> None:
+    logger, auth = stores_factory(tmp_path)
+    t_normal = make_jst(2026, 12, 25, 14, 0, 0)
     logger.log_event(
         action="ANONYMIZE",
         status="PASS",
@@ -365,7 +351,7 @@ def test_failed_time_adjust_does_not_clear_anomaly_and_recovery_preserves_chain(
         timestamp=t_normal,
     )
 
-    t_dead = _jst(1970, 1, 1, 9, 0, 0)
+    t_dead = make_jst(1970, 1, 1, 9, 0, 0)
     guard_fail = ClockGuard(
         logger,
         local_release_info=None,
@@ -375,7 +361,7 @@ def test_failed_time_adjust_does_not_clear_anomaly_and_recovery_preserves_chain(
 
     # ヘルパー失敗時は ERROR を記録するが異常ブロックは解除されない
     res_fail = guard_fail.adjust_system_clock(
-        target_dt=_jst(2026, 12, 25, 14, 30, 0),
+        target_dt=make_jst(2026, 12, 25, 14, 30, 0),
         admin_pin="1234",
         auth_store=auth,
         operator_id="admin01",
@@ -394,7 +380,7 @@ def test_failed_time_adjust_does_not_clear_anomaly_and_recovery_preserves_chain(
         local_release_info=None,
         helper_executor=lambda _: (True, "OK"),
     )
-    t_recovered = _jst(2026, 12, 25, 14, 30, 0)
+    t_recovered = make_jst(2026, 12, 25, 14, 30, 0)
     res_ok = guard_ok.adjust_system_clock(
         target_dt=t_recovered,
         admin_pin="1234",
@@ -506,9 +492,9 @@ def test_pre_write_and_pipeline_block_on_clock_anomaly(tmp_path: Path) -> None:
     assert "新規クリニック" not in local_dict.categories.get("LOCAL_FACILITY", [])
 
 
-def test_auth_lockout_survives_clock_rollback_without_56_year_deadlock(tmp_path: Path) -> None:
-    _, auth = _setup_stores(tmp_path)
-    t_lock = _jst(2026, 12, 25, 14, 0, 0)
+def test_auth_lockout_survives_clock_rollback_without_56_year_deadlock(tmp_path: Path, make_jst, stores_factory) -> None:
+    _, auth = stores_factory(tmp_path)
+    t_lock = make_jst(2026, 12, 25, 14, 0, 0)
 
     # 5 回連続失敗させて 60 秒ロックアウトを発動
     for _ in range(5):
@@ -522,7 +508,7 @@ def test_auth_lockout_survives_clock_rollback_without_56_year_deadlock(tmp_path:
     assert res_still.locked_remaining_seconds == 30
 
     # CMOS 電池切れで 1970 年へ戻った場合、管理者が時刻校正のためログイン可能であること
-    t_1970 = _jst(1970, 1, 1, 9, 0, 0)
+    t_1970 = make_jst(1970, 1, 1, 9, 0, 0)
     assert auth.get_terminal_lock_remaining(now=t_1970) == 0
     res_recover = auth.authenticate("admin01", "1234", now=t_1970)
     assert res_recover.ok is True
@@ -586,13 +572,13 @@ def test_format_delta_ui_helpers_and_packaging_integrity() -> None:
     assert '"tests/test_clock_guard.py"' in bundle_text
 
 
-def test_direct_plan_7day_rotation_preserves_30day_reminder(tmp_path: Path) -> None:
+def test_direct_plan_7day_rotation_preserves_30day_reminder(tmp_path: Path, make_jst, stores_factory) -> None:
     """直販プラン（7日ローテーション）で過去の TIME_CHECK が削除されても 30 日点検リマインドが発動すること."""
-    logger, _ = _setup_stores(tmp_path)
+    logger, _ = stores_factory(tmp_path)
     guard = ClockGuard(logger, local_release_info=None)
     direct_policy = PlanPolicy(plan="direct", audit_retention_days=7, description="直販プラン（7日間保持）")
 
-    t0 = _jst(2026, 10, 1, 9, 0, 0)
+    t0 = make_jst(2026, 10, 1, 9, 0, 0)
     guard.record_time_check(
         operator_id="admin01",
         operator_name="管理 太郎",
@@ -624,9 +610,9 @@ def test_direct_plan_7day_rotation_preserves_30day_reminder(tmp_path: Path) -> N
     assert st_day30.last_check_or_adjust == t0
 
 
-def test_prune_preserves_recent_1970_incident_rows_until_subsequent_trusted_row_expires(tmp_path: Path) -> None:
+def test_prune_preserves_recent_1970_incident_rows_until_subsequent_trusted_row_expires(tmp_path: Path, make_jst, stores_factory) -> None:
     """初回電池切れ（1970年）の CLOCK_ANOMALY が翌日のローテーションで誤削除されないこと."""
-    logger, auth = _setup_stores(tmp_path)
+    logger, auth = stores_factory(tmp_path)
     local_info = tmp_path / "RELEASE_INFO.txt"
     local_info.write_text("Built At : 2026-12-20 09:00:00 +09:00\n", encoding="utf-8")
     guard = ClockGuard(
@@ -636,7 +622,7 @@ def test_prune_preserves_recent_1970_incident_rows_until_subsequent_trusted_row_
     )
 
     # 空 DB で 1970 年リセット検知 → 管理者ログイン → 2026-12-25 へ復旧
-    t_dead = _jst(1970, 1, 1, 9, 0, 0)
+    t_dead = make_jst(1970, 1, 1, 9, 0, 0)
     assert guard.evaluate(now=t_dead, usb_mounts=[], record_anomaly=True).ok is False
     logger.log_event(
         action="LOGIN_OK",
@@ -646,7 +632,7 @@ def test_prune_preserves_recent_1970_incident_rows_until_subsequent_trusted_row_
         operator_role="admin",
         timestamp=t_dead + timedelta(seconds=5),
     )
-    t_fix = _jst(2026, 12, 25, 14, 0, 0)
+    t_fix = make_jst(2026, 12, 25, 14, 0, 0)
     res = guard.adjust_system_clock(
         target_dt=t_fix,
         admin_pin="1234",
@@ -683,12 +669,12 @@ def test_prune_preserves_recent_1970_incident_rows_until_subsequent_trusted_row_
     assert logger.verify_chain(record_audit=False).ok is True
 
 
-def test_defense_in_depth_db_role_discard_guard_and_safe_date_clamp(tmp_path: Path) -> None:
+def test_defense_in_depth_db_role_discard_guard_and_safe_date_clamp(tmp_path: Path, make_jst, stores_factory) -> None:
     """DB 実ロール再確認・discard_pending_items ガード・1970/2099 年時の安全な日付既定値クランプを検証."""
     from datetime import date
     from app import _resolve_safe_clock_input_date
 
-    logger, auth = _setup_stores(tmp_path)
+    logger, auth = stores_factory(tmp_path)
     calls: list[str] = []
     guard = ClockGuard(
         logger,
@@ -699,19 +685,19 @@ def test_defense_in_depth_db_role_discard_guard_and_safe_date_clamp(tmp_path: Pa
     # 呼び出し側が operator_role="admin" を偽装しても、emp001 の DB ロールが operator なので拒否される
     with pytest.raises(PermissionError):
         guard.adjust_system_clock(
-            target_dt=_jst(2026, 12, 25, 14, 0, 0),
+            target_dt=make_jst(2026, 12, 25, 14, 0, 0),
             admin_pin="5678",
             auth_store=auth,
             operator_id="emp001",
             operator_name="一般 花子",
             operator_role="admin",
-            now=_jst(2026, 12, 25, 14, 0, 10),
+            now=make_jst(2026, 12, 25, 14, 0, 10),
             usb_mounts=[],
         )
     assert calls == []
 
     # 1970 年 / 2105 年時の日付既定値クランプ（st.date_input デッドロック防止）
-    t_ref = _jst(2026, 12, 25, 14, 0, 0)
+    t_ref = make_jst(2026, 12, 25, 14, 0, 0)
     logger.log_event(
         action="ANONYMIZE",
         status="PASS",
@@ -722,7 +708,7 @@ def test_defense_in_depth_db_role_discard_guard_and_safe_date_clamp(tmp_path: Pa
         timestamp=t_ref,
         enforce_clock_guard=False,
     )
-    st_1970 = guard.evaluate(now=_jst(1970, 1, 1, 9, 0, 0), usb_mounts=[], record_anomaly=False)
+    st_1970 = guard.evaluate(now=make_jst(1970, 1, 1, 9, 0, 0), usb_mounts=[], record_anomaly=False)
     assert _resolve_safe_clock_input_date(date(1970, 1, 1), st_1970) == date(2026, 12, 25)
     assert _resolve_safe_clock_input_date(date(2105, 5, 1), st_1970) == date(2026, 12, 25)
 
