@@ -140,6 +140,8 @@ $releasePaths = @(
     "tests/test_auth.py",
     "tests/test_audit_log.py",
     "tests/test_clock_guard.py",
+    "tests/test_dict_transfer.py",
+    "tests/test_bcp_backup.py",
     "tests/sample_data/sample_01_consultation.txt",
     "tests/sample_data/sample_02_report.csv",
     "tests/sample_data/sample_03_interview.xlsx",

@@ -6,6 +6,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
+import hmac
 import json
 from pathlib import Path
 import re
@@ -525,6 +526,7 @@ class LocalDictionary:
         imported_by: str = "SYSTEM",
         expected_sha256: str | None = None,
         verify_sidecar_sha256: bool = True,
+        require_sha256: bool = False,
     ) -> PackImportResult:
         """署名付き更新辞書パック（vendor_master / option_pack）を顧客育成資産 100% 非破壊でマージする."""
         if not self.is_sqlite:
@@ -534,21 +536,28 @@ class LocalDictionary:
             raw_bytes = pack_source.read_bytes()
             actual_sha256 = _sha256_bytes(raw_bytes)
             if expected_sha256 is not None:
-                if actual_sha256.lower() != expected_sha256.strip().lower():
+                if not hmac.compare_digest(actual_sha256.lower(), expected_sha256.strip().lower()):
                     raise ValueError("辞書パックの SHA-256 が期待値と一致しません（破損または改ざんの疑い）。")
-            elif verify_sidecar_sha256:
+            elif verify_sidecar_sha256 or require_sha256:
                 sidecar = Path(f"{pack_source}.sha256")
                 if sidecar.is_file():
                     sidecar_hash = _parse_sidecar_sha256(sidecar)
-                    if actual_sha256.lower() != sidecar_hash:
+                    if not hmac.compare_digest(actual_sha256.lower(), sidecar_hash):
                         raise ValueError("辞書パックの SHA-256 が .sha256 ファイルと一致しません。")
+                elif require_sha256:
+                    raise ValueError(
+                        f"署名検証用の .sha256 ファイルが見つかりません（{sidecar.name} を同じフォルダに配置してください）。"
+                    )
             payload: dict[str, Any] = json.loads(raw_bytes.decode("utf-8"))
         else:
             payload = pack_source
             canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             actual_sha256 = _sha256_bytes(canonical.encode("utf-8"))
-            if expected_sha256 is not None and actual_sha256.lower() != expected_sha256.strip().lower():
-                raise ValueError("辞書パックの SHA-256 が期待値と一致しません。")
+            if expected_sha256 is not None:
+                if not hmac.compare_digest(actual_sha256.lower(), expected_sha256.strip().lower()):
+                    raise ValueError("辞書パックの SHA-256 が期待値と一致しません。")
+            elif require_sha256:
+                raise ValueError("署名付き辞書パック取込には expected_sha256 の指定が必須です。")
 
         pack_id = str(payload.get("pack_id", "")).strip()
         pack_name = str(payload.get("pack_name", pack_id)).strip() or pack_id

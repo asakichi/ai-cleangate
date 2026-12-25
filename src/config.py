@@ -28,6 +28,12 @@ SUPPORTED_EXTENSIONS = {".txt", ".csv", ".docx", ".xlsx", ".pdf"}
 USB_OUTPUT_DIRNAME = "安全化済み"
 USB_ERROR_DIRNAME = "要確認_隔離"
 USB_AUDIT_EXPORT_DIRNAME = "監査ログ_出力"
+USB_DICT_EXPORT_DIRNAME = "辞書_出力"
+USB_BACKUP_EXPORT_DIRNAME = "バックアップ_出力"
+
+# 暗号化バックアップ・任意暗号化辞書のパスフレーズ長規定（案A①: 最低 12 文字以上）
+MIN_PASSPHRASE_LENGTH = 12
+MAX_PASSPHRASE_LENGTH = 256
 
 # 無操作自動ロック時間（分：既定 3 分、管理者が 1〜10 分で変更可）
 IDLE_TIMEOUT_DEFAULT_MINUTES = 3
@@ -85,6 +91,10 @@ class DataPaths:
     @property
     def audit_db(self) -> Path:
         return self.db_dir / "audit.db"
+
+    @property
+    def pre_restore_backup_dir(self) -> Path:
+        return self.db_dir / "_pre_restore_backups"
 
     @property
     def legacy_audit_db(self) -> Path:

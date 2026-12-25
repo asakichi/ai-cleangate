@@ -6,6 +6,9 @@ from datetime import date, datetime
 import html
 import inspect
 import io
+from pathlib import Path
+import sqlite3
+import tempfile
 import time
 import zipfile
 from typing import Any, Callable
@@ -29,6 +32,13 @@ from src.auth import (
     has_permission,
     is_session_idle_expired,
 )
+from src.bcp_backup import (
+    BcpInspectResult,
+    create_bcp_backup,
+    discover_usb_bcp_backups,
+    inspect_bcp_backup,
+    restore_bcp_backup,
+)
 from src.clock_guard import (
     ClockGuard,
     ClockStatus,
@@ -48,12 +58,22 @@ from src.config import (
     LEGACY_AUDIT_DB_PATH,
     LOCAL_DICT_PATH,
     LOCAL_RELEASE_INFO_PATH,
+    MIN_PASSPHRASE_LENGTH,
     PLAN_POLICY_PATH,
     SUPPORTED_EXTENSIONS,
     USB_AUDIT_EXPORT_DIRNAME,
+    USB_BACKUP_EXPORT_DIRNAME,
+    USB_DICT_EXPORT_DIRNAME,
     USB_OUTPUT_DIRNAME,
     ensure_data_dirs,
     find_usb_mounts,
+)
+from src.dict_transfer import (
+    discover_usb_custom_dictionaries,
+    discover_usb_dictionary_packs,
+    export_dictionary_to_usb,
+    import_custom_dictionary_file,
+    import_signed_dictionary_pack,
 )
 from src.network_status import NetworkStatus, check_network_status
 from src.pipeline import (
@@ -61,6 +81,7 @@ from src.pipeline import (
     clear_error_files,
     disable_dictionary_term_with_audit,
     discard_pending_items,
+    enable_dictionary_term_with_audit,
     export_quarantined_to_usb_root,
     finalize_and_collect_downloads,
     finalize_and_export_to_usb,
@@ -81,6 +102,7 @@ from src.ui_components import (
     render_audit_policy_card,
     render_audit_verify_banner,
     render_auth_hero,
+    render_bcp_inspect_card,
     render_clock_anomaly_banner,
     render_clock_reminder_banner,
     render_clock_status_card,
@@ -94,6 +116,7 @@ from src.ui_components import (
     render_network_badge,
     render_network_warning_banner,
     render_pending_owner_guard_card,
+    render_sensitive_export_warning,
     render_status_badge,
 )
 
@@ -151,6 +174,7 @@ def _init_session_defaults() -> None:
     st.session_state.setdefault("active_detail_id", None)
     st.session_state.setdefault("show_settings", False)
     st.session_state.setdefault("settings_focus_clock", False)
+    st.session_state.setdefault("settings_focus_bcp", False)
     st.session_state.setdefault("auth_user", None)
     st.session_state.setdefault("last_activity_ts", None)
 
@@ -169,10 +193,17 @@ def _clear_auth_session(*, notice: str = "") -> None:
     st.session_state["active_detail_id"] = None
     st.session_state["show_settings"] = False
     st.session_state["settings_focus_clock"] = False
+    st.session_state["settings_focus_bcp"] = False
     st.session_state["show_add_uploader"] = False
     st.session_state.pop("completed_info", None)
     st.session_state.pop("pending_download", None)
     st.session_state.pop("last_audit_verify", None)
+    st.session_state.pop("bcp_inspect_result", None)
+    st.session_state.pop("init_bcp_inspect", None)
+    st.session_state.pop("dict_custom_usb_pass", None)
+    st.session_state.pop("dict_flash_success", None)
+    st.session_state.pop("bcp_flash_success", None)
+    st.session_state.pop("clock_flash_success", None)
     if notice:
         st.session_state["auth_notice"] = notice
 
@@ -234,6 +265,13 @@ def _close_detail_dialog() -> None:
 def _close_settings_dialog() -> None:
     st.session_state["show_settings"] = False
     st.session_state["settings_focus_clock"] = False
+    st.session_state["settings_focus_bcp"] = False
+
+
+def _reset_runtime_after_bcp_restore(*, notice: str) -> None:
+    """BCP 復元直後にキャッシュ（辞書 Trie / Logger）とセッション状態を完全にリフレッシュする."""
+    st.cache_resource.clear()
+    _clear_auth_session(notice=notice)
 
 
 def _dialog_kwargs(on_dismiss: Callable[[], None]) -> dict[str, Any]:
@@ -458,11 +496,16 @@ def _render_dictionary_settings_tab(
     logger: AuditLogger,
     current_user: AuthUser,
     *,
+    auth_store: AuthStore | None = None,
     clock_blocked: bool = False,
 ) -> None:
-    """地元辞書の閲覧・追加・削除（論理無効化）。語句本文は監査ログへ平文保存しない."""
+    """地元辞書の閲覧・追加・削除（論理無効化）・再有効化および管理者専用エクスポート／マージ取込."""
+    dict_flash = st.session_state.pop("dict_flash_success", None)
+    if dict_flash:
+        st.success(str(dict_flash))
+
     if clock_blocked:
-        st.error("時刻異常を検知中のため、辞書の追加・削除は一時停止しています。")
+        st.error("時刻異常を検知中のため、辞書の追加・削除・出力・取込は一時停止しています。")
 
     categories = anonymizer.dictionary.categories
     for cat, terms in categories.items():
@@ -496,7 +539,7 @@ def _render_dictionary_settings_tab(
                 st.error(str(exc))
                 return
             if added:
-                st.success(f"追加しました：{new_term.strip()}")
+                st.session_state["dict_flash_success"] = f"追加しました：{new_term.strip()}"
                 st.rerun()
             else:
                 st.warning("空文字、またはすでに登録済みの語句です。")
@@ -526,10 +569,290 @@ def _render_dictionary_settings_tab(
                 st.error(str(exc))
                 return
             if disabled:
-                st.success("選択した語句を削除しました。")
+                st.session_state["dict_flash_success"] = "選択した語句を削除（無効化）しました。"
                 st.rerun()
             else:
                 st.warning("対象の語句はすでに削除されています。")
+
+    # 無効化済み語句の再有効化（誤検出除外の見直し用）
+    inactive_terms = [
+        row for row in anonymizer.dictionary.list_terms(include_inactive=True) if int(row.get("is_active", 1)) == 0
+    ]
+    if inactive_terms:
+        with st.expander(f"無効化済みの語句を確認・再有効化（{len(inactive_terms)}件）"):
+            inact_options = [(str(r["category"]), str(r["term"])) for r in inactive_terms]
+            picked_inact = st.selectbox(
+                "再有効化する語句",
+                options=inact_options,
+                format_func=lambda pair: f"[{pair[0]}] {pair[1]}",
+                key="dict_reenable_select",
+            )
+            if st.button(
+                "選択した語句を再有効化",
+                key="dict_reenable_btn",
+                disabled=clock_blocked,
+                use_container_width=True,
+            ):
+                try:
+                    enabled = enable_dictionary_term_with_audit(
+                        anonymizer.dictionary,
+                        picked_inact[0],
+                        picked_inact[1],
+                        logger,
+                        **_operator_kwargs(current_user),
+                    )
+                except ClockAnomalyError as exc:
+                    st.error(str(exc))
+                    return
+                if enabled:
+                    st.session_state["dict_flash_success"] = f"再有効化しました：{picked_inact[1]}"
+                    st.rerun()
+
+    # 管理者専用：育成辞書の持ち出し・更新辞書 USB 安全マージ・他拠点辞書マージ（§8.4）
+    if auth_store is not None and has_permission(current_user.role, "manage_dictionary_transfer"):
+        st.divider()
+        st.markdown("**管理者専用：育成辞書のエクスポート・安全マージ取込**")
+
+        # 1. 棚卸し・拠点展開用エクスポート（USB:/辞書_出力/）
+        with st.expander(f"📤 育成辞書を USB へエクスポート（USB / {USB_DICT_EXPORT_DIRNAME}）"):
+            st.markdown(
+                render_sensitive_export_warning(
+                    "機密情報の持ち出し注意",
+                    "育成辞書には職員名・取引先名等の機密情報が含まれるため、組織承認済みの暗号化 USB のみを使用してください。",
+                ),
+                unsafe_allow_html=True,
+            )
+            exp_scope = st.selectbox(
+                "出力対象",
+                options=["user_custom", "all_active"],
+                format_func=lambda s: "お客様育成辞書のみ（user_custom）" if s == "user_custom" else "有効な全辞書（マスタ＋育成）",
+                key="dict_exp_scope",
+            )
+            exp_encrypt = st.toggle(
+                "パスフレーズで暗号化アーカイブ（.cgdict）として出力する",
+                value=False,
+                key="dict_exp_encrypt_toggle",
+            )
+            usb_mounts = find_usb_mounts()
+            target_usb: Path | None = None
+            if len(usb_mounts) == 1:
+                target_usb = usb_mounts[0]
+                st.caption(f"出力先：{target_usb.name or str(target_usb)} / {USB_DICT_EXPORT_DIRNAME}")
+            elif len(usb_mounts) > 1:
+                target_usb = st.selectbox(
+                    "出力先 USB",
+                    options=usb_mounts,
+                    format_func=lambda p: p.name or str(p),
+                    key="dict_exp_usb_select",
+                )
+            else:
+                st.caption("書き込み可能な USB メモリを接続してください。")
+
+            with st.form("admin_dict_export_form", clear_on_submit=True):
+                exp_pass1 = ""
+                exp_pass2 = ""
+                if exp_encrypt:
+                    ep1, ep2 = st.columns(2)
+                    with ep1:
+                        exp_pass1 = st.text_input(
+                            f"暗号化パスフレーズ（{MIN_PASSPHRASE_LENGTH}文字以上）",
+                            type="password",
+                        )
+                    with ep2:
+                        exp_pass2 = st.text_input("暗号化パスフレーズ（確認）", type="password")
+                consent_ok = st.checkbox(
+                    "組織承認済みの暗号化 USB を使用し、機密情報の取り扱いに同意します",
+                    value=False,
+                )
+                reauth_pin = st.text_input(
+                    "管理者 PIN 再認証（4〜6桁数字・必須）",
+                    type="password",
+                    max_chars=6,
+                )
+                exp_submitted = st.form_submit_button(
+                    f"USB（{USB_DICT_EXPORT_DIRNAME}）へエクスポート",
+                    type="primary",
+                    disabled=clock_blocked or (target_usb is None),
+                    use_container_width=True,
+                )
+
+            if exp_submitted and target_usb is not None:
+                if exp_encrypt and exp_pass1 != exp_pass2:
+                    st.error("確認用の暗号化パスフレーズが一致しません。")
+                else:
+                    try:
+                        exp_res = export_dictionary_to_usb(
+                            anonymizer.dictionary,
+                            target_usb,
+                            logger,
+                            auth_store,
+                            scope=exp_scope,
+                            consent_confirmed=consent_ok,
+                            admin_pin=reauth_pin,
+                            encrypt=exp_encrypt,
+                            passphrase=exp_pass1,
+                            **_operator_kwargs(current_user),
+                        )
+                        if exp_res.ok:
+                            st.session_state["dict_flash_success"] = exp_res.message
+                            st.rerun()
+                        else:
+                            st.error(exp_res.message)
+                    except (PermissionError, ClockAnomalyError, OSError) as exc:
+                        st.error(str(exc))
+
+        # 2. 更新辞書 USB（月額サービス／買い切りオプション）ワンクリック安全マージ
+        with st.expander("📥 更新辞書 USB パックをワンクリック安全マージ（署名 .sha256 必須）"):
+            st.caption("※お客様育成語句（user_custom）や誤検出除外（無効化）設定は一切上書き・復活させません。")
+            detected_packs = discover_usb_dictionary_packs()
+            if detected_packs:
+                pack_map = {str(p.path): p for p in detected_packs}
+                picked_pack_key = st.selectbox(
+                    "USB 内で検出された更新辞書パック",
+                    options=list(pack_map.keys()),
+                    format_func=lambda k: (
+                        f"{pack_map[k].pack_name}（v{pack_map[k].version} / {pack_map[k].term_count}語 / {pack_map[k].path.name}）"
+                    ),
+                    key="dict_pack_usb_select",
+                )
+                if st.button(
+                    "選択した更新辞書パックを安全マージ取込",
+                    type="primary",
+                    disabled=clock_blocked,
+                    use_container_width=True,
+                    key="dict_pack_usb_import_btn",
+                ):
+                    try:
+                        imp_res = import_signed_dictionary_pack(
+                            anonymizer.dictionary,
+                            pack_map[picked_pack_key].path,
+                            logger,
+                            auth_store=auth_store,
+                            **_operator_kwargs(current_user),
+                        )
+                        if imp_res.ok:
+                            st.session_state["dict_flash_success"] = imp_res.message
+                            st.rerun()
+                        else:
+                            st.error(imp_res.message)
+                    except (PermissionError, ClockAnomalyError) as exc:
+                        st.error(str(exc))
+            else:
+                st.caption("USB 内に署名付き更新辞書パック（.json ＋ .json.sha256）は検出されませんでした。")
+
+            st.markdown("**またはファイルを選択して取込（.json ＋ .sha256 必須）**")
+            up_pack = st.file_uploader("更新辞書パック (.json)", type=["json"], key="dict_pack_file_up")
+            up_sha = st.file_uploader("署名チェックサム (.sha256)", type=["sha256", "txt"], key="dict_pack_sha_up")
+            if st.button(
+                "アップロードした更新辞書パックを取り込む",
+                disabled=clock_blocked or (up_pack is None) or (up_sha is None),
+                use_container_width=True,
+                key="dict_pack_upload_btn",
+            ):
+                assert up_pack is not None and up_sha is not None
+                with tempfile.TemporaryDirectory(prefix="cleangate_pack_up_") as tmp_str:
+                    tmp_dir = Path(tmp_str)
+                    safe_pack_name = Path(up_pack.name).name or "update_pack.json"
+                    pack_file = tmp_dir / safe_pack_name
+                    pack_file.write_bytes(up_pack.getvalue())
+                    Path(f"{pack_file}.sha256").write_bytes(up_sha.getvalue())
+                    try:
+                        imp_res = import_signed_dictionary_pack(
+                            anonymizer.dictionary,
+                            pack_file,
+                            logger,
+                            auth_store=auth_store,
+                            **_operator_kwargs(current_user),
+                        )
+                        if imp_res.ok:
+                            st.session_state["dict_flash_success"] = imp_res.message
+                            st.rerun()
+                        else:
+                            st.error(imp_res.message)
+                    except (PermissionError, ClockAnomalyError) as exc:
+                        st.error(str(exc))
+
+        # 3. 他拠点辞書（JSON / CSV / 暗号化 .cgdict）のマージ取込 ＆ パック履歴
+        with st.expander("🔄 他拠点辞書（JSON / CSV / .cgdict）マージ取込 ＆ 取込履歴"):
+            usb_dict_files = discover_usb_custom_dictionaries()
+            if usb_dict_files:
+                with st.form("admin_dict_custom_usb_form", clear_on_submit=True):
+                    picked_custom = st.selectbox(
+                        "USB 内の辞書ファイル",
+                        options=usb_dict_files,
+                        format_func=lambda p: f"{p.parent.name}/{p.name}",
+                    )
+                    custom_pass = st.text_input(
+                        "暗号化ファイル（.cgdict）の復号パスフレーズ（.json / .csv は空欄で可）",
+                        type="password",
+                    )
+                    custom_usb_sub = st.form_submit_button(
+                        "選択した USB 辞書を非破壊マージ取込",
+                        disabled=clock_blocked,
+                        use_container_width=True,
+                    )
+                if custom_usb_sub:
+                    try:
+                        res = import_custom_dictionary_file(
+                            anonymizer.dictionary,
+                            picked_custom,
+                            logger,
+                            auth_store=auth_store,
+                            passphrase=custom_pass,
+                            **_operator_kwargs(current_user),
+                        )
+                        if res.ok:
+                            st.session_state["dict_flash_success"] = res.message
+                            st.rerun()
+                        else:
+                            st.error(res.message)
+                    except (PermissionError, ClockAnomalyError, OSError, sqlite3.Error, ValueError) as exc:
+                        st.error(str(exc))
+            else:
+                st.caption("USB 内に辞書ファイル（.json / .csv / .cgdict）は検出されませんでした。")
+
+            up_custom = st.file_uploader(
+                "またはファイルを選択（.json / .csv）",
+                type=["json", "csv"],
+                key="dict_custom_file_up",
+            )
+            if st.button(
+                "選択したファイルをマージ取込",
+                disabled=clock_blocked or (up_custom is None),
+                use_container_width=True,
+                key="dict_custom_up_btn",
+            ):
+                assert up_custom is not None
+                with tempfile.TemporaryDirectory(prefix="cleangate_custom_up_") as tmp_str:
+                    safe_name = Path(up_custom.name).name or "custom_dict.json"
+                    dst_file = Path(tmp_str) / safe_name
+                    dst_file.write_bytes(up_custom.getvalue())
+                    try:
+                        res = import_custom_dictionary_file(
+                            anonymizer.dictionary,
+                            dst_file,
+                            logger,
+                            auth_store=auth_store,
+                            **_operator_kwargs(current_user),
+                        )
+                        if res.ok:
+                            st.session_state["dict_flash_success"] = res.message
+                            st.rerun()
+                        else:
+                            st.error(res.message)
+                    except (PermissionError, ClockAnomalyError) as exc:
+                        st.error(str(exc))
+
+            packs = anonymizer.dictionary.list_packs()
+            if packs:
+                st.markdown("**取込済み辞書パック履歴**")
+                p_df = pd.DataFrame(packs)
+                p_cols = [
+                    c
+                    for c in ("imported_at", "pack_name", "pack_type", "version", "added_count", "skipped_count", "imported_by")
+                    if c in p_df.columns
+                ]
+                st.dataframe(p_df[p_cols], use_container_width=True, hide_index=True)
 
 
 def _render_user_management_tab(
@@ -930,6 +1253,9 @@ def _render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
             "DISCARD",
             "DICT_ADD",
             "DICT_DELETE",
+            "DICT_EXPORT",
+            "DICT_IMPORT",
+            "DICT_PACK_IMPORT",
             "LOGIN_OK",
             "LOGIN_FAIL",
             "LOGOUT",
@@ -941,6 +1267,8 @@ def _render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
             "AUDIT_VERIFY",
             "AUDIT_EXPORT",
             "RETENTION_PRUNE",
+            "BACKUP_EXPORT",
+            "BACKUP_RESTORE",
             "TIME_CHECK",
             "TIME_ADJUST",
             "CLOCK_ANOMALY",
@@ -1160,6 +1488,184 @@ def _render_clock_settings_tab(
             st.error(res.message)
 
 
+def _render_bcp_backup_tab(
+    logger: AuditLogger,
+    auth_store: AuthStore,
+    current_user: AuthUser,
+    *,
+    clock_blocked: bool = False,
+) -> None:
+    """管理者専用：故障 BCP・5 年後リプレイス用 暗号化バックアップ作成／復元（audit_and_auth_spec.md §8.5）."""
+    if not has_permission(current_user.role, "manage_backup"):
+        st.error("BCP バックアップおよび復元は管理者のみ実行できます。")
+        return
+
+    bcp_flash = st.session_state.pop("bcp_flash_success", None)
+    if bcp_flash:
+        st.success(str(bcp_flash))
+
+    st.markdown(
+        render_sensitive_export_warning(
+            "バックアップ用パスフレーズ厳重保管のお願い",
+            f"バックアップはパスフレーズ（{MIN_PASSPHRASE_LENGTH}文字以上）で暗号化されます。"
+            "パスフレーズを紛失すると一切復元できないため、USB 媒体とは別に金庫等でオフライン保管してください。",
+        ),
+        unsafe_allow_html=True,
+    )
+
+    # 1. バックアップ作成
+    st.markdown(f"**① まるごと暗号化バックアップを作成（USB / {USB_BACKUP_EXPORT_DIRNAME}）**")
+    if clock_blocked:
+        st.error("時刻異常を検知中のため、バックアップ作成は一時停止しています。")
+
+    usb_mounts = find_usb_mounts()
+    target_usb: Path | None = None
+    if len(usb_mounts) == 1:
+        target_usb = usb_mounts[0]
+        st.caption(f"出力先：{target_usb.name or str(target_usb)} / {USB_BACKUP_EXPORT_DIRNAME}")
+    elif len(usb_mounts) > 1:
+        target_usb = st.selectbox(
+            "出力先 USB",
+            options=usb_mounts,
+            format_func=lambda p: p.name or str(p),
+            key="bcp_export_usb_select",
+        )
+    else:
+        st.caption("書き込み可能な USB メモリを接続すると暗号化バックアップを書き出せます。")
+
+    with st.form("admin_bcp_export_form", clear_on_submit=True):
+        bp1, bp2 = st.columns(2)
+        with bp1:
+            bcp_pass1 = st.text_input(
+                f"バックアップ用パスフレーズ（{MIN_PASSPHRASE_LENGTH}文字以上）",
+                type="password",
+            )
+        with bp2:
+            bcp_pass2 = st.text_input("パスフレーズ（確認）", type="password")
+        bcp_pin = st.text_input("管理者 PIN 再認証（4〜6桁数字・必須）", type="password", max_chars=6)
+        bcp_exp_sub = st.form_submit_button(
+            f"暗号化バックアップを USB（{USB_BACKUP_EXPORT_DIRNAME}）へ作成",
+            type="primary",
+            disabled=clock_blocked or (target_usb is None),
+            use_container_width=True,
+        )
+
+    if bcp_exp_sub and target_usb is not None:
+        if bcp_pass1 != bcp_pass2:
+            st.error("確認用パスフレーズが一致しません。")
+        else:
+            try:
+                res = create_bcp_backup(
+                    target_usb,
+                    logger,
+                    auth_store,
+                    passphrase=bcp_pass1,
+                    admin_pin=bcp_pin,
+                    **_operator_kwargs(current_user),
+                )
+                if res.ok:
+                    st.session_state["settings_focus_bcp"] = True
+                    st.session_state["bcp_flash_success"] = (
+                        f"{res.message}（監査ログ {res.audit_rows_count} 件・辞書 {res.dictionary_terms_count} 語・"
+                        f"SHA-256: {res.archive_sha256[:16]}…）"
+                    )
+                    st.rerun()
+                else:
+                    st.error(res.message)
+            except (PermissionError, ClockAnomalyError, OSError, sqlite3.Error, ValueError) as exc:
+                st.error(str(exc))
+
+    # 2. バックアップ検証・復元
+    st.divider()
+    st.markdown("**② 暗号化バックアップの検証・復元（既存 DB を自動退避して適用）**")
+    if clock_blocked:
+        st.error("時刻異常を検知中のため、バックアップ復元は一時停止しています（先に時刻点検・校正を完了してください）。")
+    st.caption(
+        "※復元先端末に既存の保持ポリシー設定（config/plan_policy.json）がある場合は上書きせず保護します。"
+        "復元完了後は安全のため再ログイン画面へ戻ります。"
+    )
+
+    usb_backups = discover_usb_bcp_backups()
+    if not usb_backups:
+        st.caption(f"USB（{USB_BACKUP_EXPORT_DIRNAME} 等）に .cgbackup ファイルが見つかりません。")
+        return
+
+    picked_bcp = st.selectbox(
+        "復元対象バックアップ（.cgbackup）",
+        options=usb_backups,
+        format_func=lambda p: f"{p.parent.name}/{p.name}",
+        key="bcp_restore_file_select",
+    )
+
+    with st.form("admin_bcp_inspect_form", clear_on_submit=True):
+        chk_pass = st.text_input("復号パスフレーズ（事前検証用）", type="password")
+        if st.form_submit_button("① バックアップの整合性を事前検証（プレビュー）", use_container_width=True):
+            insp = inspect_bcp_backup(picked_bcp, chk_pass)
+            st.session_state["bcp_inspect_result"] = insp
+
+    insp_cached: BcpInspectResult | None = st.session_state.get("bcp_inspect_result")
+    if insp_cached is not None and insp_cached.archive_path == picked_bcp:
+        if insp_cached.ok and insp_cached.counts is not None:
+            policy_notice = ""
+            if insp_cached.plan_policy_differs and insp_cached.backup_plan_policy and insp_cached.local_plan_policy:
+                policy_notice = (
+                    f"バックアップ元の保持ポリシー（{insp_cached.backup_plan_policy.get('plan', '')}）と"
+                    f"この端末の固定設定（{insp_cached.local_plan_policy.plan}）が異なります。"
+                    "復元時はこの端末の固定設定が維持されます。"
+                )
+            st.markdown(
+                render_bcp_inspect_card(
+                    archive_name=insp_cached.archive_path.name,
+                    created_at=insp_cached.created_at,
+                    created_by=f"{insp_cached.created_by_name} ({insp_cached.created_by_id})",
+                    audit_rows=insp_cached.counts.get("audit_logs", 0),
+                    dict_terms=insp_cached.counts.get("dictionary_terms", 0),
+                    users_count=insp_cached.counts.get("users", 0),
+                    archive_sha256=insp_cached.archive_sha256,
+                    plan_policy_notice=policy_notice,
+                ),
+                unsafe_allow_html=True,
+            )
+        else:
+            st.error(insp_cached.message)
+
+    with st.form("admin_bcp_restore_form", clear_on_submit=True):
+        rst_pass = st.text_input("復号パスフレーズ（復元実行用）", type="password")
+        rst_pin = st.text_input("管理者 PIN 再認証（4〜6桁数字・必須）", type="password", max_chars=6)
+        rst_confirm = st.checkbox(
+            "現在のローカル DB を自動退避したうえで、このバックアップから復元することに同意します",
+            value=False,
+        )
+        rst_sub = st.form_submit_button(
+            "② バックアップから復元を実行する",
+            disabled=clock_blocked,
+            use_container_width=True,
+        )
+
+    if rst_sub:
+        if not rst_confirm:
+            st.error("復元実行の同意チェックを入れてください。")
+        else:
+            try:
+                rst_res = restore_bcp_backup(
+                    picked_bcp,
+                    rst_pass,
+                    admin_operator_id=current_user.operator_id,
+                    admin_pin=rst_pin,
+                    is_initial_setup=False,
+                    operator_role=current_user.role,
+                )
+                if rst_res.ok:
+                    _reset_runtime_after_bcp_restore(
+                        notice=f"{rst_res.message} 復元後のデータで再度ログインしてください。"
+                    )
+                    _rerun_app()
+                else:
+                    st.error(rst_res.message)
+            except (PermissionError, ClockAnomalyError, OSError, sqlite3.Error, ValueError) as exc:
+                st.error(str(exc))
+
+
 @st.dialog("⚙️ 設定", **_dialog_kwargs(_close_settings_dialog))
 def show_settings_dialog(
     anonymizer: JapaneseAnonymizer,
@@ -1173,13 +1679,18 @@ def show_settings_dialog(
 ) -> None:
     if current_user.is_admin:
         focus_clock = bool(st.session_state.get("settings_focus_clock")) or (not clock_status.ok)
+        focus_bcp = bool(st.session_state.get("settings_focus_bcp")) and (not focus_clock)
         if focus_clock:
-            tab_clock, tab_dict, tab_users, tab_opt, tab_log = st.tabs(
-                ["時刻点検・校正", "地元辞書", "担当者管理", "詳細オプション", "監査ログ"]
+            tab_clock, tab_dict, tab_users, tab_opt, tab_log, tab_bcp = st.tabs(
+                ["時刻点検・校正", "地元辞書", "担当者管理", "詳細オプション", "監査ログ", "BCP バックアップ"]
+            )
+        elif focus_bcp:
+            tab_bcp, tab_dict, tab_users, tab_opt, tab_log, tab_clock = st.tabs(
+                ["BCP バックアップ", "地元辞書", "担当者管理", "詳細オプション", "監査ログ", "時刻点検・校正"]
             )
         else:
-            tab_dict, tab_users, tab_opt, tab_log, tab_clock = st.tabs(
-                ["地元辞書", "担当者管理", "詳細オプション", "監査ログ", "時刻点検・校正"]
+            tab_dict, tab_users, tab_opt, tab_log, tab_clock, tab_bcp = st.tabs(
+                ["地元辞書", "担当者管理", "詳細オプション", "監査ログ", "時刻点検・校正", "BCP バックアップ"]
             )
         with tab_clock:
             _render_clock_settings_tab(clock_guard, clock_status, auth_store, current_user)
@@ -1188,6 +1699,7 @@ def show_settings_dialog(
                 anonymizer,
                 logger,
                 current_user,
+                auth_store=auth_store,
                 clock_blocked=not clock_status.ok,
             )
         with tab_users:
@@ -1203,6 +1715,13 @@ def show_settings_dialog(
             )
         with tab_log:
             _render_audit_log_tab(logger, current_user)
+        with tab_bcp:
+            _render_bcp_backup_tab(
+                logger,
+                auth_store,
+                current_user,
+                clock_blocked=not clock_status.ok,
+            )
     else:
         st.caption("一般担当者権限では「地元辞書」の編集のみ行えます。")
         _render_dictionary_settings_tab(
@@ -1220,48 +1739,142 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
     with st.container(border=True):
         st.markdown(
             render_auth_hero(
-                "初回セットアップ（管理者登録）",
-                "最初にご利用になる管理者の ID・氏名・個人 PIN（4〜6桁の数字）を登録してください。",
+                "初回セットアップ（管理者登録 / バックアップ復元）",
+                "新規に管理者を登録するか、故障代替機・端末移行時は USB の暗号化バックアップから復元できます。",
             ),
             unsafe_allow_html=True,
         )
-        with st.form("initial_admin_setup_form"):
-            admin_id = st.text_input("管理者 ID（半角英数字）", placeholder="例：admin01")
-            admin_name = st.text_input("管理者氏名", placeholder="例：管理 太郎")
-            c1, c2 = st.columns(2)
-            with c1:
-                pin1 = st.text_input("初期 PIN（4〜6桁数字）", type="password", max_chars=6)
-            with c2:
-                pin2 = st.text_input("初期 PIN（確認）", type="password", max_chars=6)
-            submitted = st.form_submit_button("管理者を登録して開始する", type="primary", use_container_width=True)
+        tab_new, tab_restore = st.tabs(["新規に管理者を登録", "📦 バックアップから復元（代替機・移行）"])
 
-        if submitted:
-            if pin1 != pin2:
-                st.error("確認用 PIN が一致しません。")
+        with tab_new:
+            with st.form("initial_admin_setup_form"):
+                admin_id = st.text_input("管理者 ID（半角英数字）", placeholder="例：admin01")
+                admin_name = st.text_input("管理者氏名", placeholder="例：管理 太郎")
+                c1, c2 = st.columns(2)
+                with c1:
+                    pin1 = st.text_input("初期 PIN（4〜6桁数字）", type="password", max_chars=6)
+                with c2:
+                    pin2 = st.text_input("初期 PIN（確認）", type="password", max_chars=6)
+                submitted = st.form_submit_button(
+                    "管理者を登録して開始する",
+                    type="primary",
+                    use_container_width=True,
+                )
+
+            if submitted:
+                if pin1 != pin2:
+                    st.error("確認用 PIN が一致しません。")
+                else:
+                    try:
+                        admin = auth_store.create_initial_admin(admin_id, admin_name, pin1)
+                        logger.log_event(
+                            action="USER_ADD",
+                            status="INFO",
+                            note=f"target_id={admin.operator_id}; role=admin; initial_setup=1",
+                            operator_id=admin.operator_id,
+                            operator_name=admin.display_name,
+                            operator_role=admin.role,
+                        )
+                        logger.log_event(
+                            action="LOGIN_OK",
+                            status="PASS",
+                            note="initial_setup",
+                            operator_id=admin.operator_id,
+                            operator_name=admin.display_name,
+                            operator_role=admin.role,
+                        )
+                        st.session_state["auth_user"] = admin
+                        st.session_state["last_activity_ts"] = time.time()
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
+
+        with tab_restore:
+            st.caption(
+                "バックアップ用パスフレーズに加え、復元元バックアップ内に登録されている有効管理者の ID・PIN で本人確認を行います。"
+            )
+            usb_backups = discover_usb_bcp_backups()
+            if not usb_backups:
+                st.info(f"USB メモリ（{USB_BACKUP_EXPORT_DIRNAME} フォルダ等）を接続してください。")
+                if st.button("USB を再検出", key="init_bcp_rescan_btn", use_container_width=True):
+                    st.rerun()
                 return
-            try:
-                admin = auth_store.create_initial_admin(admin_id, admin_name, pin1)
-                logger.log_event(
-                    action="USER_ADD",
-                    status="INFO",
-                    note=f"target_id={admin.operator_id}; role=admin; initial_setup=1",
-                    operator_id=admin.operator_id,
-                    operator_name=admin.display_name,
-                    operator_role=admin.role,
+
+            picked_init_bcp = st.selectbox(
+                "復元するバックアップ（.cgbackup）",
+                options=usb_backups,
+                format_func=lambda p: f"{p.parent.name}/{p.name}",
+                key="init_bcp_select",
+            )
+            with st.form("init_bcp_inspect_form", clear_on_submit=True):
+                insp_pass = st.text_input("バックアップ用パスフレーズ（事前検証）", type="password")
+                if st.form_submit_button("① バックアップを検証する", use_container_width=True):
+                    st.session_state["init_bcp_inspect"] = inspect_bcp_backup(picked_init_bcp, insp_pass)
+
+            init_insp: BcpInspectResult | None = st.session_state.get("init_bcp_inspect")
+            admin_options: list[tuple[str, str]] = []
+            if init_insp is not None and init_insp.archive_path == picked_init_bcp:
+                if init_insp.ok and init_insp.counts is not None:
+                    admin_options = list(init_insp.active_admins)
+                    policy_notice = ""
+                    if init_insp.plan_policy_differs and init_insp.backup_plan_policy and init_insp.local_plan_policy:
+                        policy_notice = (
+                            f"バックアップ元（{init_insp.backup_plan_policy.get('plan', '')}）と"
+                            f"この端末（{init_insp.local_plan_policy.plan}）の保持ポリシーが異なります（この端末の設定を維持します）。"
+                        )
+                    st.markdown(
+                        render_bcp_inspect_card(
+                            archive_name=init_insp.archive_path.name,
+                            created_at=init_insp.created_at,
+                            created_by=f"{init_insp.created_by_name} ({init_insp.created_by_id})",
+                            audit_rows=init_insp.counts.get("audit_logs", 0),
+                            dict_terms=init_insp.counts.get("dictionary_terms", 0),
+                            users_count=init_insp.counts.get("users", 0),
+                            archive_sha256=init_insp.archive_sha256,
+                            plan_policy_notice=policy_notice,
+                        ),
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    st.error(init_insp.message)
+
+            with st.form("init_bcp_restore_form", clear_on_submit=True):
+                rst_pass = st.text_input("バックアップ用パスフレーズ", type="password")
+                if admin_options:
+                    rst_admin_id = st.selectbox(
+                        "バックアップ内 管理者アカウント",
+                        options=[aid for aid, _ in admin_options],
+                        format_func=lambda aid: next(
+                            f"{aname}（{aid}）" for a, aname in admin_options if a == aid
+                        ),
+                    )
+                else:
+                    rst_admin_id = st.text_input("バックアップ内 管理者 ID", placeholder="例：admin01")
+                rst_admin_pin = st.text_input("バックアップ内 管理者 PIN（4〜6桁数字）", type="password", max_chars=6)
+                init_rst_sub = st.form_submit_button(
+                    "② バックアップから復元して開始する",
+                    type="primary",
+                    use_container_width=True,
                 )
-                logger.log_event(
-                    action="LOGIN_OK",
-                    status="PASS",
-                    note="initial_setup",
-                    operator_id=admin.operator_id,
-                    operator_name=admin.display_name,
-                    operator_role=admin.role,
-                )
-                st.session_state["auth_user"] = admin
-                st.session_state["last_activity_ts"] = time.time()
-                st.rerun()
-            except ValueError as exc:
-                st.error(str(exc))
+
+            if init_rst_sub:
+                try:
+                    res = restore_bcp_backup(
+                        picked_init_bcp,
+                        rst_pass,
+                        admin_operator_id=rst_admin_id,
+                        admin_pin=rst_admin_pin,
+                        is_initial_setup=True,
+                    )
+                    if res.ok:
+                        _reset_runtime_after_bcp_restore(
+                            notice=f"{res.message} 復元された管理者アカウントでログインしてください。"
+                        )
+                        _rerun_app()
+                    else:
+                        st.error(res.message)
+                except (PermissionError, ClockAnomalyError, OSError, sqlite3.Error, ValueError) as exc:
+                    st.error(str(exc))
 
 
 def render_login_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
@@ -1701,6 +2314,7 @@ def main() -> None:
             if st.button("⚙️", key="open_settings_btn", help="設定", use_container_width=True):
                 st.session_state["active_detail_id"] = None
                 st.session_state["settings_focus_clock"] = False
+                st.session_state["settings_focus_bcp"] = False
                 st.session_state["show_settings"] = True
                 st.rerun()
     else:

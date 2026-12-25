@@ -1217,6 +1217,27 @@ html, body, [class*="css"] {
     background: #FEF2F2;
     border-color: #FCA5A5;
 }
+.cg-secret-warn {
+    background: #FFFBEB;
+    border: 1.5px solid #F59E0B;
+    color: #92400E;
+    border-radius: 12px;
+    padding: 11px 14px;
+    font-size: 0.86rem;
+    font-weight: 700;
+    line-height: 1.6;
+    margin: 6px 0 12px 0;
+}
+.cg-bcp-card {
+    background: #ECFDF5;
+    border: 1.5px solid #10B981;
+    color: #065F46;
+    border-radius: 12px;
+    padding: 12px 16px;
+    font-size: 0.86rem;
+    line-height: 1.7;
+    margin: 8px 0 12px 0;
+}
 
 /* ===== Widget Polish ===== */
 div[data-testid="stVerticalBlockBorderWrapper"] {
@@ -1565,5 +1586,43 @@ def render_clock_status_card(
         f"<div><strong>リリース下限日時：</strong>{floor_display}</div>"
         f'<div style="color:{helper_color};font-size:0.82rem;margin-top:4px;">'
         f"<strong>OS 時刻校正ヘルパー：</strong>{html.escape(helper_message)}</div>"
+        "</div>"
+    )
+
+
+def render_sensitive_export_warning(title: str, body: str) -> str:
+    """育成辞書持ち出し・BCP パスフレーズ保管用の注意喚起ボックス（XSS 安全）."""
+    return (
+        '<div class="cg-secret-warn">'
+        f"<div>⚠️ {html.escape(title)}</div>"
+        f'<div style="font-weight:600;margin-top:4px;">{html.escape(body)}</div>'
+        "</div>"
+    )
+
+
+def render_bcp_inspect_card(
+    *,
+    archive_name: str,
+    created_at: str,
+    created_by: str,
+    audit_rows: int,
+    dict_terms: int,
+    users_count: int,
+    archive_sha256: str,
+    plan_policy_notice: str = "",
+) -> str:
+    """BCP バックアップ事前検証（①〜④）PASS 時のプレビューカード."""
+    policy_html = (
+        f'<div style="color:#92400E;font-weight:700;margin-top:6px;">⚠️ {html.escape(plan_policy_notice)}</div>'
+        if plan_policy_notice
+        else ""
+    )
+    return (
+        '<div class="cg-bcp-card">'
+        f'<div style="font-weight:800;font-size:0.94rem;">✓ 整合性検証 PASS（改ざん 0 件）：{html.escape(archive_name)}</div>'
+        f"<div>作成日時：{html.escape(created_at)} ｜ 作成管理者：{html.escape(created_by)}</div>"
+        f"<div>収録件数：監査ログ {int(audit_rows)} 件 ／ 育成辞書 {int(dict_terms)} 語 ／ 担当者 {int(users_count)} 名</div>"
+        f'<div style="font-size:0.78rem;color:#047857;margin-top:2px;">SHA-256: <code>{html.escape(archive_sha256[:24])}…</code></div>'
+        f"{policy_html}"
         "</div>"
     )

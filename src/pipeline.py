@@ -22,6 +22,8 @@ from src.config import (
     LOCAL_DICT_PATH,
     SUPPORTED_EXTENSIONS,
     USB_AUDIT_EXPORT_DIRNAME,
+    USB_BACKUP_EXPORT_DIRNAME,
+    USB_DICT_EXPORT_DIRNAME,
     USB_ERROR_DIRNAME,
     USB_OUTPUT_DIRNAME,
     DataPaths,
@@ -589,8 +591,10 @@ def delete_matching_usb_sources(
         USB_OUTPUT_DIRNAME,
         USB_ERROR_DIRNAME,
         USB_AUDIT_EXPORT_DIRNAME,
-        "辞書_出力",
-        "バックアップ_出力",
+        USB_DICT_EXPORT_DIRNAME,
+        USB_BACKUP_EXPORT_DIRNAME,
+        "辞書_更新",
+        "UPDATE_DICT",
         "UPDATE",
         "04_CleanData",
         "05_Error_Files",
@@ -921,3 +925,33 @@ def disable_dictionary_term_with_audit(
             operator_role=operator_role,
         )
     return disabled
+
+
+def enable_dictionary_term_with_audit(
+    dictionary: LocalDictionary,
+    category: str,
+    term: str,
+    logger: AuditLogger,
+    *,
+    operator_id: str = "SYSTEM",
+    operator_name: str = "システム",
+    operator_role: str = "system",
+) -> bool:
+    """論理無効化済みの語句を再有効化し、語句本文を平文保存せずに DICT_ADD 監査ログを記録する."""
+    logger.assert_clock_safe(
+        operator_id=operator_id or "SYSTEM",
+        operator_name=operator_name or "システム",
+        operator_role=operator_role or "system",
+    )
+    enabled = dictionary.enable_term(category, term, operator_id=operator_id or "SYSTEM")
+    if enabled:
+        logger.log_event(
+            action="DICT_ADD",
+            status="INFO",
+            dictionary_sha256=dictionary.dictionary_sha256,
+            note=f"category={category}; count=1; reactivated=1; dictionary_sha256={dictionary.dictionary_sha256}",
+            operator_id=operator_id,
+            operator_name=operator_name,
+            operator_role=operator_role,
+        )
+    return enabled
