@@ -287,6 +287,7 @@ def test_bcp_backup_and_initial_setup_restore_45days_later_with_policy_protectio
         paths=new_paths,
         plan_policy_path=new_policy,
         local_dict_path=new_seed,
+        local_release_info=None,
         now=t_restore,
     )
     assert bad_op.ok is False
@@ -302,6 +303,7 @@ def test_bcp_backup_and_initial_setup_restore_45days_later_with_policy_protectio
         paths=new_paths,
         plan_policy_path=new_policy,
         local_dict_path=new_seed,
+        local_release_info=None,
         now=make_jst(1970, 1, 1, 9, 0),
     )
     assert bad_clock.ok is False
@@ -374,6 +376,7 @@ def test_bcp_backup_and_initial_setup_restore_45days_later_with_policy_protectio
         paths=new_paths,
         plan_policy_path=new_policy,
         local_dict_path=new_seed,
+        local_release_info=None,
         now=t_restore + timedelta(minutes=5),
     )
     assert second_init.ok is False
@@ -385,6 +388,27 @@ def test_bcp_backup_and_initial_setup_restore_45days_later_with_policy_protectio
         create_policy=False,
     )
     assert not blank_policy.exists()
+
+    # 配布パッケージ作成日時（RELEASE_INFO.txt）より端末時刻が過去なら復元拒否＆更地端末は無傷
+    future_release_info = tmp_path / "RELEASE_INFO_future.txt"
+    future_release_info.write_text("Built At : 2026-12-26 09:00:00 +09:00\n", encoding="utf-8")
+    rst_floor_blocked = restore_bcp_backup(
+        exp.archive_path,
+        pw,
+        admin_operator_id="admin01",
+        admin_pin="1234",
+        is_initial_setup=True,
+        paths=blank_paths,
+        plan_policy_path=blank_policy,
+        local_dict_path=blank_seed,
+        local_release_info=future_release_info,
+        now=t_restore,
+    )
+    assert rst_floor_blocked.ok is False
+    assert "配布パッケージ作成日時" in rst_floor_blocked.message
+    assert "過去" in rst_floor_blocked.message
+    assert not blank_policy.exists()
+
     rst_blank = restore_bcp_backup(
         exp.archive_path,
         pw,
@@ -394,6 +418,7 @@ def test_bcp_backup_and_initial_setup_restore_45days_later_with_policy_protectio
         paths=blank_paths,
         plan_policy_path=blank_policy,
         local_dict_path=blank_seed,
+        local_release_info=None,
         now=t_restore,
     )
     assert rst_blank.ok is True
@@ -470,6 +495,7 @@ def test_running_terminal_restore_auto_backs_up_and_rejects_tampered_audit_db(
         paths=paths,
         plan_policy_path=policy_path,
         local_dict_path=seed_path,
+        local_release_info=None,
         now=t0 + timedelta(hours=1),
     )
     assert rst_bad.ok is False
@@ -488,6 +514,7 @@ def test_running_terminal_restore_auto_backs_up_and_rejects_tampered_audit_db(
         paths=paths,
         plan_policy_path=policy_path,
         local_dict_path=seed_path,
+        local_release_info=None,
         now=t0 + timedelta(hours=2),
     )
     assert rst_ok.ok is True

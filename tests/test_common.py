@@ -299,6 +299,7 @@ def test_bcp_rollback_failure_is_reported_not_silenced(
         is_initial_setup=False,
         paths=paths,
         plan_policy_path=policy,
+        local_release_info=None,
         now=t0 + timedelta(minutes=2),
     )
     assert rst.ok is False
