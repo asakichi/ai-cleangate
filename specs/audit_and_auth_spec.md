@@ -3,7 +3,7 @@
 - **文書版数**: v1.1（育成辞書 SQLite 2DB 分離・エクスポート・BCP バックアップ仕様追加版）
 - **作成日**: 2026-12-24（最終改訂：2026-12-25）
 - **ステータス**: **設計確定（未実装）** — 現行の最小監査ログ実装（[src/audit_log.py](../src/audit_log.py)）および単一 JSON 辞書（[src/dictionary.py](../src/dictionary.py)）から本仕様へ段階的に移行する。
-- **関連文書**: [commercial_spec.md](commercial_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [setup_step1_record.md](setup_step1_record.md)
+- **関連文書**: [commercial_spec.md](commercial_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [setup_step1_record.md](../docs/setup_step1_record.md)
 - **想定適合水準**: 個人情報保護法ガイドライン、厚生労働省「医療情報システムの安全管理に関するガイドライン 第6.0版」、金融機関（FISC 安全対策基準）、自治体・行政受託案件および士業法人の内部監査・外部監査要件。
 
 ---

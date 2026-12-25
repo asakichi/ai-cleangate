@@ -2,7 +2,7 @@
 
 - **文書版数**: v1.8（育成辞書 SQLite 2DB 分離・エクスポート・BCP バックアップ仕様整合版）
 - **作成日**: 2026-12-23（最終改訂：2026-12-25）
-- **位置づけ**: 本書は、AI CleanGate の法人・金融機関・医療/士業・小規模事業者・NPO向け提供に向けた**製品構成・料金体系・保守設計・競合比較・販路戦略**の単一参照文書（社内・商談裏付け用正本）である。認証・監査・オフライン時刻防衛の設計正本は [audit_and_auth_spec.md](audit_and_auth_spec.md) を、技術詳細・内部導入規程・自治体監査Q&Aの詳細は [匿名化サーバー（AI安全活用基盤／AI CleanGate）.txt](匿名化サーバー（AI安全活用基盤／AI%20CleanGate）.txt) および [setup_step1_record.md](setup_step1_record.md) / [setup_step2_record.md](setup_step2_record.md) を、Webサイト公開方針・全体事業導線は `C:\AIHOME\WebDesign\www.asa-systems.com\docs\requirements.md` を参照する。
+- **位置づけ**: 本書は、AI CleanGate の法人・金融機関・医療/士業・小規模事業者・NPO向け提供に向けた**製品構成・料金体系・保守設計・競合比較・販路戦略**の単一参照文書（社内・商談裏付け用正本）である。認証・監査・オフライン時刻防衛の設計正本は [audit_and_auth_spec.md](audit_and_auth_spec.md) を、技術詳細・内部導入規程・自治体監査Q&Aの詳細は [匿名化サーバー（AI安全活用基盤／AI CleanGate）.txt](匿名化サーバー（AI安全活用基盤／AI%20CleanGate）.txt) および [setup_step1_record.md](../docs/setup_step1_record.md) / [setup_step2_record.md](../docs/setup_step2_record.md) を、Webサイト公開方針・全体事業導線は `C:\AIHOME\WebDesign\www.asa-systems.com\docs\requirements.md` を参照する。
 - **対外表現ガバナンス（表と裏の境界）**: 合同会社朝吉システムズの「完全ポジティブ・アプローチ」に基づき、**Webサイト等の公開対外発信では他社比較・他社批判・不安煽りを一切行わず**、自社の肯定宣言と構造的事実のみを表現する。本書 §5 の実名競合比較マトリクスは社内戦略および商談時の客観裏付け専用（Web転載禁止）とし、営業提案資料（個別商談用）に限り社名を伏せた匿名（A社・B社・C社）の客観的コスト比較表の掲載を可とする。また、特定NPO法人名等の固有団体名は許諾なく対外公開しない。
 - **事実区分の表記**: 本書では実測・一次確認済みの事項を `【確認済み】`、実機検証・見積確認前の事項を `【未検証】`、市場動向からの試算・仮定を `【推測】` として明示する。
 
@@ -31,7 +31,7 @@ AI CleanGate は、既存PCの流用を行わず**「新規の専用PCに一式�
 
 1. **第1段階（定型 PII・地元固有名詞の機械遮断）**:
    * Microsoft Presidio ＋ spaCy 日本語 NER（`ja_core_news_md`）＋ 日本語正規表現 ＋ 地元辞書。
-   * `【確認済み】` 手元評価機（RAM 32GB / GPUなし CPU 構成：`iiyama NS70MU`）の50件定量評価において、**検出漏れ率 0.43%（1/235件）・誤検出率 0.0%・平均 CPU 処理時間 5.65 ms/件**を実測済み（[setup_step2_record.md](setup_step2_record.md)）。
+   * `【確認済み】` 手元評価機（RAM 32GB / GPUなし CPU 構成：`iiyama NS70MU`）の50件定量評価において、**検出漏れ率 0.43%（1/235件）・誤検出率 0.0%・平均 CPU 処理時間 5.65 ms/件**を実測済み（[setup_step2_record.md](../docs/setup_step2_record.md)）。
 2. **第2段階（ローカル LLM による文脈保持の抽象化・仮名化）**:
    * Ollama ＋ Google Gemma 4（Apache 2.0）。単語単位の黒塗りではなく、個人の再識別につながる特異エピソードや勤務先・年齢等を「市内の商業店舗」「地元中小製造業」「70代男性」「[相談者A]」等へ変換し、**クラウドAIでの分析価値を損なわずに安全化**する。
    * `【未検証】` 300件評価データセット（[benchmark_llm.py](../scripts/benchmark_llm.py)）を用いた定量ベンチマーク（漏れ率・処理時間）は今後実測する。なお、手元評価機（RAM 32GB / GPUなし）はエントリーモデルと同等クラスであり、同機での実測値がミッドレンジ（GPU搭載）以上の確実な下限ベースラインとなる。

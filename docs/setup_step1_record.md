@@ -13,7 +13,7 @@
 - **参照ドキュメント**:
   - [ubuntu_install_guide.md](ubuntu_install_guide.md)
   - [handover_20261212.md](handover_20261212.md)
-  - [data_exchange_spec.md](data_exchange_spec.md)
+  - [data_exchange_spec.md](../specs/data_exchange_spec.md)
 
 ---
 
@@ -43,7 +43,7 @@
 
 ### 2.4 Windows ⇔ Ubuntu データ受け渡し・コード更新仕様の策定
 - [.gitattributes](../.gitattributes) を追加し、テキストファイル・スクリプトの改行コードを `LF` に統一。
-- [data_exchange_spec.md](data_exchange_spec.md) を作成し、以下を規定：
+- [data_exchange_spec.md](../specs/data_exchange_spec.md) を作成し、以下を規定：
   - 媒体フォーマット：`exFAT`、文字コード：`UTF-8（BOM なし）`、改行コード：`LF`
   - Ubuntu 26.04 実機での USB マウント先：`/run/media/$USER/` 配下（実機確認済み）
   - USB メモリ側フォルダ（最小構成）：`DATA/01_RawData/`・`DATA/04_CleanData/`
@@ -59,7 +59,7 @@
 ## 3. Step 1 成果物一覧（リポジトリ内）
 
 - [.gitattributes](../.gitattributes)
-- [docs/data_exchange_spec.md](data_exchange_spec.md)
+- [specs/data_exchange_spec.md](../specs/data_exchange_spec.md)
 - [docs/setup_step1_record.md](setup_step1_record.md)（本ファイル）
 - [scripts/cleangate-airgap.sh](../scripts/cleangate-airgap.sh)
 - [scripts/reload-touchpad.service](../scripts/reload-touchpad.service)
