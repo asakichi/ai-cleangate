@@ -18,9 +18,10 @@ from pathlib import Path
 import tempfile
 from typing import Any, Sequence
 
-from src.audit_log import AuditLogger, _now_jst
-from src.auth import AuthStore, has_permission
-from src.config import USB_DICT_EXPORT_DIRNAME, find_usb_mounts
+from src.audit_log import AuditLogger
+from src.auth import AuthStore, has_permission, verify_admin_reauth
+from src.common import iter_usb_candidate_files, now_jst, unique_path
+from src.config import USB_DICT_EXPORT_DIRNAME
 from src.crypto_archive import (
     CryptoArchiveError,
     compute_file_sha256,
@@ -85,18 +86,6 @@ class DiscoveredDictPack:
     term_count: int
 
 
-def _unique_path(dest_dir: Path, stem: str, suffix: str) -> Path:
-    candidate = dest_dir / f"{stem}{suffix}"
-    if not candidate.exists():
-        return candidate
-    idx = 2
-    while True:
-        candidate = dest_dir / f"{stem}_{idx}{suffix}"
-        if not candidate.exists():
-            return candidate
-        idx += 1
-
-
 def _assert_transfer_admin(
     operator_id: str,
     operator_role: str,
@@ -152,43 +141,36 @@ def export_dictionary_to_usb(
             scope=scope,
         )
 
-    now_dt = _now_jst(now)
+    now_dt = now_jst(now)
 
     # 1. 管理者 PIN 再認証 ＋ DB 実ロール再検証（§8.4 必須）
-    auth_res = auth_store.verify_pin(operator_id, admin_pin, now=now_dt)
-    if not auth_res.ok:
-        fail_status = "BLOCKED" if auth_res.locked_remaining_seconds > 0 else "WARN"
-        note_parts = [f"target_id={operator_id}", "context=dict_export_reauth"]
-        if auth_res.locked_remaining_seconds > 0:
-            note_parts.append(f"locked_sec={auth_res.locked_remaining_seconds}")
-        logger.log_event(
-            action="LOGIN_FAIL",
-            status=fail_status,
-            note="; ".join(note_parts),
-            operator_id=operator_id,
-            operator_name=operator_name,
-            operator_role=operator_role,
-            timestamp=now_dt,
-        )
+    reauth = verify_admin_reauth(
+        auth_store,
+        logger,
+        operator_id=operator_id,
+        admin_pin=admin_pin,
+        required_permission="manage_dictionary_transfer",
+        context="dict_export_reauth",
+        operator_name=operator_name,
+        operator_role=operator_role,
+        now=now_dt,
+        permission_error_message="辞書のエクスポートは有効な管理者アカウントのみ実行できます。",
+    )
+    if not reauth.ok or reauth.user is None:
         return DictExportResult(
             ok=False,
-            message=auth_res.error or "管理者 PIN の再認証に失敗しました。",
+            message=reauth.error,
             scope=scope,
             auth_failed=True,
         )
-    if (
-        auth_res.user is None
-        or not auth_res.user.is_active
-        or not has_permission(auth_res.user.role, "manage_dictionary_transfer")
-    ):
-        raise PermissionError("辞書のエクスポートは有効な管理者アカウントのみ実行できます。")
+    authed_user = reauth.user
 
     # 2. 時刻異常ガード
     logger.assert_clock_safe(
         now=now_dt,
-        operator_id=auth_res.user.operator_id,
-        operator_name=auth_res.user.display_name,
-        operator_role=auth_res.user.role,
+        operator_id=authed_user.operator_id,
+        operator_name=authed_user.display_name,
+        operator_role=authed_user.role,
     )
 
     if encrypt:
@@ -215,7 +197,7 @@ def export_dictionary_to_usb(
             stage_dir = Path(tmp_str)
             (stage_dir / f"{base_stem}.csv").write_bytes(csv_bytes)
             (stage_dir / f"{base_stem}.json").write_bytes(json_bytes)
-            archive_target = _unique_path(dest_dir, base_stem, ".cgdict")
+            archive_target = unique_path(dest_dir, base_stem, ".cgdict")
             enc_res = encrypt_directory_to_archive(
                 stage_dir,
                 archive_target,
@@ -233,9 +215,9 @@ def export_dictionary_to_usb(
                 f"scope={scope}; count={term_count}; encrypted=1; "
                 f"archive={enc_res.archive_path.name}; sha256={enc_res.archive_sha256}"
             ),
-            operator_id=auth_res.user.operator_id,
-            operator_name=auth_res.user.display_name,
-            operator_role=auth_res.user.role,
+            operator_id=authed_user.operator_id,
+            operator_name=authed_user.display_name,
+            operator_role=authed_user.role,
             timestamp=now_dt,
         )
         return DictExportResult(
@@ -251,8 +233,8 @@ def export_dictionary_to_usb(
             encrypted=True,
         )
 
-    csv_path = _unique_path(dest_dir, base_stem, ".csv")
-    json_path = _unique_path(dest_dir, base_stem, ".json")
+    csv_path = unique_path(dest_dir, base_stem, ".csv")
+    json_path = unique_path(dest_dir, base_stem, ".json")
     csv_path.write_bytes(csv_bytes)
     json_path.write_bytes(json_bytes)
     sha_path, json_sha256 = write_sha256_sidecar(json_path)
@@ -268,9 +250,9 @@ def export_dictionary_to_usb(
             f"scope={scope}; count={term_count}; encrypted=0; "
             f"json={json_path.name}; csv={csv_path.name}; csv_sha256={csv_sha256}"
         ),
-        operator_id=auth_res.user.operator_id,
-        operator_name=auth_res.user.display_name,
-        operator_role=auth_res.user.role,
+        operator_id=authed_user.operator_id,
+        operator_name=authed_user.display_name,
+        operator_role=authed_user.role,
         timestamp=now_dt,
     )
     return DictExportResult(
@@ -366,7 +348,7 @@ def import_custom_dictionary_file(
 ) -> DictTransferImportResult:
     """他拠点展開 JSON / CSV / 暗号化 .cgdict ファイルを非破壊マージ取込し DICT_IMPORT を記録する."""
     _assert_transfer_admin(operator_id, operator_role, auth_store)
-    now_dt = _now_jst(now)
+    now_dt = now_jst(now)
     logger.assert_clock_safe(
         now=now_dt,
         operator_id=operator_id,
@@ -475,7 +457,7 @@ def import_signed_dictionary_pack(
 ) -> DictTransferImportResult:
     """署名付き（.sha256 必須）更新辞書パックを顧客育成資産 100% 非破壊で安全マージし DICT_PACK_IMPORT を記録する."""
     _assert_transfer_admin(operator_id, operator_role, auth_store)
-    now_dt = _now_jst(now)
+    now_dt = now_jst(now)
     logger.assert_clock_safe(
         now=now_dt,
         operator_id=operator_id,
@@ -530,54 +512,39 @@ def discover_usb_dictionary_packs(
     usb_mounts: Sequence[Path] | None = None,
 ) -> list[DiscoveredDictPack]:
     """マウント中 USB（読み取り専用含む）から署名付き更新辞書パック（.json + .sha256）を自動検出する."""
-    mounts = list(find_usb_mounts(require_writable=False)) if usb_mounts is None else list(usb_mounts)
+    candidates = iter_usb_candidate_files(
+        subdirs=("辞書_更新", "UPDATE_DICT", "UPDATE", USB_DICT_EXPORT_DIRNAME, ""),
+        suffixes={".json"},
+        usb_mounts=usb_mounts,
+    )
     discovered: list[DiscoveredDictPack] = []
-    seen: set[Path] = set()
-
-    scan_subdirs = ("辞書_更新", "UPDATE_DICT", "UPDATE", USB_DICT_EXPORT_DIRNAME, "")
-    for mount in mounts:
-        mount_path = Path(mount)
-        for sub in scan_subdirs:
-            search_dir = mount_path / sub if sub else mount_path
-            if not search_dir.is_dir():
-                continue
-            try:
-                entries = sorted(search_dir.iterdir())
-            except OSError:
-                continue
-            for entry in entries:
-                if not entry.is_file() or entry.suffix.lower() != ".json":
-                    continue
-                resolved = entry.resolve()
-                if resolved in seen:
-                    continue
-                sidecar = Path(f"{entry}.sha256")
-                if not sidecar.is_file():
-                    continue
-                try:
-                    data = json.loads(entry.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
-                if not isinstance(data, dict):
-                    continue
-                pack_id = str(data.get("pack_id", "")).strip()
-                pack_type = str(data.get("pack_type", "")).strip()
-                cats = data.get("categories")
-                if not pack_id or pack_type not in ("vendor_master", "option_pack") or not isinstance(cats, dict):
-                    continue
-                term_cnt = sum(len(v) for v in cats.values() if isinstance(v, list))
-                seen.add(resolved)
-                discovered.append(
-                    DiscoveredDictPack(
-                        path=entry,
-                        sha256_path=sidecar,
-                        pack_id=pack_id,
-                        pack_name=str(data.get("pack_name", pack_id)).strip() or pack_id,
-                        pack_type=pack_type,
-                        version=str(data.get("version", "1.0")).strip() or "1.0",
-                        term_count=term_cnt,
-                    )
-                )
+    for entry in candidates:
+        sidecar = Path(f"{entry}.sha256")
+        if not sidecar.is_file():
+            continue
+        try:
+            data = json.loads(entry.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        pack_id = str(data.get("pack_id", "")).strip()
+        pack_type = str(data.get("pack_type", "")).strip()
+        cats = data.get("categories")
+        if not pack_id or pack_type not in ("vendor_master", "option_pack") or not isinstance(cats, dict):
+            continue
+        term_cnt = sum(len(v) for v in cats.values() if isinstance(v, list))
+        discovered.append(
+            DiscoveredDictPack(
+                path=entry,
+                sha256_path=sidecar,
+                pack_id=pack_id,
+                pack_name=str(data.get("pack_name", pack_id)).strip() or pack_id,
+                pack_type=pack_type,
+                version=str(data.get("version", "1.0")).strip() or "1.0",
+                term_count=term_cnt,
+            )
+        )
     return discovered
 
 
@@ -589,36 +556,22 @@ def discover_usb_custom_dictionaries(
 
     署名付き更新辞書パック（辞書_更新 フォルダ・pack_type が vendor_master / option_pack の JSON）は除外する。
     """
-    mounts = list(find_usb_mounts(require_writable=False)) if usb_mounts is None else list(usb_mounts)
+    candidates = iter_usb_candidate_files(
+        subdirs=(USB_DICT_EXPORT_DIRNAME, ""),
+        suffixes={".json", ".csv", ".cgdict"},
+        usb_mounts=usb_mounts,
+    )
     results: list[Path] = []
-    seen: set[Path] = set()
-    scan_subdirs = (USB_DICT_EXPORT_DIRNAME, "")
-    for mount in mounts:
-        mount_path = Path(mount)
-        for sub in scan_subdirs:
-            search_dir = mount_path / sub if sub else mount_path
-            if not search_dir.is_dir():
-                continue
+    for entry in candidates:
+        if entry.suffix.lower() == ".json":
             try:
-                entries = sorted(search_dir.iterdir())
-            except OSError:
-                continue
-            for entry in entries:
-                if not entry.is_file() or entry.suffix.lower() not in {".json", ".csv", ".cgdict"}:
+                parsed = json.loads(entry.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict) and str(parsed.get("pack_type", "")).strip() in (
+                    "vendor_master",
+                    "option_pack",
+                ):
                     continue
-                resolved = entry.resolve()
-                if resolved in seen:
-                    continue
-                if entry.suffix.lower() == ".json":
-                    try:
-                        parsed = json.loads(entry.read_text(encoding="utf-8"))
-                        if isinstance(parsed, dict) and str(parsed.get("pack_type", "")).strip() in (
-                            "vendor_master",
-                            "option_pack",
-                        ):
-                            continue
-                    except (OSError, ValueError):
-                        pass
-                seen.add(resolved)
-                results.append(entry)
+            except (OSError, ValueError):
+                pass
+        results.append(entry)
     return results

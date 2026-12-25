@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from src.config import LOCAL_DICT_PATH
-from src.dictionary import LocalDictionary, load_local_dictionary  # noqa: F401
+from src.dictionary import LocalDictionary
 
 
 @dataclass

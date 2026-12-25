@@ -18,12 +18,12 @@ import streamlit as st
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import (
-    JST,
     AuditLogger,
     AuditVerificationResult,
     ClockAnomalyError,
     resolve_export_date_range,
 )
+from src.common import JST
 from src.auth import (
     ROLE_LABELS,
     AppSettings,
@@ -147,6 +147,7 @@ def get_logger() -> AuditLogger:
     )
 
 
+@st.cache_resource
 def get_clock_guard() -> ClockGuard:
     return ClockGuard(
         get_logger(),
@@ -164,6 +165,7 @@ def _run_daily_audit_maintenance(jst_date_key: str) -> bool:
     return True
 
 
+@st.cache_resource
 def get_auth_store() -> AuthStore:
     return AuthStore(AUDIT_DB_PATH)
 
@@ -200,7 +202,6 @@ def _clear_auth_session(*, notice: str = "") -> None:
     st.session_state.pop("last_audit_verify", None)
     st.session_state.pop("bcp_inspect_result", None)
     st.session_state.pop("init_bcp_inspect", None)
-    st.session_state.pop("dict_custom_usb_pass", None)
     st.session_state.pop("dict_flash_success", None)
     st.session_state.pop("bcp_flash_success", None)
     st.session_state.pop("clock_flash_success", None)
@@ -234,11 +235,7 @@ def _logout_and_lock(
 
 
 def _operator_kwargs(user: AuthUser) -> dict[str, str]:
-    return {
-        "operator_id": user.operator_id,
-        "operator_name": user.display_name,
-        "operator_role": user.role,
-    }
+    return user.to_context().as_kwargs()
 
 
 @st.fragment(run_every=IDLE_WATCH_INTERVAL_SECONDS)
@@ -428,15 +425,15 @@ def show_detail_dialog(
                 key=edit_key,
                 label_visibility="collapsed",
             )
+            current_warnings = recheck_anonymized_text(edited_text, anonymizer.dictionary)
         else:
             edited_text = st.session_state[edit_key]
-            preview_warnings = recheck_anonymized_text(edited_text, anonymizer.dictionary)
+            current_warnings = recheck_anonymized_text(edited_text, anonymizer.dictionary)
             st.markdown(
-                render_highlighted_anonymized(edited_text, preview_warnings),
+                render_highlighted_anonymized(edited_text, current_warnings),
                 unsafe_allow_html=True,
             )
 
-    current_warnings = recheck_anonymized_text(edited_text, anonymizer.dictionary)
     if current_warnings:
         st.markdown(
             f'<div class="cg-verdict-warn">{SVG_ICONS["warn"]} '
@@ -1972,11 +1969,16 @@ def render_other_pending_guard_screen(
                 use_container_width=True,
                 key="guard_discard_start_btn",
             ):
-                discard_pending_items(
-                    logger=logger,
-                    reason=f"other_operator_discard:{prev_owner_id}",
-                    **_operator_kwargs(current_user),
-                )
+                try:
+                    discard_pending_items(
+                        logger=logger,
+                        reason=f"other_operator_discard:{prev_owner_id}",
+                        **_operator_kwargs(current_user),
+                    )
+                except ClockAnomalyError as exc:
+                    st.error(str(exc))
+                    st.rerun()
+                    return
                 st.session_state["show_add_uploader"] = False
                 st.rerun()
 
@@ -2139,11 +2141,16 @@ def render_list_screen(
                 st.rerun()
         with sub_r:
             if st.button("やり直す", use_container_width=True, key="discard_all_btn"):
-                discard_pending_items(
-                    logger=logger,
-                    reason="operator_discard_all",
-                    **_operator_kwargs(current_user),
-                )
+                try:
+                    discard_pending_items(
+                        logger=logger,
+                        reason="operator_discard_all",
+                        **_operator_kwargs(current_user),
+                    )
+                except ClockAnomalyError as exc:
+                    st.error(str(exc))
+                    st.rerun()
+                    return
                 st.session_state["show_add_uploader"] = False
                 st.rerun()
 

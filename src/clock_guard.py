@@ -19,14 +19,12 @@ import subprocess
 from typing import Callable, Sequence
 
 from src.audit_log import (
-    JST,
     AuditLogger,
     ClockAnomalyError,
-    _detect_clock_anomaly,
-    _format_iso,
-    _now_jst,
+    detect_clock_anomaly,
 )
-from src.auth import AuthStore, has_permission
+from src.auth import AuthStore, has_permission, verify_admin_reauth
+from src.common import JST, format_iso, now_jst
 from src.config import (
     CLOCK_HELPER_PATH,
     CLOCK_LARGE_DELTA_SECONDS,
@@ -78,15 +76,15 @@ class ClockStatus:
 
     @property
     def now_iso(self) -> str:
-        return _format_iso(self.now)
+        return format_iso(self.now)
 
     @property
     def trusted_latest_iso(self) -> str:
-        return _format_iso(self.trusted_latest) if self.trusted_latest is not None else ""
+        return format_iso(self.trusted_latest) if self.trusted_latest is not None else ""
 
     @property
     def last_check_or_adjust_iso(self) -> str:
-        return _format_iso(self.last_check_or_adjust) if self.last_check_or_adjust is not None else ""
+        return format_iso(self.last_check_or_adjust) if self.last_check_or_adjust is not None else ""
 
 
 @dataclass(frozen=True)
@@ -127,13 +125,13 @@ def parse_release_info_built_at(path: Path) -> datetime | None:
         normalized = re.sub(r"\s+([+-]\d{2}:?\d{2})$", r"\1", normalized)
         try:
             dt = datetime.fromisoformat(normalized)
-            return _now_jst(dt)
+            return now_jst(dt)
         except ValueError:
             pass
         for fmt in ("%Y-%m-%d %H:%M:%S%z", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
             try:
                 dt = datetime.strptime(normalized, fmt)
-                return _now_jst(dt)
+                return now_jst(dt)
             except ValueError:
                 continue
     return None
@@ -291,7 +289,7 @@ class ClockGuard:
         operator_role: str = "system",
     ) -> ClockStatus:
         """現在の OS 時刻を評価し、異常時は重複抑止付きで CLOCK_ANOMALY を記録する."""
-        now_dt = _now_jst(now)
+        now_dt = now_jst(now)
         ref_state = self.logger.get_clock_reference_state()
         floor_info = find_release_floor(
             usb_mounts=usb_mounts,
@@ -307,7 +305,7 @@ class ClockGuard:
             days_since = int(elapsed.total_seconds() // 86400)
             reminder_due = elapsed >= timedelta(days=CLOCK_REMINDER_DAYS)
 
-        anomaly = _detect_clock_anomaly(
+        anomaly = detect_clock_anomaly(
             now_dt,
             ref_state.trusted_latest_ts,
             release_floor_ts=floor_info.built_at if floor_info is not None else None,
@@ -371,7 +369,7 @@ class ClockGuard:
         if not has_permission(operator_role, "manage_clock"):
             raise PermissionError("時刻点検の記録は管理者のみ実行できます。")
 
-        now_dt = _now_jst(now)
+        now_dt = now_jst(now)
         status = self.evaluate(
             now=now_dt,
             usb_mounts=usb_mounts,
@@ -419,40 +417,32 @@ class ClockGuard:
         if not has_permission(operator_role, "manage_clock"):
             raise PermissionError("時刻校正は管理者のみ実行できます。")
 
-        before_dt = _now_jst(now)
-        after_dt = _now_jst(target_dt)
+        before_dt = now_jst(now)
+        after_dt = now_jst(target_dt)
         delta_seconds = int(round((after_dt - before_dt).total_seconds()))
 
         # 1. 管理者 PIN 再認証（案A①）＋ DB 上の実ロール再確認（多層防御）
-        auth_res = auth_store.verify_pin(operator_id, admin_pin, now=before_dt)
-        if not auth_res.ok:
-            fail_status = "BLOCKED" if auth_res.locked_remaining_seconds > 0 else "WARN"
-            note_parts = [f"target_id={operator_id}", "context=time_adjust_reauth"]
-            if auth_res.locked_remaining_seconds > 0:
-                note_parts.append(f"locked_sec={auth_res.locked_remaining_seconds}")
-            self.logger.log_event(
-                action="LOGIN_FAIL",
-                status=fail_status,
-                note="; ".join(note_parts),
-                operator_id=operator_id,
-                operator_name=operator_name,
-                operator_role=operator_role,
-                timestamp=before_dt,
-            )
+        reauth = verify_admin_reauth(
+            auth_store,
+            self.logger,
+            operator_id=operator_id,
+            admin_pin=admin_pin,
+            required_permission="manage_clock",
+            context="time_adjust_reauth",
+            operator_name=operator_name,
+            operator_role=operator_role,
+            now=before_dt,
+            permission_error_message="時刻校正は有効な管理者アカウントのみ実行できます。",
+        )
+        if not reauth.ok:
             return TimeAdjustResult(
                 ok=False,
                 before_ts=before_dt,
                 after_ts=after_dt,
                 delta_seconds=delta_seconds,
-                message=auth_res.error or "管理者 PIN の再認証に失敗しました。",
+                message=reauth.error,
                 auth_failed=True,
             )
-        if (
-            auth_res.user is None
-            or not auth_res.user.is_active
-            or not has_permission(auth_res.user.role, "manage_clock")
-        ):
-            raise PermissionError("時刻校正は有効な管理者アカウントのみ実行できます。")
 
         # 2. 入力日時の妥当性検証（年レンジ・リリース日時下限・大幅変更時の理由必須）
         if not (_MIN_VALID_YEAR <= after_dt.year <= _MAX_VALID_YEAR):
@@ -475,8 +465,8 @@ class ClockGuard:
                 after_ts=after_dt,
                 delta_seconds=delta_seconds,
                 message=(
-                    f"校正先日時（{_format_iso(after_dt)}）は配布パッケージ作成日時"
-                    f"（{_format_iso(floor_info.built_at)}）より過去に設定できません。"
+                    f"校正先日時（{format_iso(after_dt)}）は配布パッケージ作成日時"
+                    f"（{format_iso(floor_info.built_at)}）より過去に設定できません。"
                 ),
             )
 
@@ -495,8 +485,8 @@ class ClockGuard:
         executor = self._helper_executor or (lambda ts: _default_helper_executor(ts, self.helper_path))
         helper_ok, helper_output = executor(target_str)
 
-        before_iso = _format_iso(before_dt)
-        after_iso = _format_iso(after_dt)
+        before_iso = format_iso(before_dt)
+        after_iso = format_iso(after_dt)
 
         if not helper_ok:
             note_parts = [

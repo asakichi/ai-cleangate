@@ -19,6 +19,7 @@ UPDATE_SERVICES=(
   "unattended-upgrades.service"
 )
 
+# src/network_status.py の LINUX_NET_MODULES と完全同期（全 21 種）
 NET_MODULES=(
   "iwlmvm"
   "iwlwifi"
@@ -29,6 +30,18 @@ NET_MODULES=(
   "bluetooth"
   "r8169"
   "e1000e"
+  "igc"
+  "igb"
+  "tg3"
+  "realtek"
+  "rtw88_core"
+  "rtw89_core"
+  "ath10k_core"
+  "ath11k"
+  "mt7921e"
+  "cdc_ether"
+  "r8152"
+  "rndis_host"
 )
 
 require_root() {
@@ -92,7 +105,7 @@ disable_airgap() {
 
   echo "[3/5] 無線ブロックを解除し、モジュールを再ロードしています..."
   rfkill unblock all 2>/dev/null || true
-  for mod in "iwlwifi" "iwlmvm" "r8169" "e1000e" "btusb"; do
+  for mod in "${NET_MODULES[@]}"; do
     modprobe "$mod" 2>/dev/null || true
   done
 
@@ -129,8 +142,9 @@ show_status() {
 
   echo ""
   echo "--- ロード中の通信モジュール ---"
-  local loaded
-  loaded=$(lsmod | grep -E "^(iwlwifi|iwlmvm|btusb|r8169|e1000e)\b" || true)
+  local mod_regex loaded
+  mod_regex="^($(IFS='|'; echo "${NET_MODULES[*]}"))\\b"
+  loaded=$(lsmod | grep -E "$mod_regex" || true)
   if [ -z "$loaded" ]; then
     echo "(なし：完全遮断状態)"
   else

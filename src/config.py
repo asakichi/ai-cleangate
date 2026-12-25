@@ -116,13 +116,7 @@ class DataPaths:
 
 DEFAULT_PATHS = DataPaths(DATA_ROOT)
 
-# 後方互換用定数
-DIR_RAW = DEFAULT_PATHS.raw
-DIR_PROCESSING = DEFAULT_PATHS.processing
-DIR_ANONYMIZED = DEFAULT_PATHS.anonymized
-DIR_CLEAN = DEFAULT_PATHS.clean
-DIR_ERROR = DEFAULT_PATHS.error
-MAPPING_DIR = DEFAULT_PATHS.mappings
+# 永続 DB パス定数
 AUDIT_DB_PATH = DEFAULT_PATHS.audit_db
 LEGACY_AUDIT_DB_PATH = DEFAULT_PATHS.legacy_audit_db
 DICTIONARY_DB_PATH = DEFAULT_PATHS.dictionary_db
@@ -168,24 +162,4 @@ def find_usb_mounts(*, require_writable: bool = True) -> list[Path]:
             if (not require_writable) or os.access(mount, os.W_OK):
                 seen.add(resolved)
                 candidates.append(mount)
-    return candidates
-
-
-def find_usb_data_roots() -> list[Path]:
-    """後方互換用: Ubuntu (/run/media/$USER/*, /media/$USER/*) 配下の USB DATA フォルダ候補を探索する."""
-    user = os.environ.get("USER", "")
-    candidates: list[Path] = []
-    for base_str in (f"/run/media/{user}", f"/media/{user}"):
-        base = Path(base_str)
-        if not base.is_dir():
-            continue
-        try:
-            mounts = sorted(base.iterdir())
-        except OSError:
-            continue
-        for mount in mounts:
-            if mount.is_dir():
-                data_dir = mount / "DATA"
-                if data_dir.is_dir():
-                    candidates.append(data_dir)
     return candidates

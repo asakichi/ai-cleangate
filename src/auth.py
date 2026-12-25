@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import hashlib
 import hmac
 import math
@@ -13,14 +13,21 @@ import re
 import secrets
 import sqlite3
 import time
+from typing import Any
 
+from src.common import (
+    JST,
+    OperatorContext,
+    connect_sqlite,
+    format_iso as _format_iso,
+    now_jst as _now_jst,
+    parse_iso as _parse_iso,
+)
 from src.config import (
     IDLE_TIMEOUT_DEFAULT_MINUTES,
     IDLE_TIMEOUT_MAX_MINUTES,
     IDLE_TIMEOUT_MIN_MINUTES,
 )
-
-JST = timezone(timedelta(hours=9))
 
 VALID_ROLES = ("operator", "admin")
 MAX_FAILED_ATTEMPTS = 5
@@ -98,6 +105,14 @@ class AuthUser:
     def role_label(self) -> str:
         return ROLE_LABELS.get(self.role, self.role)
 
+    def to_context(self) -> OperatorContext:
+        """監査ログ・各種サービス呼び出し用の操作者コンテキストを生成する."""
+        return OperatorContext(
+            operator_id=self.operator_id,
+            operator_name=self.display_name,
+            operator_role=self.role,
+        )
+
 
 @dataclass(frozen=True)
 class AuthResult:
@@ -111,33 +126,22 @@ class AuthResult:
 
 
 @dataclass(frozen=True)
+class AdminReauthResult:
+    """機密操作（時刻校正・辞書出力・BCP バックアップ／復元）前の管理者 PIN 再認証結果."""
+
+    ok: bool
+    user: AuthUser | None = None
+    error: str = ""
+    auth_failed: bool = False
+
+
+@dataclass(frozen=True)
 class AppSettings:
     """管理者が変更可能なアプリ詳細オプション."""
 
     idle_timeout_minutes: int = IDLE_TIMEOUT_DEFAULT_MINUTES
     score_threshold: float = DEFAULT_SCORE_THRESHOLD
     delete_usb_source: bool = DEFAULT_DELETE_USB_SOURCE
-
-
-def _now_jst(now: datetime | None = None) -> datetime:
-    if now is None:
-        return datetime.now(JST)
-    if now.tzinfo is None:
-        return now.replace(tzinfo=JST)
-    return now.astimezone(JST)
-
-
-def _format_iso(dt: datetime) -> str:
-    return dt.astimezone(JST).isoformat(timespec="seconds")
-
-
-def _parse_iso(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    dt = datetime.fromisoformat(value)
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=JST)
-    return dt.astimezone(JST)
 
 
 def has_permission(role: str, permission: str) -> bool:
@@ -298,12 +302,7 @@ class AuthStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        conn.execute("PRAGMA busy_timeout=5000;")
-        return conn
+        return connect_sqlite(self.db_path, timeout=5.0)
 
     def _init_db(self) -> None:
         now_iso = _format_iso(_now_jst())
@@ -767,3 +766,52 @@ class AuthStore:
                 conn.commit()
 
         return self.get_settings()
+
+
+def verify_admin_reauth(
+    auth_store: AuthStore,
+    logger: Any,
+    *,
+    operator_id: str,
+    admin_pin: str,
+    required_permission: str,
+    context: str,
+    operator_name: str = "",
+    operator_role: str = "",
+    now: datetime | None = None,
+    permission_error_message: str = "この操作は有効な管理者アカウントのみ実行できます。",
+) -> AdminReauthResult:
+    """管理者 PIN 再認証・失敗時 LOGIN_FAIL 監査記録・DB 上の実ロール権限検証を一元実行する."""
+    now_dt = _now_jst(now)
+    auth_res = auth_store.verify_pin(operator_id, admin_pin, now=now_dt)
+    if not auth_res.ok:
+        target_user = auth_store.get_user(operator_id) if (not operator_name or not operator_role) else None
+        resolved_name = operator_name or (target_user.display_name if target_user else operator_id)
+        resolved_role = operator_role or (target_user.role if target_user else "unknown")
+        fail_status = "BLOCKED" if auth_res.locked_remaining_seconds > 0 else "WARN"
+        note_parts = [f"target_id={operator_id}", f"context={context}"]
+        if auth_res.locked_remaining_seconds > 0:
+            note_parts.append(f"locked_sec={auth_res.locked_remaining_seconds}")
+        logger.log_event(
+            action="LOGIN_FAIL",
+            status=fail_status,
+            note="; ".join(note_parts),
+            operator_id=operator_id,
+            operator_name=resolved_name,
+            operator_role=resolved_role,
+            timestamp=now_dt,
+        )
+        return AdminReauthResult(
+            ok=False,
+            error=auth_res.error or "管理者 PIN の再認証に失敗しました。",
+            auth_failed=True,
+        )
+
+    if (
+        auth_res.user is None
+        or not auth_res.user.is_active
+        or not has_permission(auth_res.user.role, required_permission)
+    ):
+        raise PermissionError(permission_error_message)
+
+    return AdminReauthResult(ok=True, user=auth_res.user)

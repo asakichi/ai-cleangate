@@ -7,6 +7,8 @@ import io
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.common import write_utf8_lf  # noqa: F401 - 公開 API として再エクスポート
+
 
 class DocumentLoadError(Exception):
     """非対応形式や読み取り不能時の例外."""
@@ -112,6 +114,20 @@ def _read_text_with_info(path: Path) -> ExtractedDocument:
     )
 
 
+def _build_binary_document(joined_text: str, source_encoding: str) -> ExtractedDocument:
+    """バイナリ形式（DOCX / XLSX / PDF）から抽出したテキストを LF 正規化して返す."""
+    nl, nl_conv = _detect_newline_style(joined_text)
+    normalized = joined_text.replace("\r\n", "\n").replace("\r", "\n")
+    return ExtractedDocument(
+        text=normalized,
+        source_encoding=source_encoding,
+        source_newline=nl,
+        encoding_converted=False,
+        newline_converted=nl_conv,
+        conversion_summary=_build_conversion_summary(source_encoding, nl, False, nl_conv),
+    )
+
+
 def extract_text_with_info(path: Path) -> ExtractedDocument:
     """対象ファイルからテキストと文字コード・改行コード変換情報を抽出する."""
     ext = path.suffix.lower()
@@ -146,16 +162,7 @@ def extract_text_with_info(path: Path) -> ExtractedDocument:
                 if any(cells):
                     parts.append("\t".join(cells))
         joined = "\n".join(parts)
-        nl, nl_conv = _detect_newline_style(joined)
-        normalized = joined.replace("\r\n", "\n").replace("\r", "\n")
-        return ExtractedDocument(
-            text=normalized,
-            source_encoding="バイナリ (DOCX)",
-            source_newline=nl,
-            encoding_converted=False,
-            newline_converted=nl_conv,
-            conversion_summary=_build_conversion_summary("バイナリ (DOCX)", nl, False, nl_conv),
-        )
+        return _build_binary_document(joined, "バイナリ (DOCX)")
 
     if ext == ".xlsx":
         try:
@@ -175,16 +182,7 @@ def extract_text_with_info(path: Path) -> ExtractedDocument:
         finally:
             wb.close()
         joined = "\n".join(parts)
-        nl, nl_conv = _detect_newline_style(joined)
-        normalized = joined.replace("\r\n", "\n").replace("\r", "\n")
-        return ExtractedDocument(
-            text=normalized,
-            source_encoding="バイナリ (XLSX)",
-            source_newline=nl,
-            encoding_converted=False,
-            newline_converted=nl_conv,
-            conversion_summary=_build_conversion_summary("バイナリ (XLSX)", nl, False, nl_conv),
-        )
+        return _build_binary_document(joined, "バイナリ (XLSX)")
 
     if ext == ".pdf":
         try:
@@ -199,16 +197,7 @@ def extract_text_with_info(path: Path) -> ExtractedDocument:
             raise DocumentLoadError(
                 f"テキストを抽出できませんでした（スキャン画像 PDF の可能性があります）: {path.name}"
             )
-        nl, nl_conv = _detect_newline_style(joined)
-        normalized = joined.replace("\r\n", "\n").replace("\r", "\n")
-        return ExtractedDocument(
-            text=normalized,
-            source_encoding="バイナリ (PDF)",
-            source_newline=nl,
-            encoding_converted=False,
-            newline_converted=nl_conv,
-            conversion_summary=_build_conversion_summary("バイナリ (PDF)", nl, False, nl_conv),
-        )
+        return _build_binary_document(joined, "バイナリ (PDF)")
 
     raise DocumentLoadError(f"未対応のファイル形式です: {ext}")
 
@@ -216,11 +205,3 @@ def extract_text_with_info(path: Path) -> ExtractedDocument:
 def extract_text(path: Path) -> str:
     """対象ファイルからプレーンテキストを抽出する."""
     return extract_text_with_info(path).text
-
-
-def write_utf8_lf(path: Path, text: str) -> None:
-    """UTF-8 (BOMなし) ・改行コード LF で書き出す."""
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as f:
-        f.write(normalized)

@@ -19,6 +19,7 @@ from typing import Any
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from src.common import compute_file_sha256, parse_sha256_sidecar_text
 from src.config import MAX_PASSPHRASE_LENGTH, MIN_PASSPHRASE_LENGTH
 
 ARCHIVE_MAGIC = b"CGBKP001"
@@ -58,15 +59,6 @@ class EncryptedArchiveResult:
     file_count: int
 
 
-def compute_file_sha256(path: Path) -> str:
-    """ファイルの SHA-256（小文字 16 進 64 文字）を算出する."""
-    h = hashlib.sha256()
-    with Path(path).open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def write_sha256_sidecar(target_path: Path, *, digest: str | None = None) -> tuple[Path, str]:
     """sha256sum -c 互換の .sha256 サイドカーファイルを UTF-8（BOM なし・LF）で書き出す."""
     target = Path(target_path)
@@ -82,15 +74,13 @@ def parse_sha256_sidecar(sidecar_path: Path) -> str:
     if not path.is_file():
         raise CryptoArchiveError(f"整合性検証用の .sha256 ファイルが見つかりません: {path.name}")
     try:
-        raw = path.read_text(encoding="utf-8").strip()
+        raw = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise CryptoArchiveError(f".sha256 ファイルの読み込みに失敗しました: {exc}") from exc
-    if not raw:
-        raise CryptoArchiveError(f".sha256 ファイルが空です: {path.name}")
-    token = raw.splitlines()[0].strip().split()[0].lower()
-    if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
-        raise CryptoArchiveError(f".sha256 ファイルの形式が不正です: {path.name}")
-    return token
+    try:
+        return parse_sha256_sidecar_text(raw, source_name=path.name)
+    except ValueError as exc:
+        raise CryptoArchiveError(str(exc)) from exc
 
 
 def verify_sha256_sidecar(

@@ -10,12 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from src.anonymizer import JapaneseAnonymizer
-from src.audit_log import (
-    AuditLogger,
-    ClockAnomalyError,
+from src.audit_log import AuditLogger, ClockAnomalyError
+from src.common import (
+    OperatorContext,
     compute_bytes_sha256,
-    compute_sha256,
+    compute_file_sha256 as compute_sha256,
     compute_text_sha256,
+    resolve_operator,
+    unique_path,
 )
 from src.config import (
     DEFAULT_PATHS,
@@ -29,7 +31,7 @@ from src.config import (
     DataPaths,
 )
 from src.dictionary import LocalDictionary
-from src.loaders import DocumentLoadError, extract_text_with_info, write_utf8_lf
+from src.loaders import extract_text_with_info, write_utf8_lf
 from src.rechecker import RecheckWarning, recheck_anonymized_text
 
 
@@ -233,16 +235,21 @@ def process_raw_file(
     *,
     score_threshold: float = 0.5,
     paths: DataPaths = DEFAULT_PATHS,
+    operator: OperatorContext | None = None,
     operator_id: str = "",
     operator_name: str = "",
     operator_role: str = "",
 ) -> ProcessOutcome:
     """01_RawData の 1 ファイルを匿名化し、03_Anonymized（または失敗時 05_Error_Files）へ送る."""
-    logger.assert_clock_safe(
-        operator_id=operator_id or "SYSTEM",
-        operator_name=operator_name or "システム",
-        operator_role=operator_role or "system",
+    op_raw = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
+        normalize=False,
     )
+    op_norm = op_raw.normalized()
+    logger.assert_clock_safe(operator=op_norm)
     paths.ensure_dirs()
     t0 = time.perf_counter()
     file_hash = compute_sha256(raw_path)
@@ -273,8 +280,8 @@ def process_raw_file(
             "dictionary_sha256": dict_sha256,
             "initial_anonymized_sha256": initial_anon_sha256,
             "manual_edited": False,
-            "owner_operator_id": operator_id.strip(),
-            "owner_display_name": operator_name.strip(),
+            "owner_operator_id": op_raw.operator_id.strip(),
+            "owner_display_name": op_raw.operator_name.strip(),
             "engine_mode": result.engine_mode,
             "source_encoding": extracted.source_encoding,
             "source_newline": extracted.source_newline,
@@ -306,9 +313,6 @@ def process_raw_file(
         }
         write_utf8_lf(_meta_path(item_id, paths), json.dumps(meta, ensure_ascii=False, indent=2))
 
-        # 元ファイルは 01_RawData から削除（02_Processing 内に処理中として保持、承認時に消去）
-        raw_path.unlink(missing_ok=True)
-
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         status = "WARN" if warnings else "PASS"
         logger.log_event(
@@ -321,10 +325,10 @@ def process_raw_file(
             recheck_warnings_count=len(warnings),
             processing_ms=elapsed_ms,
             note=f"engine={result.engine_mode}; {extracted.conversion_summary}",
-            operator_id=operator_id,
-            operator_name=operator_name,
-            operator_role=operator_role,
+            operator=op_norm,
         )
+        # 監査記録完了後に 01_RawData から削除（02_Processing 内に処理中として保持、承認時に消去）
+        raw_path.unlink(missing_ok=True)
         return ProcessOutcome(
             filename=raw_path.name,
             item_id=item_id,
@@ -338,7 +342,7 @@ def process_raw_file(
     except ClockAnomalyError:
         proc_copy.unlink(missing_ok=True)
         raise
-    except (DocumentLoadError, Exception) as exc:
+    except Exception as exc:
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         err_dest = paths.error / raw_path.name
         if raw_path.exists():
@@ -354,9 +358,7 @@ def process_raw_file(
             status="ERROR",
             processing_ms=elapsed_ms,
             note=str(exc),
-            operator_id=operator_id,
-            operator_name=operator_name,
-            operator_role=operator_role,
+            operator=op_norm,
         )
         return ProcessOutcome(
             filename=raw_path.name,
@@ -376,16 +378,19 @@ def approve_to_clean(
     *,
     local_dict_source: Path | LocalDictionary = LOCAL_DICT_PATH,
     paths: DataPaths = DEFAULT_PATHS,
+    operator: OperatorContext | None = None,
     operator_id: str = "",
     operator_name: str = "",
     operator_role: str = "",
 ) -> Path:
     """目視確認・手動修正済みのテキストを再検査し、04_CleanData へ確定出力する."""
-    logger.assert_clock_safe(
-        operator_id=operator_id or "SYSTEM",
-        operator_name=operator_name or "システム",
-        operator_role=operator_role or "system",
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
     )
+    logger.assert_clock_safe(operator=op)
     meta_file = _meta_path(item_id, paths)
     meta = json.loads(meta_file.read_text(encoding="utf-8"))
     warnings = recheck_anonymized_text(final_text, local_dict_source)
@@ -415,9 +420,7 @@ def approve_to_clean(
         recheck_warnings_count=len(warnings),
         manual_edited=manual_edited,
         note=f"output={out_path.name}",
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
+        operator=op,
     )
     return out_path
 
@@ -429,16 +432,19 @@ def quarantine_item(
     *,
     edited_text: str | None = None,
     paths: DataPaths = DEFAULT_PATHS,
+    operator: OperatorContext | None = None,
     operator_id: str = "",
     operator_name: str = "",
     operator_role: str = "",
 ) -> None:
     """目視確認で NG と判断されたファイルの生データ(RawData)と匿名化後(Anonymized)を 05_Error_Files へ隔離する."""
-    logger.assert_clock_safe(
-        operator_id=operator_id or "SYSTEM",
-        operator_name=operator_name or "システム",
-        operator_role=operator_role or "system",
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
     )
+    logger.assert_clock_safe(operator=op)
     meta_file = _meta_path(item_id, paths)
     meta = json.loads(meta_file.read_text(encoding="utf-8"))
     orig_filename = meta["filename"]
@@ -484,9 +490,7 @@ def quarantine_item(
         action="QUARANTINE",
         status="WARN",
         note=reason,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
+        operator=op,
     )
 
 
@@ -501,16 +505,20 @@ def ingest_uploaded_file(
     *,
     score_threshold: float = 0.5,
     paths: DataPaths = DEFAULT_PATHS,
+    operator: OperatorContext | None = None,
     operator_id: str = "",
     operator_name: str = "",
     operator_role: str = "",
 ) -> ProcessOutcome:
     """画面から投入されたファイル（バイト列）をローカル作業領域へ受け取り、即座に匿名化・再検査する."""
-    logger.assert_clock_safe(
-        operator_id=operator_id or "SYSTEM",
-        operator_name=operator_name or "システム",
-        operator_role=operator_role or "system",
+    op_raw = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
+        normalize=False,
     )
+    logger.assert_clock_safe(operator=op_raw.normalized())
     paths.ensure_dirs()
     safe_name = Path(filename).name
     if not safe_name or safe_name in {".", ".."}:
@@ -523,9 +531,7 @@ def ingest_uploaded_file(
         logger,
         score_threshold=score_threshold,
         paths=paths,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
+        operator=op_raw,
     )
 
 
@@ -561,15 +567,77 @@ def save_item_review(
 def _unique_dest_path(dest_dir: Path, orig_filename: str) -> Path:
     """出力先に同名ファイルがある場合は連番を付与し、上書き事故を防ぐ."""
     stem = Path(orig_filename).stem or "document"
-    candidate = dest_dir / f"{stem}_安全化.txt"
-    if not candidate.exists():
-        return candidate
-    idx = 2
-    while True:
-        candidate = dest_dir / f"{stem}_安全化_{idx}.txt"
-        if not candidate.exists():
-            return candidate
-        idx += 1
+    return unique_path(dest_dir, f"{stem}_安全化", ".txt")
+
+
+_USB_SOURCE_DELETE_EXCLUDED_DIRS: frozenset[str] = frozenset(
+    {
+        USB_OUTPUT_DIRNAME,
+        USB_ERROR_DIRNAME,
+        USB_AUDIT_EXPORT_DIRNAME,
+        USB_DICT_EXPORT_DIRNAME,
+        USB_BACKUP_EXPORT_DIRNAME,
+        "辞書_更新",
+        "UPDATE_DICT",
+        "UPDATE",
+        "04_CleanData",
+        "05_Error_Files",
+    }
+)
+
+
+def _index_usb_candidate_paths(
+    usb_mount: Path,
+    target_names: set[str],
+) -> dict[str, list[Path]]:
+    """USB 内を 1 回だけ走査し、除外フォルダ外の同名候補ファイル一覧をインデックス化する."""
+    indexed: dict[str, list[Path]] = {}
+    if not target_names or not usb_mount.is_dir():
+        return indexed
+
+    def _walk(directory: Path) -> None:
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                if entry.name in _USB_SOURCE_DELETE_EXCLUDED_DIRS:
+                    continue
+                _walk(entry)
+            elif entry.is_file() and entry.name in target_names:
+                indexed.setdefault(entry.name, []).append(entry)
+
+    _walk(usb_mount)
+    return indexed
+
+
+def _delete_matching_from_index(
+    indexed_paths: dict[str, list[Path]],
+    filename: str,
+    expected_hashes: set[str],
+) -> int:
+    """事前インデックス済みの候補パスから SHA-256 完全一致ファイルのみを安全削除する."""
+    candidates = indexed_paths.get(filename)
+    if not candidates or not expected_hashes:
+        return 0
+    deleted = 0
+    remaining: list[Path] = []
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            if compute_sha256(candidate) in expected_hashes:
+                candidate.unlink(missing_ok=True)
+                deleted += 1
+            else:
+                remaining.append(candidate)
+        except OSError:
+            remaining.append(candidate)
+    indexed_paths[filename] = remaining
+    return deleted
 
 
 def delete_matching_usb_sources(
@@ -587,43 +655,38 @@ def delete_matching_usb_sources(
     if not target_map:
         return 0
 
-    excluded_dirs = {
-        USB_OUTPUT_DIRNAME,
-        USB_ERROR_DIRNAME,
-        USB_AUDIT_EXPORT_DIRNAME,
-        USB_DICT_EXPORT_DIRNAME,
-        USB_BACKUP_EXPORT_DIRNAME,
-        "辞書_更新",
-        "UPDATE_DICT",
-        "UPDATE",
-        "04_CleanData",
-        "05_Error_Files",
-    }
+    indexed = _index_usb_candidate_paths(usb_mount, set(target_map.keys()))
     deleted = 0
-
-    def _walk(directory: Path) -> None:
-        nonlocal deleted
-        try:
-            entries = list(directory.iterdir())
-        except OSError:
-            return
-        for entry in entries:
-            if entry.name.startswith("."):
-                continue
-            if entry.is_dir():
-                if entry.name in excluded_dirs:
-                    continue
-                _walk(entry)
-            elif entry.is_file() and entry.name in target_map:
-                try:
-                    if compute_sha256(entry) in target_map[entry.name]:
-                        entry.unlink(missing_ok=True)
-                        deleted += 1
-                except OSError:
-                    continue
-
-    _walk(usb_mount)
+    for fname, hashes in target_map.items():
+        deleted += _delete_matching_from_index(indexed, fname, hashes)
     return deleted
+
+
+def _prepare_and_cleanup_pending_item(
+    item: dict[str, Any],
+    *,
+    local_dict_source: Path | LocalDictionary,
+    paths: DataPaths,
+) -> tuple[list[RecheckWarning], str, bool, str]:
+    """承認待ちアイテムの再検査・辞書ハッシュ・手動編集判定を行い、ローカル一時データを消去する."""
+    item_id = item["item_id"]
+    orig_filename = item["filename"]
+    final_text = item["anonymized_text"]
+    reviewed_tag = "manual" if item.get("reviewed") else "auto"
+
+    warnings = recheck_anonymized_text(final_text, local_dict_source)
+    dict_sha256 = _resolve_dictionary_sha256(
+        local_dict_source, str(item.get("dictionary_sha256", ""))
+    )
+    initial_sha = str(item.get("initial_anonymized_sha256", ""))
+    manual_edited = bool(item.get("manual_edited", False)) or (
+        bool(initial_sha) and compute_text_sha256(final_text) != initial_sha
+    )
+
+    _anonymized_path(item_id, paths).unlink(missing_ok=True)
+    (paths.processing / orig_filename).unlink(missing_ok=True)
+    _meta_path(item_id, paths).unlink(missing_ok=True)
+    return warnings, dict_sha256, manual_edited, reviewed_tag
 
 
 def finalize_and_export_to_usb(
@@ -633,16 +696,19 @@ def finalize_and_export_to_usb(
     local_dict_source: Path | LocalDictionary = LOCAL_DICT_PATH,
     delete_usb_source: bool = False,
     paths: DataPaths = DEFAULT_PATHS,
+    operator: OperatorContext | None = None,
     operator_id: str = "",
     operator_name: str = "",
     operator_role: str = "",
 ) -> ExportSummary:
     """確認待ちアイテムを一括承認して USB/安全化済み へ書き出し、ローカル一時データを消去する."""
-    logger.assert_clock_safe(
-        operator_id=operator_id or "SYSTEM",
-        operator_name=operator_name or "システム",
-        operator_role=operator_role or "system",
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
     )
+    logger.assert_clock_safe(operator=op)
     paths.ensure_dirs()
     dest_dir = usb_mount / USB_OUTPUT_DIRNAME
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -651,35 +717,35 @@ def finalize_and_export_to_usb(
     exported_names: list[str] = []
     deleted_src_total = 0
 
+    # 元ファイル自動削除 ON 時は USB 内を 1 回だけ事前走査して候補パスをインデックス化（O(M)）
+    usb_source_index: dict[str, list[Path]] = {}
+    if delete_usb_source and pending:
+        target_names = {
+            str(it.get("filename", ""))
+            for it in pending
+            if it.get("filename") and it.get("file_sha256")
+        }
+        usb_source_index = _index_usb_candidate_paths(usb_mount, target_names)
+
     for item in pending:
-        item_id = item["item_id"]
         orig_filename = item["filename"]
         orig_sha = str(item.get("file_sha256", ""))
         final_text = item["anonymized_text"]
-        reviewed_tag = "manual" if item.get("reviewed") else "auto"
 
-        warnings = recheck_anonymized_text(final_text, local_dict_source)
         out_path = _unique_dest_path(dest_dir, orig_filename)
         write_utf8_lf(out_path, final_text)
         out_sha256 = compute_sha256(out_path)
-        dict_sha256 = _resolve_dictionary_sha256(
-            local_dict_source, str(item.get("dictionary_sha256", ""))
-        )
-        initial_sha = str(item.get("initial_anonymized_sha256", ""))
-        manual_edited = bool(item.get("manual_edited", False)) or (
-            bool(initial_sha) and compute_text_sha256(final_text) != initial_sha
-        )
-
         exported_names.append(out_path.name)
 
-        # ローカル一時データと元ファイルコピーを完全消去
-        _anonymized_path(item_id, paths).unlink(missing_ok=True)
-        (paths.processing / orig_filename).unlink(missing_ok=True)
-        _meta_path(item_id, paths).unlink(missing_ok=True)
+        warnings, dict_sha256, manual_edited, reviewed_tag = _prepare_and_cleanup_pending_item(
+            item,
+            local_dict_source=local_dict_source,
+            paths=paths,
+        )
 
         item_deleted_src = 0
         if delete_usb_source and orig_filename and orig_sha:
-            item_deleted_src = delete_matching_usb_sources(usb_mount, [(orig_filename, orig_sha)])
+            item_deleted_src = _delete_matching_from_index(usb_source_index, orig_filename, {orig_sha})
             deleted_src_total += item_deleted_src
 
         # 途中失敗時の証跡欠落を防ぐため、搬出完了した 1 ファイルごとに即時記録する
@@ -698,9 +764,7 @@ def finalize_and_export_to_usb(
                 f"delete_usb_source={int(bool(delete_usb_source))}; "
                 f"deleted_src_count={item_deleted_src}"
             ),
-            operator_id=operator_id,
-            operator_name=operator_name,
-            operator_role=operator_role,
+            operator=op,
         )
 
     # 旧フロー等で 04_CleanData に残っていたファイルがあれば併せて搬出・消去
@@ -725,28 +789,27 @@ def finalize_and_collect_downloads(
     *,
     local_dict_source: Path | LocalDictionary = LOCAL_DICT_PATH,
     paths: DataPaths = DEFAULT_PATHS,
+    operator: OperatorContext | None = None,
     operator_id: str = "",
     operator_name: str = "",
     operator_role: str = "",
 ) -> list[tuple[str, bytes]]:
     """USB 未接続時のフォールバック: 一括承認してダウンロード用 (ファイル名, UTF-8バイト列) を返す."""
-    logger.assert_clock_safe(
-        operator_id=operator_id or "SYSTEM",
-        operator_name=operator_name or "システム",
-        operator_role=operator_role or "system",
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
     )
+    logger.assert_clock_safe(operator=op)
     paths.ensure_dirs()
     pending = list_pending_reviews(paths)
     results: list[tuple[str, bytes]] = []
     used_names: set[str] = set()
 
     for item in pending:
-        item_id = item["item_id"]
         orig_filename = item["filename"]
         final_text = item["anonymized_text"]
-        reviewed_tag = "manual" if item.get("reviewed") else "auto"
-
-        warnings = recheck_anonymized_text(final_text, local_dict_source)
         normalized = final_text.replace("\r\n", "\n").replace("\r", "\n")
 
         stem = Path(orig_filename).stem or "document"
@@ -759,18 +822,13 @@ def finalize_and_collect_downloads(
 
         out_bytes = normalized.encode("utf-8")
         out_sha256 = compute_bytes_sha256(out_bytes)
-        dict_sha256 = _resolve_dictionary_sha256(
-            local_dict_source, str(item.get("dictionary_sha256", ""))
-        )
-        initial_sha = str(item.get("initial_anonymized_sha256", ""))
-        manual_edited = bool(item.get("manual_edited", False)) or (
-            bool(initial_sha) and compute_text_sha256(final_text) != initial_sha
-        )
         results.append((out_name, out_bytes))
 
-        _anonymized_path(item_id, paths).unlink(missing_ok=True)
-        (paths.processing / orig_filename).unlink(missing_ok=True)
-        _meta_path(item_id, paths).unlink(missing_ok=True)
+        warnings, dict_sha256, manual_edited, reviewed_tag = _prepare_and_cleanup_pending_item(
+            item,
+            local_dict_source=local_dict_source,
+            paths=paths,
+        )
 
         logger.log_event(
             filename=orig_filename,
@@ -783,9 +841,7 @@ def finalize_and_collect_downloads(
             recheck_warnings_count=len(warnings),
             manual_edited=manual_edited,
             note=f"download={out_name}; review={reviewed_tag}",
-            operator_id=operator_id,
-            operator_name=operator_name,
-            operator_role=operator_role,
+            operator=op,
         )
 
     return results
@@ -811,18 +867,21 @@ def discard_pending_items(
     paths: DataPaths = DEFAULT_PATHS,
     *,
     logger: AuditLogger | None = None,
+    operator: OperatorContext | None = None,
     operator_id: str = "",
     operator_name: str = "",
     operator_role: str = "",
     reason: str = "",
 ) -> int:
     """保存前の処理待ち一時ファイル（生データ・仮匿名化・メタ）を破棄して初期状態へ戻す."""
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
+    )
     if logger is not None:
-        logger.assert_clock_safe(
-            operator_id=operator_id or "SYSTEM",
-            operator_name=operator_name or "システム",
-            operator_role=operator_role or "system",
-        )
+        logger.assert_clock_safe(operator=op)
     paths.ensure_dirs()
     count = 0
     discarded_names: list[str] = []
@@ -860,9 +919,7 @@ def discard_pending_items(
             action="DISCARD",
             status="INFO",
             note="; ".join(note_parts),
-            operator_id=operator_id,
-            operator_name=operator_name,
-            operator_role=operator_role,
+            operator=op,
         )
     return count
 
@@ -873,26 +930,27 @@ def add_dictionary_term_with_audit(
     term: str,
     logger: AuditLogger,
     *,
+    operator: OperatorContext | None = None,
     operator_id: str = "SYSTEM",
     operator_name: str = "システム",
     operator_role: str = "system",
 ) -> bool:
     """辞書へ語句を追加し、語句本文を平文保存せずに DICT_ADD 監査ログを記録する."""
-    logger.assert_clock_safe(
-        operator_id=operator_id or "SYSTEM",
-        operator_name=operator_name or "システム",
-        operator_role=operator_role or "system",
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
     )
-    added = dictionary.add_term(category, term, added_by=operator_id or "SYSTEM")
+    logger.assert_clock_safe(operator=op)
+    added = dictionary.add_term(category, term, added_by=op.operator_id)
     if added:
         logger.log_event(
             action="DICT_ADD",
             status="INFO",
             dictionary_sha256=dictionary.dictionary_sha256,
             note=f"category={category}; count=1; dictionary_sha256={dictionary.dictionary_sha256}",
-            operator_id=operator_id,
-            operator_name=operator_name,
-            operator_role=operator_role,
+            operator=op,
         )
     return added
 
@@ -903,26 +961,27 @@ def disable_dictionary_term_with_audit(
     term: str,
     logger: AuditLogger,
     *,
+    operator: OperatorContext | None = None,
     operator_id: str = "SYSTEM",
     operator_name: str = "システム",
     operator_role: str = "system",
 ) -> bool:
     """辞書から語句を論理無効化し、語句本文を平文保存せずに DICT_DELETE 監査ログを記録する."""
-    logger.assert_clock_safe(
-        operator_id=operator_id or "SYSTEM",
-        operator_name=operator_name or "システム",
-        operator_role=operator_role or "system",
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
     )
-    disabled = dictionary.disable_term(category, term)
+    logger.assert_clock_safe(operator=op)
+    disabled = dictionary.disable_term(category, term, operator_id=op.operator_id)
     if disabled:
         logger.log_event(
             action="DICT_DELETE",
             status="INFO",
             dictionary_sha256=dictionary.dictionary_sha256,
             note=f"category={category}; count=1; dictionary_sha256={dictionary.dictionary_sha256}",
-            operator_id=operator_id,
-            operator_name=operator_name,
-            operator_role=operator_role,
+            operator=op,
         )
     return disabled
 
@@ -933,25 +992,26 @@ def enable_dictionary_term_with_audit(
     term: str,
     logger: AuditLogger,
     *,
+    operator: OperatorContext | None = None,
     operator_id: str = "SYSTEM",
     operator_name: str = "システム",
     operator_role: str = "system",
 ) -> bool:
     """論理無効化済みの語句を再有効化し、語句本文を平文保存せずに DICT_ADD 監査ログを記録する."""
-    logger.assert_clock_safe(
-        operator_id=operator_id or "SYSTEM",
-        operator_name=operator_name or "システム",
-        operator_role=operator_role or "system",
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
     )
-    enabled = dictionary.enable_term(category, term, operator_id=operator_id or "SYSTEM")
+    logger.assert_clock_safe(operator=op)
+    enabled = dictionary.enable_term(category, term, operator_id=op.operator_id)
     if enabled:
         logger.log_event(
             action="DICT_ADD",
             status="INFO",
             dictionary_sha256=dictionary.dictionary_sha256,
             note=f"category={category}; count=1; reactivated=1; dictionary_sha256={dictionary.dictionary_sha256}",
-            operator_id=operator_id,
-            operator_name=operator_name,
-            operator_role=operator_role,
+            operator=op,
         )
     return enabled

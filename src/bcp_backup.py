@@ -30,13 +30,11 @@ from src.audit_log import (
     AuditVerificationResult,
     ClockAnomalyError,
     PlanPolicy,
-    _format_iso,
-    _now_jst,
-    _parse_iso,
     load_plan_policy,
 )
-from src.auth import AuthStore, has_permission
+from src.auth import AuthStore, has_permission, verify_admin_reauth
 from src.clock_guard import find_release_floor
+from src.common import format_iso, iter_usb_candidate_files, now_jst, parse_iso, unique_path
 from src.config import (
     APP_VERSION,
     DEFAULT_PATHS,
@@ -45,7 +43,6 @@ from src.config import (
     PLAN_POLICY_PATH,
     USB_BACKUP_EXPORT_DIRNAME,
     DataPaths,
-    find_usb_mounts,
 )
 from src.crypto_archive import (
     CryptoArchiveError,
@@ -119,6 +116,20 @@ class BcpRestoreResult:
     requires_clock_confirmation: bool = False
 
 
+@dataclass(frozen=True)
+class _StagedBackupContext:
+    """復元ステップ ①〜④（検証済みステージング領域）の構造化コンテキスト."""
+
+    archive_sha256: str
+    manifest: dict[str, Any]
+    verification: AuditVerificationResult
+    counts: dict[str, int]
+    active_admins: tuple[tuple[str, str], ...]
+    restored_trusted_latest_iso: str
+    local_policy: PlanPolicy
+    plan_policy_differs: bool
+
+
 def _sqlite_online_backup(src_db: Path, dst_db: Path, *, finalize_delete_journal: bool = False) -> None:
     """sqlite3.Connection.backup() で稼働中 DB の整合性スナップショットを安全に複製する."""
     src = Path(src_db)
@@ -166,18 +177,6 @@ def _verify_sqlite_integrity(db_path: Path) -> None:
         row = conn.execute("PRAGMA integrity_check;").fetchone()
     if row is None or str(row[0]).strip().lower() != "ok":
         raise ValueError(f"SQLite データベース整合性検査に失敗しました: {Path(db_path).name}")
-
-
-def _unique_path(dest_dir: Path, stem: str, suffix: str) -> Path:
-    candidate = dest_dir / f"{stem}{suffix}"
-    if not candidate.exists():
-        return candidate
-    idx = 2
-    while True:
-        candidate = dest_dir / f"{stem}_{idx}{suffix}"
-        if not candidate.exists():
-            return candidate
-        idx += 1
 
 
 def _collect_db_counts(audit_db: Path, dict_db: Path) -> dict[str, int]:
@@ -234,42 +233,35 @@ def create_bcp_backup(
     if not has_permission(operator_role, "manage_backup"):
         raise PermissionError("BCP バックアップの作成は管理者のみ実行できます。")
 
-    now_dt = _now_jst(now)
+    now_dt = now_jst(now)
 
     # 1. 管理者 PIN 再認証 ＋ DB 実ロール再検証
-    auth_res = auth_store.verify_pin(operator_id, admin_pin, now=now_dt)
-    if not auth_res.ok:
-        fail_status = "BLOCKED" if auth_res.locked_remaining_seconds > 0 else "WARN"
-        note_parts = [f"target_id={operator_id}", "context=bcp_export_reauth"]
-        if auth_res.locked_remaining_seconds > 0:
-            note_parts.append(f"locked_sec={auth_res.locked_remaining_seconds}")
-        logger.log_event(
-            action="LOGIN_FAIL",
-            status=fail_status,
-            note="; ".join(note_parts),
-            operator_id=operator_id,
-            operator_name=operator_name,
-            operator_role=operator_role,
-            timestamp=now_dt,
-        )
+    reauth = verify_admin_reauth(
+        auth_store,
+        logger,
+        operator_id=operator_id,
+        admin_pin=admin_pin,
+        required_permission="manage_backup",
+        context="bcp_export_reauth",
+        operator_name=operator_name,
+        operator_role=operator_role,
+        now=now_dt,
+        permission_error_message="BCP バックアップの作成は有効な管理者アカウントのみ実行できます。",
+    )
+    if not reauth.ok or reauth.user is None:
         return BcpExportResult(
             ok=False,
-            message=auth_res.error or "管理者 PIN の再認証に失敗しました。",
+            message=reauth.error,
             auth_failed=True,
         )
-    if (
-        auth_res.user is None
-        or not auth_res.user.is_active
-        or not has_permission(auth_res.user.role, "manage_backup")
-    ):
-        raise PermissionError("BCP バックアップの作成は有効な管理者アカウントのみ実行できます。")
+    authed_user = reauth.user
 
     # 2. 時刻異常ガード
     logger.assert_clock_safe(
         now=now_dt,
-        operator_id=auth_res.user.operator_id,
-        operator_name=auth_res.user.display_name,
-        operator_role=auth_res.user.role,
+        operator_id=authed_user.operator_id,
+        operator_name=authed_user.display_name,
+        operator_role=authed_user.role,
     )
 
     try:
@@ -348,9 +340,9 @@ def create_bcp_backup(
         manifest = {
             "format_version": MANIFEST_FORMAT_VERSION,
             "app_version": APP_VERSION,
-            "created_at": _format_iso(now_dt),
-            "created_by_id": auth_res.user.operator_id,
-            "created_by_name": auth_res.user.display_name,
+            "created_at": format_iso(now_dt),
+            "created_by_id": authed_user.operator_id,
+            "created_by_name": authed_user.display_name,
             "plan_policy": staged_policy_obj
             or {
                 "plan": policy_info.plan,
@@ -377,7 +369,7 @@ def create_bcp_backup(
         dest_dir = Path(usb_mount) / USB_BACKUP_EXPORT_DIRNAME
         dest_dir.mkdir(parents=True, exist_ok=True)
         stamp = now_dt.strftime("%Y%m%d_%H%M%S")
-        archive_target = _unique_path(dest_dir, f"cleangate_backup_{stamp}", ".cgbackup")
+        archive_target = unique_path(dest_dir, f"cleangate_backup_{stamp}", ".cgbackup")
         enc_res = encrypt_directory_to_archive(
             stage_dir,
             archive_target,
@@ -397,9 +389,9 @@ def create_bcp_backup(
             f"users={counts['users']}; verify_ok={int(verification.ok)}; "
             f"archive_size={enc_res.archive_size}"
         ),
-        operator_id=auth_res.user.operator_id,
-        operator_name=auth_res.user.display_name,
-        operator_role=auth_res.user.role,
+        operator_id=authed_user.operator_id,
+        operator_name=authed_user.display_name,
+        operator_role=authed_user.role,
         timestamp=now_dt,
     )
     return BcpExportResult(
@@ -424,7 +416,7 @@ def _stage_and_verify_backup(
     *,
     local_plan_policy_path: Path = PLAN_POLICY_PATH,
     expected_sha256: str | None = None,
-) -> tuple[str, dict[str, Any], AuditVerificationResult, dict[str, int], tuple[tuple[str, str], ...], str, PlanPolicy, bool]:
+) -> _StagedBackupContext:
     """復元ステップ ①〜④（.sha256 検証 → 復号 → manifest 照合 → audit.db 全件ハッシュチェーン検証）を実行する."""
     # ① .sha256 整合性検証 ＋ ② パスフレーズ復号・安全展開
     archive_sha256, extracted = decrypt_archive_to_directory(
@@ -507,7 +499,7 @@ def _stage_and_verify_backup(
         raise ValueError("バックアップ内に有効な管理者アカウントが存在しないため復元できません。")
 
     ref_state = staged_logger.get_clock_reference_state()
-    ref_iso = _format_iso(ref_state.trusted_latest_ts) if ref_state.trusted_latest_ts is not None else ""
+    ref_iso = format_iso(ref_state.trusted_latest_ts) if ref_state.trusted_latest_ts is not None else ""
 
     local_policy = load_plan_policy(local_plan_policy_path)
     backup_policy = manifest.get("plan_policy") if isinstance(manifest.get("plan_policy"), dict) else {}
@@ -521,15 +513,15 @@ def _stage_and_verify_backup(
         )
     )
 
-    return (
-        archive_sha256,
-        manifest,
-        verification,
-        counts,
-        active_admins,
-        ref_iso,
-        local_policy,
-        policy_differs,
+    return _StagedBackupContext(
+        archive_sha256=archive_sha256,
+        manifest=manifest,
+        verification=verification,
+        counts=counts,
+        active_admins=active_admins,
+        restored_trusted_latest_iso=ref_iso,
+        local_policy=local_policy,
+        plan_policy_differs=policy_differs,
     )
 
 
@@ -545,16 +537,7 @@ def inspect_bcp_backup(
     try:
         with tempfile.TemporaryDirectory(prefix="cleangate_bcp_chk_") as tmp_str:
             stage_dir = Path(tmp_str)
-            (
-                archive_sha256,
-                manifest,
-                verification,
-                counts,
-                active_admins,
-                ref_iso,
-                local_policy,
-                policy_differs,
-            ) = _stage_and_verify_backup(
+            staged = _stage_and_verify_backup(
                 path,
                 passphrase,
                 stage_dir,
@@ -564,23 +547,24 @@ def inspect_bcp_backup(
     except (CryptoArchiveError, ValueError, OSError, sqlite3.Error) as exc:
         return BcpInspectResult(ok=False, message=str(exc), archive_path=path)
 
+    manifest = staged.manifest
     return BcpInspectResult(
         ok=True,
         message="整合性検証 PASS（.sha256・復号・マニフェスト・監査ログハッシュチェーン 改ざん 0 件）",
         archive_path=path,
-        archive_sha256=archive_sha256,
+        archive_sha256=staged.archive_sha256,
         created_at=str(manifest.get("created_at", "")),
         created_by_id=str(manifest.get("created_by_id", "")),
         created_by_name=str(manifest.get("created_by_name", "")),
         app_version=str(manifest.get("app_version", "")),
-        counts=counts,
+        counts=staged.counts,
         dictionary_sha256=str(manifest.get("dictionary_sha256", "")),
-        verification=verification,
-        active_admins=active_admins,
+        verification=staged.verification,
+        active_admins=staged.active_admins,
         backup_plan_policy=manifest.get("plan_policy") if isinstance(manifest.get("plan_policy"), dict) else None,
-        local_plan_policy=local_policy,
-        plan_policy_differs=policy_differs,
-        restored_trusted_latest_iso=ref_iso,
+        local_plan_policy=staged.local_policy,
+        plan_policy_differs=staged.plan_policy_differs,
+        restored_trusted_latest_iso=staged.restored_trusted_latest_iso,
     )
 
 
@@ -600,7 +584,7 @@ def restore_bcp_backup(
     now: datetime | None = None,
 ) -> BcpRestoreResult:
     """BCP バックアップを 6 ステップ検証・自動退避のうえ復元し BACKUP_RESTORE を追記記録する."""
-    now_dt = _now_jst(now)
+    now_dt = now_jst(now)
     path = Path(archive_path)
     paths.ensure_dirs()
 
@@ -621,32 +605,24 @@ def restore_bcp_backup(
             raise PermissionError("BCP バックアップの復元は管理者のみ実行できます。")
         live_auth_store = AuthStore(paths.audit_db)
         live_logger = AuditLogger(paths.audit_db, policy_path=plan_policy_path, enforce_clock_guard=True)
-        live_auth_res = live_auth_store.verify_pin(admin_operator_id, admin_pin, now=now_dt)
-        if not live_auth_res.ok:
-            target_u = live_auth_store.get_user(admin_operator_id)
-            fail_status = "BLOCKED" if live_auth_res.locked_remaining_seconds > 0 else "WARN"
-            live_logger.log_event(
-                action="LOGIN_FAIL",
-                status=fail_status,
-                note=f"target_id={admin_operator_id}; context=bcp_restore_reauth",
-                operator_id=admin_operator_id,
-                operator_name=target_u.display_name if target_u else admin_operator_id,
-                operator_role=target_u.role if target_u else "unknown",
-                timestamp=now_dt,
-            )
+        reauth = verify_admin_reauth(
+            live_auth_store,
+            live_logger,
+            operator_id=admin_operator_id,
+            admin_pin=admin_pin,
+            required_permission="manage_backup",
+            context="bcp_restore_reauth",
+            now=now_dt,
+            permission_error_message="BCP バックアップの復元は有効な管理者アカウントのみ実行できます。",
+        )
+        if not reauth.ok or reauth.user is None:
             return BcpRestoreResult(
                 ok=False,
-                message=live_auth_res.error or "管理者 PIN の再認証に失敗しました。",
+                message=reauth.error,
                 auth_failed=True,
             )
-        if (
-            live_auth_res.user is None
-            or not live_auth_res.user.is_active
-            or not has_permission(live_auth_res.user.role, "manage_backup")
-        ):
-            raise PermissionError("BCP バックアップの復元は有効な管理者アカウントのみ実行できます。")
-        actor_id = live_auth_res.user.operator_id
-        actor_name = live_auth_res.user.display_name
+        actor_id = reauth.user.operator_id
+        actor_name = reauth.user.display_name
 
         # 稼働中端末が時刻異常中の場合は復元を拒否（先に時刻点検・校正を要求）
         try:
@@ -663,16 +639,7 @@ def restore_bcp_backup(
     with tempfile.TemporaryDirectory(prefix="cleangate_bcp_rst_") as tmp_str:
         stage_dir = Path(tmp_str)
         try:
-            (
-                archive_sha256,
-                manifest,
-                verification,
-                counts,
-                _,
-                _,
-                local_policy,
-                policy_differs,
-            ) = _stage_and_verify_backup(
+            staged = _stage_and_verify_backup(
                 path,
                 passphrase,
                 stage_dir,
@@ -681,6 +648,13 @@ def restore_bcp_backup(
             )
         except (CryptoArchiveError, ValueError, OSError, sqlite3.Error) as exc:
             return BcpRestoreResult(ok=False, message=str(exc))
+
+        archive_sha256 = staged.archive_sha256
+        manifest = staged.manifest
+        verification = staged.verification
+        counts = staged.counts
+        local_policy = staged.local_policy
+        policy_differs = staged.plan_policy_differs
 
         staged_audit = stage_dir / "db" / "audit.db"
         staged_dict = stage_dir / "db" / "dictionary.db"
@@ -713,7 +687,7 @@ def restore_bcp_backup(
         lower_candidates: list[tuple[datetime, str]] = []
         if staged_ref.trusted_latest_ts is not None:
             lower_candidates.append((staged_ref.trusted_latest_ts, "バックアップ内の最新監査記録"))
-        created_dt = _parse_iso(str(manifest.get("created_at", "")))
+        created_dt = parse_iso(str(manifest.get("created_at", "")))
         if created_dt is not None:
             lower_candidates.append((created_dt, "バックアップ作成日時"))
         floor_info = find_release_floor(
@@ -728,8 +702,8 @@ def restore_bcp_backup(
                 return BcpRestoreResult(
                     ok=False,
                     message=(
-                        f"この端末の現在時刻（{_format_iso(now_dt)}）が{lb_label}"
-                        f"（{_format_iso(lb_dt)}）より過去になっています。"
+                        f"この端末の現在時刻（{format_iso(now_dt)}）が{lb_label}"
+                        f"（{format_iso(lb_dt)}）より過去になっています。"
                         "先に端末の時刻を合わせてから復元を実行してください。"
                     ),
                 )
@@ -752,7 +726,7 @@ def restore_bcp_backup(
         try:
             if had_audit_db or had_dict_db:
                 stamp = now_dt.strftime("%Y%m%d_%H%M%S")
-                pre_restore_dir = _unique_path(paths.pre_restore_backup_dir, f"pre_restore_{stamp}", "")
+                pre_restore_dir = unique_path(paths.pre_restore_backup_dir, f"pre_restore_{stamp}", "")
                 pre_restore_dir.mkdir(parents=True, exist_ok=True)
                 if had_audit_db:
                     _sqlite_online_backup(paths.audit_db, pre_restore_dir / "audit.db", finalize_delete_journal=True)
@@ -777,22 +751,36 @@ def restore_bcp_backup(
         created_policy_file = False
         created_seed_file = False
 
-        def _rollback_live_dbs() -> None:
+        def _rollback_live_dbs() -> list[str]:
+            rollback_errors: list[str] = []
             if pre_restore_dir is not None:
                 if had_audit_db and (pre_restore_dir / "audit.db").is_file():
                     try:
                         _sqlite_online_backup(pre_restore_dir / "audit.db", paths.audit_db)
-                    except Exception:
-                        pass
+                    except (OSError, sqlite3.Error, ValueError) as rb_exc:
+                        rollback_errors.append(f"audit.db 復元失敗: {rb_exc}")
                 if had_dict_db and (pre_restore_dir / "dictionary.db").is_file():
                     try:
                         _sqlite_online_backup(pre_restore_dir / "dictionary.db", paths.dictionary_db)
-                    except Exception:
-                        pass
+                    except (OSError, sqlite3.Error, ValueError) as rb_exc:
+                        rollback_errors.append(f"dictionary.db 復元失敗: {rb_exc}")
             if created_policy_file and not had_policy_file:
-                plan_policy_path.unlink(missing_ok=True)
+                try:
+                    plan_policy_path.unlink(missing_ok=True)
+                except OSError as rb_exc:
+                    rollback_errors.append(f"plan_policy.json 掃除失敗: {rb_exc}")
             if created_seed_file and local_dict_path is not None and not had_seed_file:
-                local_dict_path.unlink(missing_ok=True)
+                try:
+                    local_dict_path.unlink(missing_ok=True)
+                except OSError as rb_exc:
+                    rollback_errors.append(f"local_dictionary.json 掃除失敗: {rb_exc}")
+            return rollback_errors
+
+        def _format_rollback_notice(rb_errors: list[str]) -> str:
+            if not rb_errors:
+                return ""
+            dir_hint = str(pre_restore_dir) if pre_restore_dir is not None else "退避先なし"
+            return f"（※自動ロールバック中に一部エラーが発生しました: {'; '.join(rb_errors)} / 退避先: {dir_hint}）"
 
         try:
             _sqlite_online_backup(staged_audit, paths.audit_db)
@@ -846,19 +834,25 @@ def restore_bcp_backup(
             )
             post_verify = restored_logger.verify_chain(record_audit=False, now=now_dt)
             if not post_verify.ok:
-                _rollback_live_dbs()
+                rb_errors = _rollback_live_dbs()
                 return BcpRestoreResult(
                     ok=False,
-                    message="復元後の監査ログ整合性確認に失敗したため、元の状態へロールバックしました。",
+                    message=(
+                        "復元後の監査ログ整合性確認に失敗したため、元の状態へロールバックしました。"
+                        + _format_rollback_notice(rb_errors)
+                    ),
                     archive_sha256=archive_sha256,
                     pre_restore_backup_dir=pre_restore_dir,
                     post_verification=post_verify,
                 )
         except (OSError, sqlite3.Error, ValueError) as exc:
-            _rollback_live_dbs()
+            rb_errors = _rollback_live_dbs()
             return BcpRestoreResult(
                 ok=False,
-                message=f"復元処理中にエラーが発生したため元の状態へロールバックしました: {exc}",
+                message=(
+                    f"復元処理中にエラーが発生したため元の状態へロールバックしました: {exc}"
+                    + _format_rollback_notice(rb_errors)
+                ),
                 archive_sha256=archive_sha256,
                 pre_restore_backup_dir=pre_restore_dir,
             )
@@ -894,25 +888,9 @@ def discover_usb_bcp_backups(
     usb_mounts: Sequence[Path] | None = None,
 ) -> list[Path]:
     """マウント中 USB（読み取り専用含む）から .cgbackup ファイルを新しい順で自動検出する."""
-    mounts = list(find_usb_mounts(require_writable=False)) if usb_mounts is None else list(usb_mounts)
-    found: list[Path] = []
-    seen: set[Path] = set()
-    for mount in mounts:
-        mount_path = Path(mount)
-        for sub in (USB_BACKUP_EXPORT_DIRNAME, ""):
-            search_dir = mount_path / sub if sub else mount_path
-            if not search_dir.is_dir():
-                continue
-            try:
-                entries = sorted(search_dir.iterdir(), reverse=True)
-            except OSError:
-                continue
-            for entry in entries:
-                if not entry.is_file() or entry.suffix.lower() != ".cgbackup":
-                    continue
-                resolved = entry.resolve()
-                if resolved in seen:
-                    continue
-                seen.add(resolved)
-                found.append(entry)
-    return found
+    return iter_usb_candidate_files(
+        subdirs=(USB_BACKUP_EXPORT_DIRNAME, ""),
+        suffixes={".cgbackup"},
+        usb_mounts=usb_mounts,
+        reverse=True,
+    )

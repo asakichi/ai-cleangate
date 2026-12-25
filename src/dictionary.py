@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 import hashlib
 import hmac
 import json
@@ -13,10 +13,15 @@ import re
 import sqlite3
 from typing import Any, Iterable
 
+from src.common import (
+    JST,
+    compute_bytes_sha256 as _sha256_bytes,
+    connect_sqlite,
+    now_jst_iso as _now_jst_iso,
+    parse_sha256_sidecar_text,
+    write_utf8_lf,
+)
 from src.config import LOCAL_DICT_PATH
-from src.loaders import write_utf8_lf
-
-JST = timezone(timedelta(hours=9))
 
 SQLITE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
 VALID_SOURCES = ("vendor_master", "option_pack", "user_custom")
@@ -46,14 +51,6 @@ class PackImportResult:
     updated_count: int
     skipped_count: int
     dictionary_sha256: str
-
-
-def _now_jst_iso() -> str:
-    return datetime.now(JST).isoformat(timespec="seconds")
-
-
-def _sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def _is_sqlite_path(path: Path) -> bool:
@@ -144,13 +141,8 @@ def build_trie_regex(terms: Iterable[str]) -> re.Pattern[str]:
 
 
 def _parse_sidecar_sha256(sha_path: Path) -> str:
-    content = sha_path.read_text(encoding="utf-8").strip()
-    if not content:
-        raise ValueError(f"SHA-256 チェックサムファイルが空です: {sha_path}")
-    first_token = content.splitlines()[0].strip().split()[0].lower()
-    if len(first_token) != 64 or any(c not in "0123456789abcdef" for c in first_token):
-        raise ValueError(f"SHA-256 チェックサム形式が不正です: {sha_path}")
-    return first_token
+    content = sha_path.read_text(encoding="utf-8")
+    return parse_sha256_sidecar_text(content, source_name=str(sha_path))
 
 
 class LocalDictionary:
@@ -175,12 +167,7 @@ class LocalDictionary:
         self.reload()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.path))
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        conn.execute("PRAGMA busy_timeout=5000;")
-        return conn
+        return connect_sqlite(self.path, timeout=5.0)
 
     def _init_sqlite(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -519,6 +506,82 @@ class LocalDictionary:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def _merge_terms_and_record_pack(
+        self,
+        raw_categories: dict[str, Any],
+        *,
+        term_source: str,
+        term_pack_id: str,
+        pack_id: str,
+        pack_name: str,
+        pack_type: str,
+        version: str,
+        file_sha256: str,
+        imported_by: str,
+    ) -> PackImportResult:
+        """カテゴリ別語句辞書を顧客育成資産・論理無効化設定 100% 非破壊でマージしパック履歴へ記録する."""
+        now = _now_jst_iso()
+        added = 0
+        updated = 0
+        skipped = 0
+        seen: set[tuple[str, str]] = set()
+
+        with closing(self._connect()) as conn:
+            for cat, terms in raw_categories.items():
+                cat_clean = str(cat).strip()
+                if not cat_clean or not isinstance(terms, list):
+                    continue
+                for raw_term in terms:
+                    term_clean = str(raw_term).strip()
+                    if not term_clean:
+                        continue
+                    pair = (cat_clean, term_clean)
+                    if pair in seen:
+                        continue
+                    seen.add(pair)
+
+                    existing = conn.execute(
+                        "SELECT id FROM dictionary_terms WHERE category = ? AND term = ?",
+                        (cat_clean, term_clean),
+                    ).fetchone()
+                    if existing is None:
+                        conn.execute(
+                            """
+                            INSERT INTO dictionary_terms (
+                                category, term, source, pack_id, is_active, added_by, note, created_at, updated_at
+                            ) VALUES (?, ?, ?, ?, 1, ?, '', ?, ?)
+                            """,
+                            (cat_clean, term_clean, term_source, term_pack_id, imported_by, now, now),
+                        )
+                        added += 1
+                    else:
+                        # 顧客育成語句 (user_custom)・論理無効化済み (is_active=0)・既存登録語句はいずれも非破壊スキップ
+                        skipped += 1
+
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO dictionary_packs (
+                    pack_id, pack_name, pack_type, version, file_sha256,
+                    imported_by, imported_at, added_count, updated_count, skipped_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (pack_id, pack_name, pack_type, version, file_sha256, imported_by, now, added, updated, skipped),
+            )
+            conn.commit()
+
+        self.reload()
+        return PackImportResult(
+            pack_id=pack_id,
+            pack_name=pack_name,
+            pack_type=pack_type,
+            version=version,
+            file_sha256=file_sha256,
+            added_count=added,
+            updated_count=updated,
+            skipped_count=skipped,
+            dictionary_sha256=self.dictionary_sha256,
+        )
+
     def import_dictionary_pack(
         self,
         pack_source: Path | dict[str, Any],
@@ -572,66 +635,16 @@ class LocalDictionary:
         if not isinstance(raw_cats, dict):
             raise ValueError("categories は辞書形式である必要があります。")
 
-        now = _now_jst_iso()
-        added = 0
-        updated = 0
-        skipped = 0
-        seen_in_pack: set[tuple[str, str]] = set()
-
-        with closing(self._connect()) as conn:
-            for cat, terms in raw_cats.items():
-                cat_clean = str(cat).strip()
-                if not cat_clean or not isinstance(terms, list):
-                    continue
-                for raw_term in terms:
-                    term_clean = str(raw_term).strip()
-                    if not term_clean:
-                        continue
-                    pair = (cat_clean, term_clean)
-                    if pair in seen_in_pack:
-                        continue
-                    seen_in_pack.add(pair)
-
-                    existing = conn.execute(
-                        "SELECT id, source, is_active FROM dictionary_terms WHERE category = ? AND term = ?",
-                        (cat_clean, term_clean),
-                    ).fetchone()
-                    if existing is None:
-                        conn.execute(
-                            """
-                            INSERT INTO dictionary_terms (
-                                category, term, source, pack_id, is_active, added_by, note, created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, 1, ?, '', ?, ?)
-                            """,
-                            (cat_clean, term_clean, pack_type, pack_id, imported_by, now, now),
-                        )
-                        added += 1
-                    else:
-                        # 顧客育成語句 (user_custom)・論理無効化済み (is_active=0)・既存登録語句はいずれも非破壊スキップ
-                        skipped += 1
-
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO dictionary_packs (
-                    pack_id, pack_name, pack_type, version, file_sha256,
-                    imported_by, imported_at, added_count, updated_count, skipped_count
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (pack_id, pack_name, pack_type, version, actual_sha256, imported_by, now, added, updated, skipped),
-            )
-            conn.commit()
-
-        self.reload()
-        return PackImportResult(
+        return self._merge_terms_and_record_pack(
+            raw_cats,
+            term_source=pack_type,
+            term_pack_id=pack_id,
             pack_id=pack_id,
             pack_name=pack_name,
             pack_type=pack_type,
             version=version,
             file_sha256=actual_sha256,
-            added_count=added,
-            updated_count=updated,
-            skipped_count=skipped,
-            dictionary_sha256=self.dictionary_sha256,
+            imported_by=imported_by,
         )
 
     def import_custom_terms(
@@ -646,69 +659,21 @@ class LocalDictionary:
         if not self.is_sqlite:
             raise RuntimeError("カスタム辞書マージ取込は SQLite モードでのみ利用可能です。")
 
-        now = _now_jst_iso()
         canonical = json.dumps(terms_by_category, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         actual_sha256 = file_sha256 or _sha256_bytes(canonical.encode("utf-8"))
         stamp = datetime.now(JST).strftime("%Y%m%d_%H%M%S")
         pack_id = f"custom_{stamp}_{actual_sha256[:8]}"
 
-        added = 0
-        skipped = 0
-        seen: set[tuple[str, str]] = set()
-
-        with closing(self._connect()) as conn:
-            for cat, terms in terms_by_category.items():
-                cat_clean = str(cat).strip()
-                if not cat_clean or not isinstance(terms, list):
-                    continue
-                for raw_term in terms:
-                    term_clean = str(raw_term).strip()
-                    if not term_clean:
-                        continue
-                    pair = (cat_clean, term_clean)
-                    if pair in seen:
-                        continue
-                    seen.add(pair)
-
-                    existing = conn.execute(
-                        "SELECT id FROM dictionary_terms WHERE category = ? AND term = ?",
-                        (cat_clean, term_clean),
-                    ).fetchone()
-                    if existing is None:
-                        conn.execute(
-                            """
-                            INSERT INTO dictionary_terms (
-                                category, term, source, pack_id, is_active, added_by, note, created_at, updated_at
-                            ) VALUES (?, ?, 'user_custom', '', 1, ?, '', ?, ?)
-                            """,
-                            (cat_clean, term_clean, imported_by, now, now),
-                        )
-                        added += 1
-                    else:
-                        skipped += 1
-
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO dictionary_packs (
-                    pack_id, pack_name, pack_type, version, file_sha256,
-                    imported_by, imported_at, added_count, updated_count, skipped_count
-                ) VALUES (?, ?, 'custom_import', '1.0', ?, ?, ?, ?, 0, ?)
-                """,
-                (pack_id, pack_name, actual_sha256, imported_by, now, added, skipped),
-            )
-            conn.commit()
-
-        self.reload()
-        return PackImportResult(
+        return self._merge_terms_and_record_pack(
+            terms_by_category,
+            term_source="user_custom",
+            term_pack_id="",
             pack_id=pack_id,
             pack_name=pack_name,
             pack_type="custom_import",
             version="1.0",
             file_sha256=actual_sha256,
-            added_count=added,
-            updated_count=0,
-            skipped_count=skipped,
-            dictionary_sha256=self.dictionary_sha256,
+            imported_by=imported_by,
         )
 
     def export_terms_payload(self, *, scope: str = "all_active") -> dict[str, Any]:
