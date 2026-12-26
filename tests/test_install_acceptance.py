@@ -7,11 +7,13 @@ cleangate-install.sh [5/5] の自動テストから呼び出され、稼働中�
 from __future__ import annotations
 
 from datetime import timedelta
+import ast
 import importlib
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 
 import pytest
@@ -87,6 +89,7 @@ def test_install_required_packages_assets_and_ui_modules() -> None:
         "scripts/cleangate-airgap.sh",
         "scripts/cleangate-set-time.sh",
         "scripts/setup-clock-helper.sh",
+        "scripts/setup-firefox-policy.sh",
         "scripts/launch-cleangate-ui.sh",
         "scripts/cleangate-power-menu.sh",
         "scripts/install-desktop-shortcuts.sh",
@@ -114,12 +117,55 @@ def test_install_required_packages_assets_and_ui_modules() -> None:
         mod_path = ".".join(rel_parts[:-1]) if rel_parts[-1] == "__init__" else ".".join(rel_parts)
         assert importlib.import_module(mod_path) is not None
 
-    # 6. 開発リポジトリ時は cleangate-bundle.ps1 に本受入テストが含まれること
+    # 6. 開発リポジトリ時は cleangate-bundle.ps1 に本受入テスト・Firefox ポリシー設定が含まれること
     bundle_path = PROJECT_ROOT / "scripts" / "cleangate-bundle.ps1"
     if bundle_path.is_file() or (PROJECT_ROOT / ".git").exists():
         bundle_text = bundle_path.read_text(encoding="utf-8")
         assert '"tests/test_install_acceptance.py"' in bundle_text
         assert '"tests/test_ui_app_smoke.py"' in bundle_text
+        assert '"scripts/setup-firefox-policy.sh"' in bundle_text
+
+    # 7. Firefox ポリシー設定スクリプトの JSON 妥当性・ロック無効化設定・改行コード確認
+    ff_script_path = PROJECT_ROOT / "scripts" / "setup-firefox-policy.sh"
+    ff_raw = ff_script_path.read_bytes()
+    assert not ff_raw.startswith(b"\xef\xbb\xbf")
+    assert b"\r\n" not in ff_raw
+    ff_text = ff_raw.decode("utf-8")
+    m_policy = re.search(r"cat > \"\$TMP_POLICY\" << 'EOF'\n(.*?)\nEOF", ff_text, flags=re.S)
+    assert m_policy is not None, "setup-firefox-policy.sh 内にポリシー JSON ブロックがありません。"
+    policy_doc = json.loads(m_policy.group(1))
+    policies = policy_doc["policies"]
+    assert policies["PasswordManagerEnabled"] is False
+    assert policies["OfferToSaveLogins"] is False
+    assert policies["DisableFormHistory"] is True
+    prefs = policies["Preferences"]
+    for pref_key in (
+        "signon.generation.enabled",
+        "signon.rememberSignons",
+        "signon.autofillForms",
+        "browser.formfill.enable",
+    ):
+        assert prefs[pref_key]["Value"] is False
+        assert prefs[pref_key]["Status"] == "locked"
+
+    # 8. UI 全パスワード入力欄（st.text_input(..., type="password")）に autocomplete="off" が明示されていること
+    pw_inputs_checked = 0
+    for py_file in ui_py_files:
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if not (isinstance(node.func, ast.Attribute) and node.func.attr == "text_input"):
+                continue
+            kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
+            type_node = kw_map.get("type")
+            if isinstance(type_node, ast.Constant) and type_node.value == "password":
+                pw_inputs_checked += 1
+                ac_node = kw_map.get("autocomplete")
+                assert isinstance(ac_node, ast.Constant) and ac_node.value == "off", (
+                    f"{py_file.relative_to(PROJECT_ROOT)}:{node.lineno} のパスワード入力欄に autocomplete='off' がありません"
+                )
+    assert pw_inputs_checked >= 20
 
 
 def test_install_real_presidio_spacy_ner_anonymization(

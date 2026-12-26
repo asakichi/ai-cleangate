@@ -40,9 +40,9 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
                 admin_name = st.text_input("管理者氏名", placeholder="例：管理 太郎")
                 c1, c2 = st.columns(2)
                 with c1:
-                    pin1 = st.text_input("初期 PIN（4〜6桁数字）", type="password", max_chars=6)
+                    pin1 = st.text_input("初期 PIN（4〜6桁数字）", type="password", max_chars=6, autocomplete="off")
                 with c2:
-                    pin2 = st.text_input("初期 PIN（確認）", type="password", max_chars=6)
+                    pin2 = st.text_input("初期 PIN（確認）", type="password", max_chars=6, autocomplete="off")
                 submitted = st.form_submit_button(
                     "管理者を登録して開始する",
                     type="primary",
@@ -95,7 +95,7 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
                 key="init_bcp_select",
             )
             with st.form("init_bcp_inspect_form", clear_on_submit=True):
-                insp_pass = st.text_input("バックアップ用パスフレーズ（事前検証）", type="password")
+                insp_pass = st.text_input("バックアップ用パスフレーズ（事前検証）", type="password", autocomplete="off")
                 if st.form_submit_button("① バックアップを検証する", use_container_width=True):
                     st.session_state["init_bcp_inspect"] = inspect_bcp_backup(picked_init_bcp, insp_pass)
 
@@ -107,7 +107,7 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
             )
 
             with st.form("init_bcp_restore_form", clear_on_submit=True):
-                rst_pass = st.text_input("バックアップ用パスフレーズ", type="password")
+                rst_pass = st.text_input("バックアップ用パスフレーズ", type="password", autocomplete="off")
                 if admin_options:
                     rst_admin_id = st.selectbox(
                         "バックアップ内 管理者アカウント",
@@ -118,7 +118,12 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
                     )
                 else:
                     rst_admin_id = st.text_input("バックアップ内 管理者 ID", placeholder="例：admin01")
-                rst_admin_pin = st.text_input("バックアップ内 管理者 PIN（4〜6桁数字）", type="password", max_chars=6)
+                rst_admin_pin = st.text_input(
+                    "バックアップ内 管理者 PIN（4〜6桁数字）",
+                    type="password",
+                    max_chars=6,
+                    autocomplete="off",
+                )
                 init_rst_sub = st.form_submit_button(
                     "② バックアップから復元して開始する",
                     type="primary",
@@ -171,7 +176,7 @@ def render_login_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
                 options=[u.operator_id for u in active_users],
                 format_func=lambda oid: f"{user_map[oid].display_name}（{oid} / {user_map[oid].role_label}）",
             )
-            pin_input = st.text_input("個人 PIN（4〜6桁数字）", type="password", max_chars=6)
+            pin_input = st.text_input("個人 PIN（4〜6桁数字）", type="password", max_chars=6, autocomplete="off")
             submitted = st.form_submit_button("ログイン", type="primary", use_container_width=True)
 
         if submitted:

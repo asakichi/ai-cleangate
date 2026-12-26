@@ -54,9 +54,9 @@ def render_user_management_tab(
                 format_func=lambda r: ROLE_LABELS[r],
             )
         with u4:
-            new_pin = st.text_input("初期 PIN（4〜6桁数字）", type="password", max_chars=6)
+            new_pin = st.text_input("初期 PIN（4〜6桁数字）", type="password", max_chars=6, autocomplete="off")
         with u5:
-            new_pin_confirm = st.text_input("初期 PIN（確認）", type="password", max_chars=6)
+            new_pin_confirm = st.text_input("初期 PIN（確認）", type="password", max_chars=6, autocomplete="off")
         if st.form_submit_button("担当者を追加", type="primary", use_container_width=True):
             if new_pin != new_pin_confirm:
                 st.error("確認用 PIN が一致しません。")
@@ -96,9 +96,9 @@ def render_user_management_tab(
             )
             r1, r2 = st.columns(2)
             with r1:
-                reset_pin_val = st.text_input("新しい PIN（4〜6桁数字）", type="password", max_chars=6)
+                reset_pin_val = st.text_input("新しい PIN（4〜6桁数字）", type="password", max_chars=6, autocomplete="off")
             with r2:
-                reset_pin_confirm = st.text_input("新しい PIN（確認）", type="password", max_chars=6)
+                reset_pin_confirm = st.text_input("新しい PIN（確認）", type="password", max_chars=6, autocomplete="off")
             if st.form_submit_button("PIN を再設定", use_container_width=True):
                 if reset_pin_val != reset_pin_confirm:
                     st.error("確認用 PIN が一致しません。")

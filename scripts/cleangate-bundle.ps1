@@ -135,6 +135,7 @@ $releasePaths = @(
     "scripts/cleangate-airgap.sh",
     "scripts/cleangate-set-time.sh",
     "scripts/setup-clock-helper.sh",
+    "scripts/setup-firefox-policy.sh",
     "tests/conftest.py",
     "tests/test_mvp.py",
     "tests/test_dictionary_db.py",

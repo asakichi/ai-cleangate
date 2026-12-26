@@ -63,10 +63,16 @@ def render_bcp_backup_tab(
             bcp_pass1 = st.text_input(
                 f"バックアップ用パスフレーズ（{MIN_PASSPHRASE_LENGTH}文字以上）",
                 type="password",
+                autocomplete="off",
             )
         with bp2:
-            bcp_pass2 = st.text_input("パスフレーズ（確認）", type="password")
-        bcp_pin = st.text_input("管理者 PIN 再認証（4〜6桁数字・必須）", type="password", max_chars=6)
+            bcp_pass2 = st.text_input("パスフレーズ（確認）", type="password", autocomplete="off")
+        bcp_pin = st.text_input(
+            "管理者 PIN 再認証（4〜6桁数字・必須）",
+            type="password",
+            max_chars=6,
+            autocomplete="off",
+        )
         bcp_exp_sub = st.form_submit_button(
             f"暗号化バックアップを USB（{USB_BACKUP_EXPORT_DIRNAME}）へ作成",
             type="primary",
@@ -122,7 +128,7 @@ def render_bcp_backup_tab(
     )
 
     with st.form("admin_bcp_inspect_form", clear_on_submit=True):
-        chk_pass = st.text_input("復号パスフレーズ（事前検証用）", type="password")
+        chk_pass = st.text_input("復号パスフレーズ（事前検証用）", type="password", autocomplete="off")
         if st.form_submit_button("① バックアップの整合性を事前検証（プレビュー）", use_container_width=True):
             insp = inspect_bcp_backup(picked_bcp, chk_pass)
             st.session_state["bcp_inspect_result"] = insp
@@ -131,8 +137,13 @@ def render_bcp_backup_tab(
     render_bcp_inspect_preview(insp_cached, picked_bcp, compact_policy_notice=False)
 
     with st.form("admin_bcp_restore_form", clear_on_submit=True):
-        rst_pass = st.text_input("復号パスフレーズ（復元実行用）", type="password")
-        rst_pin = st.text_input("管理者 PIN 再認証（4〜6桁数字・必須）", type="password", max_chars=6)
+        rst_pass = st.text_input("復号パスフレーズ（復元実行用）", type="password", autocomplete="off")
+        rst_pin = st.text_input(
+            "管理者 PIN 再認証（4〜6桁数字・必須）",
+            type="password",
+            max_chars=6,
+            autocomplete="off",
+        )
         rst_confirm = st.checkbox(
             "現在のローカル DB を自動退避したうえで、このバックアップから復元することに同意します",
             value=False,

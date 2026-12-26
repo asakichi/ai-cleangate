@@ -152,6 +152,7 @@ def render_clock_settings_tab(
             "管理者 PIN 再認証（4〜6桁数字・必須）",
             type="password",
             max_chars=6,
+            autocomplete="off",
         )
         submitted = st.form_submit_button(
             "🕒 時刻を校正して監査ログに記録する",

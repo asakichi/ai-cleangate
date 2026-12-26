@@ -77,9 +77,10 @@ def _render_dict_export_section(
                     exp_pass1 = st.text_input(
                         f"暗号化パスフレーズ（{MIN_PASSPHRASE_LENGTH}文字以上）",
                         type="password",
+                        autocomplete="off",
                     )
                 with ep2:
-                    exp_pass2 = st.text_input("暗号化パスフレーズ（確認）", type="password")
+                    exp_pass2 = st.text_input("暗号化パスフレーズ（確認）", type="password", autocomplete="off")
             consent_ok = st.checkbox(
                 "組織承認済みの暗号化 USB を使用し、機密情報の取り扱いに同意します",
                 value=False,
@@ -88,6 +89,7 @@ def _render_dict_export_section(
                 "管理者 PIN 再認証（4〜6桁数字・必須）",
                 type="password",
                 max_chars=6,
+                autocomplete="off",
             )
             exp_submitted = st.form_submit_button(
                 f"USB（{USB_DICT_EXPORT_DIRNAME}）へエクスポート",
@@ -225,6 +227,7 @@ def _render_dict_custom_import_section(
                 custom_pass = st.text_input(
                     "暗号化ファイル（.cgdict）の復号パスフレーズ（.json / .csv は空欄で可）",
                     type="password",
+                    autocomplete="off",
                 )
                 custom_usb_sub = st.form_submit_button(
                     "選択した USB 辞書を非破壊マージ取込",

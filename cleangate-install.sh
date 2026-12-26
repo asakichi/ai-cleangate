@@ -84,6 +84,15 @@ _hash_clock_helper() {
 }
 BEFORE_CLK_HASH="$(_hash_clock_helper)"
 
+# Firefox ポリシー設定スクリプトの更新有無を判定するため反映前のハッシュを記録
+_hash_firefox_policy() {
+  local f1="$APP_DIR/scripts/setup-firefox-policy.sh"
+  {
+    [ -f "$f1" ] && sha256sum "$f1" || echo "none_ff1"
+  } 2>/dev/null
+}
+BEFORE_FF_HASH="$(_hash_firefox_policy)"
+
 echo "[3/5] 最新コードを $APP_DIR へクリーン反映しています（.venv・DATA・既存辞書・保持ポリシー設定は保持）..."
 mkdir -p "$APP_DIR" "$APP_DIR/config" "$APP_DIR/.streamlit"
 
@@ -145,6 +154,12 @@ if [ "$BEFORE_CLK_HASH" != "$AFTER_CLK_HASH" ] || [ ! -x /usr/local/sbin/cleanga
   CLOCK_HELPER_UPDATED=1
 fi
 
+AFTER_FF_HASH="$(_hash_firefox_policy)"
+FIREFOX_POLICY_UPDATED=0
+if [ "$BEFORE_FF_HASH" != "$AFTER_FF_HASH" ] || [ ! -f /etc/firefox/policies/policies.json ]; then
+  FIREFOX_POLICY_UPDATED=1
+fi
+
 # デスクトップアイコン・ランチャーが設置済みなら最新へ同期
 if [ -d "$HOME/.local/share/applications" ] && [ -f "$APP_DIR/scripts/install-desktop-shortcuts.sh" ]; then
   bash "$APP_DIR/scripts/install-desktop-shortcuts.sh" >/dev/null 2>&1 || true
@@ -203,6 +218,21 @@ if [ "$CLOCK_HELPER_UPDATED" -eq 1 ]; then
     read -r -p "今すぐ sudo bash ~/ai-cleangate/scripts/setup-clock-helper.sh を実行しますか？ [y/N]: " ans_clk
     if [[ "$ans_clk" =~ ^[yY]$ ]]; then
       sudo bash "$APP_DIR/scripts/setup-clock-helper.sh" "$USER"
+    fi
+  fi
+fi
+if [ "$FIREFOX_POLICY_UPDATED" -eq 1 ]; then
+  echo ""
+  echo "========================================================================"
+  echo "[重要] Firefox ポリシー設定（パスワード自動生成・保存・履歴のロック無効化）"
+  echo "       が更新（または未適用）されています。"
+  echo "       システム側へ反映するため、以下を実行してください："
+  echo "         sudo bash ~/ai-cleangate/scripts/setup-firefox-policy.sh"
+  echo "========================================================================"
+  if [ -t 0 ]; then
+    read -r -p "今すぐ sudo bash ~/ai-cleangate/scripts/setup-firefox-policy.sh を実行しますか？ [y/N]: " ans_ff
+    if [[ "$ans_ff" =~ ^[yY]$ ]]; then
+      sudo bash "$APP_DIR/scripts/setup-firefox-policy.sh"
     fi
   fi
 fi
