@@ -295,6 +295,49 @@ def render_network_warning_banner(reasons: tuple[str, ...] | list[str] = ()) -> 
     )
 
 
+ROLE_CAPABILITY_ROWS: tuple[tuple[str, str, str], ...] = (
+    ("日常業務（ファイル投入・匿名化・確認・手動修正・隔離・USB 出力）", "○", "○"),
+    ("地元辞書の日常育成（語句の閲覧・追加・無効化・再有効化）", "○", "○"),
+    ("地元辞書の USB 持ち出し・一括取込（更新辞書・他拠点辞書）", "—", "○"),
+    ("担当者管理（アカウント追加・PIN 再設定・無効化）", "—", "○"),
+    ("端末の動作設定（検出感度・無操作ロック時間・元ファイル削除 等）", "—", "○"),
+    ("監査ログ（閲覧・改ざん検証・提出用出力）", "—", "○"),
+    ("オフライン時刻点検・校正 ／ BCP バックアップ・復元", "—", "○"),
+)
+
+ROLE_SUMMARY_CAPTION = (
+    "一般担当者：日常の匿名化と地元辞書の語句編集 ／ "
+    "管理者：上記に加え担当者・設定・監査ログ・辞書持出・時刻校正・バックアップ"
+)
+
+
+def render_role_comparison_html(*, highlight_role: str = "") -> str:
+    """一般担当者と管理者の役割・権限比較テーブルを HTML で返す."""
+    op_cls = "cg-role-col cg-role-col-active" if highlight_role == "operator" else "cg-role-col"
+    ad_cls = "cg-role-col cg-role-col-active" if highlight_role == "admin" else "cg-role-col"
+    rows_html = "".join(
+        (
+            "<tr>"
+            f"<td>{html.escape(label)}</td>"
+            f'<td class="{op_cls}">{html.escape(op_mark)}</td>'
+            f'<td class="{ad_cls}">{html.escape(ad_mark)}</td>'
+            "</tr>"
+        )
+        for label, op_mark, ad_mark in ROLE_CAPABILITY_ROWS
+    )
+    return (
+        '<table class="cg-role-table">'
+        "<thead><tr>"
+        "<th>できること</th>"
+        f'<th class="{op_cls}">一般担当者</th>'
+        f'<th class="{ad_cls}">管理者</th>'
+        "</tr></thead>"
+        f"<tbody>{rows_html}</tbody>"
+        "</table>"
+        '<div class="cg-role-note">※監査ログの削除・編集は管理者を含め誰にも許可されていません。</div>'
+    )
+
+
 def render_minimal_brand(
     *,
     is_isolated: bool = True,
@@ -304,11 +347,12 @@ def render_minimal_brand(
     """ヘッダのブランド表示・担当者表示・外部通信ステータスバッジ."""
     user_html = ""
     if operator_name:
-        role_badge = (
-            '<span class="cg-role-tag">管理者</span>'
-            if operator_role == "admin"
-            else ""
-        )
+        if operator_role == "admin":
+            role_badge = '<span class="cg-role-tag">管理者</span>'
+        elif operator_role == "operator":
+            role_badge = '<span class="cg-role-tag cg-role-tag-operator">一般担当者</span>'
+        else:
+            role_badge = ""
         user_html = (
             f'<span class="cg-user-pill">👤 {html.escape(operator_name)}{role_badge}</span>'
         )

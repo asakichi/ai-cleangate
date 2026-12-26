@@ -36,6 +36,7 @@ from src.ui_components import (
     render_auth_hero,
     render_minimal_brand,
     render_pending_owner_guard_card,
+    render_role_comparison_html,
 )
 
 
@@ -306,6 +307,24 @@ def test_auth_ui_components_xss_escape_and_no_jargon() -> None:
     assert "<管理太郎>" not in brand_html
     assert "管理者" in brand_html
     assert "エアギャップ" not in brand_html
+
+    op_brand_html = render_minimal_brand(
+        is_isolated=True,
+        operator_name="<一般花子>",
+        operator_role="operator",
+    )
+    assert "&lt;一般花子&gt;" in op_brand_html
+    assert "<一般花子>" not in op_brand_html
+    assert "一般担当者" in op_brand_html
+    assert "cg-role-tag-operator" in op_brand_html
+    assert "エアギャップ" not in op_brand_html
+
+    role_table_html = render_role_comparison_html(highlight_role="operator")
+    assert "一般担当者" in role_table_html
+    assert "管理者" in role_table_html
+    assert "cg-role-col-active" in role_table_html
+    assert "監査ログの削除・編集は管理者を含め誰にも許可されていません" in role_table_html
+    assert "エアギャップ" not in role_table_html
 
     hero_html = render_auth_hero("担当者ログイン<1>", "PIN入力")
     assert "&lt;1&gt;" in hero_html

@@ -169,7 +169,7 @@ def render_login_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
             selected_id = st.selectbox(
                 "担当者",
                 options=[u.operator_id for u in active_users],
-                format_func=lambda oid: f"{user_map[oid].display_name}（{oid}）",
+                format_func=lambda oid: f"{user_map[oid].display_name}（{oid} / {user_map[oid].role_label}）",
             )
             pin_input = st.text_input("個人 PIN（4〜6桁数字）", type="password", max_chars=6)
             submitted = st.form_submit_button("ログイン", type="primary", use_container_width=True)

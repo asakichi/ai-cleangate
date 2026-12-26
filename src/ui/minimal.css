@@ -290,6 +290,44 @@ html, body, [class*="css"] {
     background: #DBEAFE;
     color: #1D4ED8;
 }
+.cg-role-tag-operator {
+    background: #E2E8F0;
+    color: #475569;
+}
+.cg-role-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+    margin: 4px 0 6px 0;
+}
+.cg-role-table th,
+.cg-role-table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid #E2E8F0;
+    text-align: left;
+    color: #1E293B;
+}
+.cg-role-table th {
+    background: #F8FAFC;
+    font-weight: 700;
+    color: #334155;
+}
+.cg-role-table th.cg-role-col,
+.cg-role-table td.cg-role-col {
+    text-align: center;
+    white-space: nowrap;
+    width: 96px;
+}
+.cg-role-table .cg-role-col-active {
+    background: #EFF6FF;
+    color: #1D4ED8;
+    font-weight: 700;
+}
+.cg-role-note {
+    font-size: 0.78rem;
+    color: #64748B;
+    margin-top: 4px;
+}
 .cg-auth-hero {
     text-align: center;
     padding: 14px 12px 6px 12px;

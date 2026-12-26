@@ -8,6 +8,7 @@ import streamlit as st
 from src.audit_log import AuditLogger
 from src.auth import ROLE_LABELS, AuthStore, AuthUser, has_permission
 from src.ui.helpers import operator_kwargs
+from src.ui_components import ROLE_SUMMARY_CAPTION, render_role_comparison_html
 
 
 def render_user_management_tab(
@@ -35,8 +36,11 @@ def render_user_management_tab(
     st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
     st.divider()
+    with st.expander("一般担当者と管理者の役割・権限の違いを見る", expanded=False):
+        st.markdown(render_role_comparison_html(), unsafe_allow_html=True)
     with st.form("admin_add_user_form", clear_on_submit=True):
         st.markdown("**新規担当者の追加**")
+        st.caption(ROLE_SUMMARY_CAPTION)
         u1, u2 = st.columns(2)
         with u1:
             new_id = st.text_input("担当者 ID（半角英数字）", placeholder="例：emp001")

@@ -16,6 +16,7 @@ from src.ui.settings_tabs.clock_tab import render_clock_settings_tab
 from src.ui.settings_tabs.dictionary_tab import render_dictionary_settings_tab
 from src.ui.settings_tabs.options_tab import render_admin_options_tab
 from src.ui.settings_tabs.users_tab import render_user_management_tab
+from src.ui_components import render_role_comparison_html
 
 
 @st.dialog("⚙️ 設定", **dialog_kwargs(close_settings_dialog))
@@ -75,7 +76,12 @@ def show_settings_dialog(
                 clock_blocked=not clock_status.ok,
             )
     else:
-        st.caption("一般担当者権限では「地元辞書」の編集のみ行えます。")
+        st.caption(
+            "一般担当者権限では「地元辞書」の語句編集のみ行えます。"
+            "担当者管理・動作設定・監査ログ・辞書持出・時刻校正・バックアップは管理者へご依頼ください。"
+        )
+        with st.expander("管理者との役割・権限の違いを見る", expanded=False):
+            st.markdown(render_role_comparison_html(highlight_role="operator"), unsafe_allow_html=True)
         render_dictionary_settings_tab(
             anonymizer,
             logger,
