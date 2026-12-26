@@ -208,9 +208,11 @@ def test_get_build_timestamp_and_audit_facade_and_bundle_whitelist(
     assert auth.has_any_active_admin() is True
     assert logger.verify_chain(record_audit=False).ok is True
 
-    # 4. cleangate-bundle.ps1 配布ホワイトリスト同期
+    # 4. cleangate-bundle.ps1 配布ホワイトリスト同期（開発リポジトリのみ検証）
     root = Path(__file__).resolve().parent.parent
-    bundle_text = (root / "scripts/cleangate-bundle.ps1").read_text(encoding="utf-8")
-    assert '"src"' in bundle_text
-    assert '"tests/conftest.py"' in bundle_text
-    assert '"tests/test_ui_helpers.py"' in bundle_text
+    bundle_path = root / "scripts" / "cleangate-bundle.ps1"
+    if bundle_path.is_file() or (root / ".git").exists():
+        bundle_text = bundle_path.read_text(encoding="utf-8")
+        assert '"src"' in bundle_text
+        assert '"tests/conftest.py"' in bundle_text
+        assert '"tests/test_ui_helpers.py"' in bundle_text

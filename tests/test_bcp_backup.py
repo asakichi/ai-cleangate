@@ -571,9 +571,11 @@ def test_bcp_ui_xss_escape_and_bundle_whitelist() -> None:
     assert "プラン差異あり" in card_html
 
     root = Path(__file__).resolve().parent.parent
-    bundle_text = (root / "scripts/cleangate-bundle.ps1").read_text(encoding="utf-8")
-    assert '"tests/test_dict_transfer.py"' in bundle_text
-    assert '"tests/test_bcp_backup.py"' in bundle_text
+    bundle_path = root / "scripts" / "cleangate-bundle.ps1"
+    if bundle_path.is_file() or (root / ".git").exists():
+        bundle_text = bundle_path.read_text(encoding="utf-8")
+        assert '"tests/test_dict_transfer.py"' in bundle_text
+        assert '"tests/test_bcp_backup.py"' in bundle_text
 
 
 def test_bcp_restore_clock_guard_on_running_pc_and_partial_failure_rollback(

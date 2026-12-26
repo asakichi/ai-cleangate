@@ -323,7 +323,9 @@ def test_airgap_script_modules_synced_and_dead_ui_removed() -> None:
     assert not hasattr(ui_components, "MODERN_CSS")
     assert not hasattr(ui_components, "render_header")
 
-    # 3. 配布ホワイトリストに本テストと sample_06 が含まれていること
-    bundle_txt = (root / "scripts" / "cleangate-bundle.ps1").read_text(encoding="utf-8")
-    assert '"tests/test_common.py"' in bundle_txt
-    assert '"tests/sample_data/sample_06_sjis_crlf.txt"' in bundle_txt
+    # 3. 配布ホワイトリストに本テストと sample_06 が含まれていること（開発リポジトリのみ検証）
+    bundle_path = root / "scripts" / "cleangate-bundle.ps1"
+    if bundle_path.is_file() or (root / ".git").exists():
+        bundle_txt = bundle_path.read_text(encoding="utf-8")
+        assert '"tests/test_common.py"' in bundle_txt
+        assert '"tests/sample_data/sample_06_sjis_crlf.txt"' in bundle_txt

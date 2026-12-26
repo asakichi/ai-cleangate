@@ -566,10 +566,12 @@ def test_format_delta_ui_helpers_and_packaging_integrity() -> None:
     assert "/etc/sudoers.d/cleangate-time" in setup_text
     assert "/usr/local/sbin/cleangate-set-time" in setup_text
 
-    bundle_text = (root / "scripts/cleangate-bundle.ps1").read_text(encoding="utf-8")
-    assert '"scripts/cleangate-set-time.sh"' in bundle_text
-    assert '"scripts/setup-clock-helper.sh"' in bundle_text
-    assert '"tests/test_clock_guard.py"' in bundle_text
+    bundle_path = root / "scripts" / "cleangate-bundle.ps1"
+    if bundle_path.is_file() or (root / ".git").exists():
+        bundle_text = bundle_path.read_text(encoding="utf-8")
+        assert '"scripts/cleangate-set-time.sh"' in bundle_text
+        assert '"scripts/setup-clock-helper.sh"' in bundle_text
+        assert '"tests/test_clock_guard.py"' in bundle_text
 
 
 def test_direct_plan_7day_rotation_preserves_30day_reminder(tmp_path: Path, make_jst, stores_factory) -> None:
