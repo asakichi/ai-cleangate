@@ -79,7 +79,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
 }
 
 ROLE_LABELS: dict[str, str] = {
-    "operator": "一般担当者",
+    "operator": "一般ユーザー",
     "admin": "管理者",
 }
 
@@ -168,9 +168,9 @@ def validate_operator_id(operator_id: str) -> str:
     """担当者 ID の形式を検証して正規化済み文字列を返す."""
     cleaned = operator_id.strip()
     if not OPERATOR_ID_RE.fullmatch(cleaned):
-        raise ValueError("担当者 ID は 2〜32 文字の半角英数字・ハイフン・アンダースコアで入力してください。")
+        raise ValueError("ユーザー ID は 2〜32 文字の半角英数字・ハイフン・アンダースコアで入力してください。")
     if cleaned.lower() in RESERVED_OPERATOR_IDS:
-        raise ValueError("その担当者 ID はシステム予約済みのため使用できません。")
+        raise ValueError("そのユーザー ID はシステム予約済みのため使用できません。")
     return cleaned
 
 
@@ -185,7 +185,7 @@ def validate_display_name(display_name: str) -> str:
 def validate_role(role: str) -> str:
     """ロール（operator / admin）を検証する."""
     if role not in VALID_ROLES:
-        raise ValueError("権限区分は「一般担当者」または「管理者」を指定してください。")
+        raise ValueError("権限区分は「一般ユーザー」または「管理者」を指定してください。")
     return role
 
 
@@ -404,7 +404,7 @@ class AuthStore:
                 (clean_id,),
             ).fetchone()
             if exists is not None:
-                raise ValueError(f"担当者 ID「{clean_id}」はすでに使用されています。")
+                raise ValueError(f"ユーザー ID「{clean_id}」はすでに使用されています。")
 
             conn.execute(
                 """
@@ -442,9 +442,9 @@ class AuthStore:
                 (clean_id,),
             ).fetchone()
             if row is None:
-                raise ValueError("指定された担当者が見つかりません。")
+                raise ValueError("指定されたユーザーが見つかりません。")
             if not bool(row["is_active"]):
-                raise ValueError("指定された担当者はすでに無効化されています。")
+                raise ValueError("指定されたユーザーはすでに無効化されています。")
 
             if row["role"] == "admin":
                 cnt_row = conn.execute(
@@ -489,9 +489,9 @@ class AuthStore:
                 (clean_id,),
             ).fetchone()
             if row is None:
-                raise ValueError("指定された担当者が見つかりません。")
+                raise ValueError("指定されたユーザーが見つかりません。")
             if not bool(row["is_active"]):
-                raise ValueError("無効化済みの担当者の PIN は変更できません。")
+                raise ValueError("無効化済みのユーザーの PIN は変更できません。")
 
             conn.execute(
                 """
@@ -676,7 +676,7 @@ class AuthStore:
             )
         return AuthResult(
             ok=False,
-            error="担当者 ID または PIN が正しくありません。",
+            error="ユーザー ID または PIN が正しくありません。",
         )
 
     def verify_pin(

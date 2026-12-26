@@ -299,20 +299,20 @@ ROLE_CAPABILITY_ROWS: tuple[tuple[str, str, str], ...] = (
     ("日常業務（ファイル投入・匿名化・確認・手動修正・隔離・USB 出力）", "○", "○"),
     ("地元辞書の日常育成（語句の閲覧・追加・無効化・再有効化）", "○", "○"),
     ("地元辞書の USB 持ち出し・一括取込（更新辞書・他拠点辞書）", "—", "○"),
-    ("担当者管理（アカウント追加・PIN 再設定・無効化）", "—", "○"),
+    ("ユーザー管理（アカウント追加・PIN 再設定・無効化）", "—", "○"),
     ("端末の動作設定（検出感度・無操作ロック時間・元ファイル削除 等）", "—", "○"),
     ("監査ログ（閲覧・改ざん検証・提出用出力）", "—", "○"),
     ("オフライン時刻点検・校正 ／ BCP バックアップ・復元", "—", "○"),
 )
 
 ROLE_SUMMARY_CAPTION = (
-    "一般担当者：日常の匿名化と地元辞書の語句編集 ／ "
-    "管理者：上記に加え担当者・設定・監査ログ・辞書持出・時刻校正・バックアップ"
+    "一般ユーザー：日常の匿名化と地元辞書の語句編集 ／ "
+    "管理者：上記に加えユーザー管理・設定・監査ログ・辞書持出・時刻校正・バックアップ"
 )
 
 
 def render_role_comparison_html(*, highlight_role: str = "") -> str:
-    """一般担当者と管理者の役割・権限比較テーブルを HTML で返す."""
+    """一般ユーザーと管理者の役割・権限比較テーブルを HTML で返す."""
     op_cls = "cg-role-col cg-role-col-active" if highlight_role == "operator" else "cg-role-col"
     ad_cls = "cg-role-col cg-role-col-active" if highlight_role == "admin" else "cg-role-col"
     rows_html = "".join(
@@ -329,7 +329,7 @@ def render_role_comparison_html(*, highlight_role: str = "") -> str:
         '<table class="cg-role-table">'
         "<thead><tr>"
         "<th>できること</th>"
-        f'<th class="{op_cls}">一般担当者</th>'
+        f'<th class="{op_cls}">一般ユーザー</th>'
         f'<th class="{ad_cls}">管理者</th>'
         "</tr></thead>"
         f"<tbody>{rows_html}</tbody>"
@@ -339,13 +339,13 @@ def render_role_comparison_html(*, highlight_role: str = "") -> str:
 
 
 def render_operator_pill(operator_name: str, operator_role: str = "") -> str:
-    """ログイン中の担当者名と役割タグのピル HTML を返す."""
+    """ログイン中のユーザー名と役割タグのピル HTML を返す."""
     if not operator_name:
         return ""
     if operator_role == "admin":
         role_badge = '<span class="cg-role-tag">管理者</span>'
     elif operator_role == "operator":
-        role_badge = '<span class="cg-role-tag cg-role-tag-operator">一般担当者</span>'
+        role_badge = '<span class="cg-role-tag cg-role-tag-operator">一般ユーザー</span>'
     else:
         role_badge = ""
     return f'<span class="cg-user-pill">👤 {html.escape(operator_name)}{role_badge}</span>'
@@ -400,10 +400,10 @@ def render_pending_owner_guard_card(
     )
     return (
         '<div class="cg-guard-box">'
-        f'<div class="cg-guard-title">⚠️ 前担当者（{html.escape(prev_owner_name)} / {html.escape(prev_owner_id)}）の未保存作業が残っています（{pending_count}件）</div>'
+        f'<div class="cg-guard-title">⚠️ 前ユーザー（{html.escape(prev_owner_name)} / {html.escape(prev_owner_id)}）の未保存作業が残っています（{pending_count}件）</div>'
         '<div class="cg-guard-body">'
         "他の方の作業途中のデータは、そのまま開けません。<br>"
-        "前担当者に引き継ぐ場合は「キャンセルしてログイン画面へ戻る」を、破棄して新しく作業を始める場合は「前担当者の未保存作業を破棄して新規開始」を選択してください。"
+        "前ユーザーに引き継ぐ場合は「キャンセルしてログイン画面へ戻る」を、破棄して新しく作業を始める場合は「前ユーザーの未保存作業を破棄して新規開始」を選択してください。"
         "</div>"
         f'<div class="cg-chip-wrap" style="margin-top:10px;">{chips}</div>'
         f"{extra}"
@@ -652,7 +652,7 @@ def render_bcp_inspect_card(
         '<div class="cg-bcp-card">'
         f'<div style="font-weight:800;font-size:0.94rem;">✓ 整合性検証 PASS（改ざん 0 件）：{html.escape(archive_name)}</div>'
         f"<div>作成日時：{html.escape(created_at)} ｜ 作成管理者：{html.escape(created_by)}</div>"
-        f"<div>収録件数：監査ログ {int(audit_rows)} 件 ／ 育成辞書 {int(dict_terms)} 語 ／ 担当者 {int(users_count)} 名</div>"
+        f"<div>収録件数：監査ログ {int(audit_rows)} 件 ／ 育成辞書 {int(dict_terms)} 語 ／ ユーザー {int(users_count)} 名</div>"
         f'<div style="font-size:0.78rem;color:#047857;margin-top:2px;">SHA-256: <code>{html.escape(archive_sha256[:24])}…</code></div>'
         f"{policy_html}"
         "</div>"

@@ -152,60 +152,69 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
 
 def render_login_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
     notice = st.session_state.pop("auth_notice", None)
-    if notice:
-        st.info(notice)
-
     active_users = auth_store.list_active_users()
     lock_rem = auth_store.get_terminal_lock_remaining()
 
-    with st.container(border=True):
-        st.markdown(
-            render_auth_hero(
-                "担当者ログイン",
-                "担当者を選択し、個人 PIN（4〜6桁の数字）を入力してください。",
-            ),
-            unsafe_allow_html=True,
-        )
-        if lock_rem > 0:
-            st.error(f"認証に連続して失敗したため、一時的にロックされています（残り約 {lock_rem} 秒）。")
+    _, col_login, _ = st.columns([1.3, 2.4, 1.3])
+    with col_login:
+        if notice:
+            st.info(notice)
 
-        with st.form("operator_login_form", clear_on_submit=True):
-            user_map = {u.operator_id: u for u in active_users}
-            selected_id = st.selectbox(
-                "担当者",
-                options=[u.operator_id for u in active_users],
-                format_func=lambda oid: f"{user_map[oid].display_name}（{oid} / {user_map[oid].role_label}）",
+        with st.container(border=True):
+            st.markdown(
+                render_auth_hero(
+                    "ユーザーログイン",
+                    "ユーザーを選択し、PIN（4〜6桁の数字）を入力してください。",
+                ),
+                unsafe_allow_html=True,
             )
-            pin_input = st.text_input("個人 PIN（4〜6桁数字）", type="password", max_chars=6, autocomplete="off")
-            submitted = st.form_submit_button("ログイン", type="primary", use_container_width=True)
+            if lock_rem > 0:
+                st.error(f"認証に連続して失敗したため、一時的にロックされています（残り約 {lock_rem} 秒）。")
 
-        if submitted:
-            res = auth_store.authenticate(selected_id, pin_input)
-            if res.ok and res.user is not None:
-                logger.log_event(
-                    action="LOGIN_OK",
-                    status="PASS",
-                    note="",
-                    **operator_kwargs(res.user),
+            user_map = {u.operator_id: u for u in active_users}
+            options = [u.operator_id for u in active_users]
+            preselected_id = st.session_state.get("preselected_login_user_id")
+            default_idx = options.index(preselected_id) if preselected_id in options else 0
+
+            with st.form("operator_login_form", clear_on_submit=True):
+                selected_id = st.selectbox(
+                    "ユーザー",
+                    options=options,
+                    index=default_idx,
+                    format_func=lambda oid: f"{user_map[oid].display_name}（{oid} / {user_map[oid].role_label}）",
                 )
-                st.session_state["auth_user"] = res.user
-                st.session_state["last_activity_ts"] = time.time()
-                st.rerun()
-            else:
-                target_user = auth_store.get_user(selected_id)
-                fail_status = "BLOCKED" if res.locked_remaining_seconds > 0 else "WARN"
-                note_parts = [f"target_id={selected_id}"]
-                if res.locked_remaining_seconds > 0:
-                    note_parts.append(f"locked_sec={res.locked_remaining_seconds}")
-                logger.log_event(
-                    action="LOGIN_FAIL",
-                    status=fail_status,
-                    note="; ".join(note_parts),
-                    operator_id=selected_id,
-                    operator_name=target_user.display_name if target_user else selected_id,
-                    operator_role=target_user.role if target_user else "unknown",
-                )
-                st.error(res.error)
+                pin_input = st.text_input("PIN（4〜6桁数字）", type="password", max_chars=6, autocomplete="off")
+                submitted = st.form_submit_button("ログイン", type="primary", use_container_width=True)
+
+            if submitted:
+                res = auth_store.authenticate(selected_id, pin_input)
+                if res.ok and res.user is not None:
+                    logger.log_event(
+                        action="LOGIN_OK",
+                        status="PASS",
+                        note="",
+                        **operator_kwargs(res.user),
+                    )
+                    st.session_state["auth_user"] = res.user
+                    st.session_state["last_activity_ts"] = time.time()
+                    st.session_state["preselected_login_user_id"] = None
+                    st.rerun()
+                else:
+                    target_user = auth_store.get_user(selected_id)
+                    fail_status = "BLOCKED" if res.locked_remaining_seconds > 0 else "WARN"
+                    note_parts = [f"target_id={selected_id}"]
+                    if res.locked_remaining_seconds > 0:
+                        note_parts.append(f"locked_sec={res.locked_remaining_seconds}")
+                    logger.log_event(
+                        action="LOGIN_FAIL",
+                        status=fail_status,
+                        note="; ".join(note_parts),
+                        operator_id=selected_id,
+                        operator_name=target_user.display_name if target_user else selected_id,
+                        operator_role=target_user.role if target_user else "unknown",
+                    )
+                    st.session_state["preselected_login_user_id"] = selected_id
+                    st.error(res.error)
 
 
 def render_other_pending_guard_screen(
@@ -237,11 +246,11 @@ def render_other_pending_guard_screen(
                     logger,
                     action="LOGOUT",
                     note=f"cancel_other_pending_guard; prev_owner={prev_owner_id}",
-                    notice="前担当者の未保存作業を保持したままログイン画面へ戻りました。",
+                    notice="前ユーザーの未保存作業を保持したままログイン画面へ戻りました。",
                 )
         with c2:
             if st.button(
-                "前担当者の未保存作業を破棄して新規開始",
+                "前ユーザーの未保存作業を破棄して新規開始",
                 use_container_width=True,
                 key="guard_discard_start_btn",
             ):

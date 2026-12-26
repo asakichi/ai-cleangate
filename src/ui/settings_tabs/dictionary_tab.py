@@ -25,6 +25,7 @@ from src.pipeline import (
     enable_dictionary_term_with_audit,
 )
 from src.ui.helpers import (
+    DICT_TAB_COLUMNS,
     operator_kwargs,
     render_chips,
     sanitize_uploaded_filename,
@@ -72,15 +73,12 @@ def _render_dict_export_section(
             exp_pass1 = ""
             exp_pass2 = ""
             if exp_encrypt:
-                ep1, ep2 = st.columns(2)
-                with ep1:
-                    exp_pass1 = st.text_input(
-                        f"暗号化パスフレーズ（{MIN_PASSPHRASE_LENGTH}文字以上）",
-                        type="password",
-                        autocomplete="off",
-                    )
-                with ep2:
-                    exp_pass2 = st.text_input("暗号化パスフレーズ（確認）", type="password", autocomplete="off")
+                exp_pass1 = st.text_input(
+                    f"暗号化パスフレーズ（{MIN_PASSPHRASE_LENGTH}文字以上）",
+                    type="password",
+                    autocomplete="off",
+                )
+                exp_pass2 = st.text_input("暗号化パスフレーズ（確認）", type="password", autocomplete="off")
             consent_ok = st.checkbox(
                 "組織承認済みの暗号化 USB を使用し、機密情報の取り扱いに同意します",
                 value=False,
@@ -315,111 +313,110 @@ def render_dictionary_settings_tab(
     if clock_blocked:
         st.error("時刻異常を検知中のため、辞書の追加・削除・出力・取込は一時停止しています。")
 
-    categories = anonymizer.dictionary.categories
-    for cat, terms in categories.items():
-        st.markdown(f"**{html.escape(cat)}**（{len(terms)}件）")
-        render_chips(terms, icon="🏷️")
+    dict_col, _ = st.columns(DICT_TAB_COLUMNS)
+    with dict_col:
+        categories = anonymizer.dictionary.categories
+        for cat, terms in categories.items():
+            st.markdown(f"**{html.escape(cat)}**（{len(terms)}件）")
+            render_chips(terms, icon="🏷️")
 
-    st.divider()
-    with st.form("add_dict_term_modal", clear_on_submit=True):
-        st.markdown("**語句を追加**")
-        cat_options = list(categories.keys()) or ["LOCAL_FACILITY", "LOCAL_ORG", "LOCAL_AREA"]
-        c1, c2 = st.columns([1, 2])
-        with c1:
-            new_cat = st.selectbox("カテゴリ", options=cat_options, key="dict_add_cat")
-        with c2:
-            new_term = st.text_input("追加する固有名詞", placeholder="例：〇〇小学校", key="dict_add_term")
-        if st.form_submit_button(
-            "辞書に追加",
-            type="primary",
-            disabled=clock_blocked,
-            use_container_width=True,
-        ):
-            try:
-                added = add_dictionary_term_with_audit(
-                    anonymizer.dictionary,
-                    new_cat,
-                    new_term,
-                    logger,
-                    **operator_kwargs(current_user),
-                )
-            except ClockAnomalyError as exc:
-                st.error(str(exc))
-                return
-            if added:
-                st.session_state["dict_flash_success"] = f"追加しました：{new_term.strip()}"
-                st.rerun()
-            else:
-                st.warning("空文字、またはすでに登録済みの語句です。")
-
-    non_empty_cats = [cat for cat, terms in categories.items() if terms]
-    if non_empty_cats:
         st.divider()
-        st.markdown("**語句を削除（無効化）**")
-        del_cat = st.selectbox("削除対象カテゴリ", options=non_empty_cats, key="dict_del_cat")
-        del_terms = categories.get(del_cat, [])
-        del_term = st.selectbox("削除する語句", options=del_terms, key="dict_del_term")
-        if st.button(
-            "選択した語句を辞書から削除",
-            key="dict_del_btn",
-            disabled=clock_blocked,
-            use_container_width=True,
-        ):
-            try:
-                disabled = disable_dictionary_term_with_audit(
-                    anonymizer.dictionary,
-                    del_cat,
-                    del_term,
-                    logger,
-                    **operator_kwargs(current_user),
-                )
-            except ClockAnomalyError as exc:
-                st.error(str(exc))
-                return
-            if disabled:
-                st.session_state["dict_flash_success"] = "選択した語句を削除（無効化）しました。"
-                st.rerun()
-            else:
-                st.warning("対象の語句はすでに削除されています。")
-
-    # 無効化済み語句の再有効化（誤検出除外の見直し用）
-    inactive_terms = [
-        row for row in anonymizer.dictionary.list_terms(include_inactive=True) if int(row.get("is_active", 1)) == 0
-    ]
-    if inactive_terms:
-        with st.expander(f"無効化済みの語句を確認・再有効化（{len(inactive_terms)}件）"):
-            inact_options = [(str(r["category"]), str(r["term"])) for r in inactive_terms]
-            picked_inact = st.selectbox(
-                "再有効化する語句",
-                options=inact_options,
-                format_func=lambda pair: f"[{pair[0]}] {pair[1]}",
-                key="dict_reenable_select",
-            )
-            if st.button(
-                "選択した語句を再有効化",
-                key="dict_reenable_btn",
+        with st.form("add_dict_term_modal", clear_on_submit=True):
+            st.markdown("**語句を追加**")
+            cat_options = list(categories.keys()) or ["LOCAL_FACILITY", "LOCAL_ORG", "LOCAL_AREA"]
+            new_cat = st.selectbox("カテゴリ", options=cat_options, key="dict_add_cat")
+            new_term = st.text_input("追加する固有名詞", placeholder="例：〇〇小学校", key="dict_add_term")
+            if st.form_submit_button(
+                "辞書に追加",
+                type="primary",
                 disabled=clock_blocked,
                 use_container_width=True,
             ):
                 try:
-                    enabled = enable_dictionary_term_with_audit(
+                    added = add_dictionary_term_with_audit(
                         anonymizer.dictionary,
-                        picked_inact[0],
-                        picked_inact[1],
+                        new_cat,
+                        new_term,
                         logger,
                         **operator_kwargs(current_user),
                     )
                 except ClockAnomalyError as exc:
                     st.error(str(exc))
                     return
-                if enabled:
-                    st.session_state["dict_flash_success"] = f"再有効化しました：{picked_inact[1]}"
+                if added:
+                    st.session_state["dict_flash_success"] = f"追加しました：{new_term.strip()}"
                     st.rerun()
+                else:
+                    st.warning("空文字、またはすでに登録済みの語句です。")
 
-    # 管理者専用：育成辞書の持ち出し・更新辞書 USB 安全マージ・他拠点辞書マージ（§8.4）
-    if auth_store is not None and has_permission(current_user.role, "manage_dictionary_transfer"):
-        st.divider()
-        st.markdown("**管理者専用：育成辞書のエクスポート・安全マージ取込**")
-        _render_dict_export_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)
-        _render_dict_pack_import_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)
-        _render_dict_custom_import_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)
+        non_empty_cats = [cat for cat, terms in categories.items() if terms]
+        if non_empty_cats:
+            st.divider()
+            st.markdown("**語句を削除（無効化）**")
+            del_cat = st.selectbox("削除対象カテゴリ", options=non_empty_cats, key="dict_del_cat")
+            del_terms = categories.get(del_cat, [])
+            del_term = st.selectbox("削除する語句", options=del_terms, key="dict_del_term")
+            if st.button(
+                "選択した語句を辞書から削除",
+                key="dict_del_btn",
+                disabled=clock_blocked,
+                use_container_width=True,
+            ):
+                try:
+                    disabled = disable_dictionary_term_with_audit(
+                        anonymizer.dictionary,
+                        del_cat,
+                        del_term,
+                        logger,
+                        **operator_kwargs(current_user),
+                    )
+                except ClockAnomalyError as exc:
+                    st.error(str(exc))
+                    return
+                if disabled:
+                    st.session_state["dict_flash_success"] = "選択した語句を削除（無効化）しました。"
+                    st.rerun()
+                else:
+                    st.warning("対象の語句はすでに削除されています。")
+
+        # 無効化済み語句の再有効化（誤検出除外の見直し用）
+        inactive_terms = [
+            row for row in anonymizer.dictionary.list_terms(include_inactive=True) if int(row.get("is_active", 1)) == 0
+        ]
+        if inactive_terms:
+            with st.expander(f"無効化済みの語句を確認・再有効化（{len(inactive_terms)}件）"):
+                inact_options = [(str(r["category"]), str(r["term"])) for r in inactive_terms]
+                picked_inact = st.selectbox(
+                    "再有効化する語句",
+                    options=inact_options,
+                    format_func=lambda pair: f"[{pair[0]}] {pair[1]}",
+                    key="dict_reenable_select",
+                )
+                if st.button(
+                    "選択した語句を再有効化",
+                    key="dict_reenable_btn",
+                    disabled=clock_blocked,
+                    use_container_width=True,
+                ):
+                    try:
+                        enabled = enable_dictionary_term_with_audit(
+                            anonymizer.dictionary,
+                            picked_inact[0],
+                            picked_inact[1],
+                            logger,
+                            **operator_kwargs(current_user),
+                        )
+                    except ClockAnomalyError as exc:
+                        st.error(str(exc))
+                        return
+                    if enabled:
+                        st.session_state["dict_flash_success"] = f"再有効化しました：{picked_inact[1]}"
+                        st.rerun()
+
+        # 管理者専用：育成辞書の持ち出し・更新辞書 USB 安全マージ・他拠点辞書マージ（§8.4）
+        if auth_store is not None and has_permission(current_user.role, "manage_dictionary_transfer"):
+            st.divider()
+            st.markdown("**管理者専用：育成辞書のエクスポート・安全マージ取込**")
+            _render_dict_export_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)
+            _render_dict_pack_import_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)
+            _render_dict_custom_import_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)

@@ -35,15 +35,15 @@ def show_settings_dialog(
         focus_bcp = bool(st.session_state.get("settings_focus_bcp")) and (not focus_clock)
         if focus_clock:
             tab_clock, tab_dict, tab_users, tab_opt, tab_log, tab_bcp = st.tabs(
-                ["時刻点検・校正", "地元辞書", "担当者管理", "詳細オプション", "監査ログ", "BCP バックアップ"]
+                ["時刻点検・校正", "地元辞書", "ユーザー管理", "詳細オプション", "監査ログ", "BCP バックアップ"]
             )
         elif focus_bcp:
             tab_bcp, tab_dict, tab_users, tab_opt, tab_log, tab_clock = st.tabs(
-                ["BCP バックアップ", "地元辞書", "担当者管理", "詳細オプション", "監査ログ", "時刻点検・校正"]
+                ["BCP バックアップ", "地元辞書", "ユーザー管理", "詳細オプション", "監査ログ", "時刻点検・校正"]
             )
         else:
             tab_dict, tab_users, tab_opt, tab_log, tab_clock, tab_bcp = st.tabs(
-                ["地元辞書", "担当者管理", "詳細オプション", "監査ログ", "時刻点検・校正", "BCP バックアップ"]
+                ["地元辞書", "ユーザー管理", "詳細オプション", "監査ログ", "時刻点検・校正", "BCP バックアップ"]
             )
         with tab_clock:
             render_clock_settings_tab(clock_guard, clock_status, auth_store, current_user)
@@ -77,13 +77,13 @@ def show_settings_dialog(
             )
     else:
         st.caption(
-            "一般担当者権限では「地元辞書」の語句編集のみ行えます。"
-            "担当者管理・動作設定・監査ログ・辞書持出・時刻校正・バックアップは管理者アカウントへ切り替えて操作してください。"
+            "一般ユーザー権限では「地元辞書」の語句編集のみ行えます。"
+            "ユーザー管理・動作設定・監査ログ・辞書持出・時刻校正・バックアップは管理者アカウントへ切り替えて操作してください。"
         )
         with st.expander("管理者との役割・権限の違いを見る", expanded=False):
             st.markdown(render_role_comparison_html(highlight_role="operator"), unsafe_allow_html=True)
         if st.button(
-            "ログアウトして管理者など別アカウントへ切替",
+            "ログアウトして管理者など別ユーザーへ切替",
             key="settings_switch_account_btn",
             use_container_width=True,
         ):
@@ -91,7 +91,7 @@ def show_settings_dialog(
                 logger,
                 action="LOGOUT",
                 note="settings_switch_account",
-                notice="ログアウトしました。管理者など別の担当者を選択してログインしてください。",
+                notice="ログアウトしました。管理者など別のユーザーを選択してログインしてください。",
                 full_app_rerun=True,
             )
         st.divider()

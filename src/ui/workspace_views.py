@@ -9,7 +9,7 @@ import streamlit as st
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger, ClockAnomalyError
-from src.auth import AppSettings, AuthUser
+from src.auth import AppSettings, AuthStore, AuthUser
 from src.clock_guard import ClockStatus
 from src.config import USB_OUTPUT_DIRNAME, find_usb_mounts
 from src.network_status import NetworkStatus
@@ -46,30 +46,59 @@ def render_top_bar(
     net_status: NetworkStatus,
     current_user: AuthUser | None,
     logger: AuditLogger,
+    auth_store: AuthStore | None = None,
 ) -> None:
-    """極薄トップバー（1段目: ブランド＋通信状態 / 2段目: ログイン担当者＋切替・設定）を描画する."""
+    """極薄トップバー（1段目: ブランド＋通信状態 / 2段目: ログインユーザー＋アカウント切替・設定）を描画する."""
     st.markdown(render_minimal_brand(is_isolated=net_status.is_isolated), unsafe_allow_html=True)
 
     if current_user is not None:
-        u_info, u_switch, u_cfg = st.columns([4.8, 3.4, 1.8], vertical_alignment="center")
+        u_info, u_switch, u_cfg = st.columns([5.2, 2.9, 1.9], vertical_alignment="center")
         with u_info:
             st.markdown(
                 f'<div class="cg-userbar-wrap">{render_operator_pill(current_user.display_name, current_user.role)}</div>',
                 unsafe_allow_html=True,
             )
         with u_switch:
-            if st.button(
-                "ログアウト / 担当者切替",
-                key="header_lock_btn",
-                help="ログアウトしてログイン画面へ戻ります（管理者など別アカウントへの切替）",
+            with st.popover(
+                "アカウント切替",
+                help="ログアウトまたは別ユーザーへの切替メニューを開きます",
                 use_container_width=True,
             ):
-                logout_and_lock(
-                    logger,
-                    action="LOGOUT",
-                    note="header_lock_button",
-                    notice="ログアウトしました。担当者を選択してログインしてください。",
+                if st.button(
+                    "ログアウト",
+                    key="header_logout_btn",
+                    use_container_width=True,
+                ):
+                    logout_and_lock(
+                        logger,
+                        action="LOGOUT",
+                        note="header_logout_button",
+                        notice="ログアウトしました。ユーザーを選択してログインしてください。",
+                        preselect_user_id=None,
+                    )
+                other_users = (
+                    [u for u in auth_store.list_active_users() if u.operator_id != current_user.operator_id]
+                    if auth_store is not None
+                    else []
                 )
+                st.divider()
+                if other_users:
+                    st.caption("別ユーザーへ切替")
+                    for other in other_users:
+                        if st.button(
+                            f"{other.display_name}（{other.operator_id} / {other.role_label}）",
+                            key=f"switch_user_btn_{other.operator_id}",
+                            use_container_width=True,
+                        ):
+                            logout_and_lock(
+                                logger,
+                                action="LOGOUT",
+                                note=f"switch_account_to:{other.operator_id}",
+                                notice=f"{other.display_name}（{other.operator_id}）の PIN を入力してログインしてください。",
+                                preselect_user_id=other.operator_id,
+                            )
+                else:
+                    st.caption("他のユーザーは登録されていません。")
         with u_cfg:
             if st.button(
                 "⚙️ 設定",
@@ -320,7 +349,7 @@ def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
             unsafe_allow_html=True,
         )
         if st.button(
-            "終了してログアウト（次の担当者へ）",
+            "終了してログアウト（次のユーザーへ）",
             type="primary",
             use_container_width=True,
             key="complete_logout_btn",
@@ -329,7 +358,7 @@ def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
                 logger,
                 action="LOGOUT",
                 note="complete_screen_lock",
-                notice="作業を終了してログアウトしました。次の担当者はログインしてください。",
+                notice="作業を終了してログアウトしました。次のユーザーはログインしてください。",
             )
         st.write("")
         if st.button("続けて別のファイルを処理する", use_container_width=True, key="next_work_btn"):
@@ -375,7 +404,7 @@ def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -
         c1, c2 = st.columns(2)
         with c1:
             if st.button(
-                "終了してログアウト（次の担当者へ）",
+                "終了してログアウト（次のユーザーへ）",
                 type="primary",
                 use_container_width=True,
                 key="dl_logout_btn",
@@ -384,7 +413,7 @@ def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -
                     logger,
                     action="LOGOUT",
                     note="download_screen_lock",
-                    notice="作業を終了してログアウトしました。次の担当者はログインしてください。",
+                    notice="作業を終了してログアウトしました。次のユーザーはログインしてください。",
                 )
         with c2:
             if st.button("続けて別のファイルを処理する", use_container_width=True, key="next_after_dl_btn"):

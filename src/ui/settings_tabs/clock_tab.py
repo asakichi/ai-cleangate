@@ -16,7 +16,7 @@ from src.clock_guard import (
     requires_adjust_reason,
 )
 from src.common import JST
-from src.ui.helpers import operator_kwargs, resolve_safe_clock_input_date
+from src.ui.helpers import NARROW_FIELD_COLUMNS, operator_kwargs, resolve_safe_clock_input_date
 from src.ui_components import render_clock_status_card
 
 
@@ -66,28 +66,31 @@ def render_clock_settings_tab(
         else:
             st.caption("スマートフォン等の正確な時計と照合し、ズレがなければ「ズレなし確認」を記録してください（30日ごとにリマインド表示）。")
 
-        with st.form("admin_time_check_form", clear_on_submit=True):
-            chk_memo = st.text_input(
-                "確認メモ（任意）",
-                placeholder="例：月次点検・スマホ時計と照合OK / 長期休業明け確認",
-            )
-            btn_label = (
-                "✓ 現在時刻が正確であることを確認し、ブロックを解除（TIME_CHECK）"
-                if clock_status.can_resolve_by_time_check
-                else "✓ ズレなし確認を記録する（TIME_CHECK）"
-            )
-            if st.form_submit_button(btn_label, type="primary", use_container_width=True):
-                try:
-                    clock_guard.record_time_check(
-                        note=chk_memo,
-                        **operator_kwargs(current_user),
-                    )
-                    st.session_state["last_activity_ts"] = time.time()
-                    st.session_state["settings_focus_clock"] = True
-                    st.session_state["clock_flash_success"] = "時刻点検（TIME_CHECK）を監査ログへ記録しました。"
-                    st.rerun()
-                except (PermissionError, ValueError) as exc:
-                    st.error(str(exc))
+        chk_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+        with chk_col:
+            with st.form("admin_time_check_form", clear_on_submit=True):
+                chk_memo = st.text_area(
+                    "確認メモ（任意）",
+                    placeholder="例：月次点検・スマホ時計と照合OK\n長期休業明け確認",
+                    height=96,
+                )
+                btn_label = (
+                    "✓ 現在時刻が正確であることを確認し、ブロックを解除（TIME_CHECK）"
+                    if clock_status.can_resolve_by_time_check
+                    else "✓ ズレなし確認を記録する（TIME_CHECK）"
+                )
+                if st.form_submit_button(btn_label, type="primary", use_container_width=True):
+                    try:
+                        clock_guard.record_time_check(
+                            note=chk_memo,
+                            **operator_kwargs(current_user),
+                        )
+                        st.session_state["last_activity_ts"] = time.time()
+                        st.session_state["settings_focus_clock"] = True
+                        st.session_state["clock_flash_success"] = "時刻点検（TIME_CHECK）を監査ログへ記録しました。"
+                        st.rerun()
+                    except (PermissionError, ValueError) as exc:
+                        st.error(str(exc))
     else:
         st.error(
             "時刻の巻き戻し、または配布パッケージ作成日時より過去の状態は「ズレなし確認」では解除できません。"
@@ -104,7 +107,7 @@ def render_clock_settings_tab(
 
     now_jst = datetime.now(JST)
     default_adj_date = resolve_safe_clock_input_date(now_jst.date(), clock_status)
-    d_col, h_col, m_col, s_col = st.columns([2.2, 1.0, 1.0, 1.0])
+    d_col, h_col, m_col, s_col, _ = st.columns([2.0, 0.95, 0.95, 0.95, 5.15])
     with d_col:
         target_date = st.date_input(
             "日付",
@@ -142,40 +145,42 @@ def render_clock_settings_tab(
             "監査証跡のため、変更理由の入力が必須となります。"
         )
 
-    with st.form("admin_time_adjust_form", clear_on_submit=True):
-        reason_label = "変更理由（必須）" if need_reason else "変更理由（任意）"
-        adj_reason = st.text_input(
-            reason_label,
-            placeholder="例：月次点検で2分進みを補正 / CMOS電池交換後の時刻復旧",
-        )
-        admin_pin = st.text_input(
-            "管理者 PIN 再認証（4〜6桁数字・必須）",
-            type="password",
-            max_chars=6,
-            autocomplete="off",
-        )
-        submitted = st.form_submit_button(
-            "🕒 時刻を校正して監査ログに記録する",
-            type="primary" if not clock_status.ok else "secondary",
-            disabled=not helper_ok,
-            use_container_width=True,
-        )
-        if not helper_ok:
-            st.caption(f"※ {helper_msg}")
+    adj_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+    with adj_col:
+        with st.form("admin_time_adjust_form", clear_on_submit=True):
+            reason_label = "変更理由（必須）" if need_reason else "変更理由（任意）"
+            adj_reason = st.text_input(
+                reason_label,
+                placeholder="例：月次点検で2分進みを補正 / CMOS電池交換後の時刻復旧",
+            )
+            admin_pin = st.text_input(
+                "管理者 PIN 再認証（4〜6桁数字・必須）",
+                type="password",
+                max_chars=6,
+                autocomplete="off",
+            )
+            submitted = st.form_submit_button(
+                "🕒 時刻を校正して監査ログに記録する",
+                type="primary" if not clock_status.ok else "secondary",
+                disabled=not helper_ok,
+                use_container_width=True,
+            )
+            if not helper_ok:
+                st.caption(f"※ {helper_msg}")
 
-    if submitted:
-        res = clock_guard.adjust_system_clock(
-            target_dt=target_dt,
-            admin_pin=admin_pin,
-            auth_store=auth_store,
-            reason=adj_reason,
-            **operator_kwargs(current_user),
-        )
-        if res.ok:
-            # OS 時刻変更直後のタイムスタンプ急変による意図しない自動ロックを防止
-            st.session_state["last_activity_ts"] = time.time()
-            st.session_state["settings_focus_clock"] = True
-            st.session_state["clock_flash_success"] = res.message
-            st.rerun()
-        else:
-            st.error(res.message)
+        if submitted:
+            res = clock_guard.adjust_system_clock(
+                target_dt=target_dt,
+                admin_pin=admin_pin,
+                auth_store=auth_store,
+                reason=adj_reason,
+                **operator_kwargs(current_user),
+            )
+            if res.ok:
+                # OS 時刻変更直後のタイムスタンプ急変による意図しない自動ロックを防止
+                st.session_state["last_activity_ts"] = time.time()
+                st.session_state["settings_focus_clock"] = True
+                st.session_state["clock_flash_success"] = res.message
+                st.rerun()
+            else:
+                st.error(res.message)

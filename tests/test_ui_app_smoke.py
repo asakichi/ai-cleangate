@@ -49,27 +49,31 @@ at.button[0].click()
 at.run(timeout=60)
 assert not at.exception, f"Initial admin submit failed: {at.exception}"
 
-# 2. 自動ログイン後のメイン作業画面（ヘッダーのログアウト/切替・設定ボタンが存在）
+# 2. 自動ログイン後のメイン作業画面（アカウント切替ポップオーバー内ログアウト・設定ボタンが存在）
 auth_user = at.session_state["auth_user"]
 assert auth_user is not None and auth_user.operator_id == "admin01"
-assert at.button(key="header_lock_btn") is not None
-assert at.button(key="header_lock_btn").label == "ログアウト / 担当者切替"
+assert at.button(key="header_logout_btn") is not None
+assert at.button(key="header_logout_btn").label == "ログアウト"
 assert at.button(key="open_settings_btn") is not None
 assert at.button(key="open_settings_btn").label == "⚙️ 設定"
 
-# 3. 設定ダイアログを開いて 6 タブが例外なく描画されること
+# 3. 設定ダイアログを開いて 6 タブが例外なく描画され、時刻点検メモが複数行入力（text_area）であること
 at.button(key="open_settings_btn").click()
 at.run(timeout=60)
 assert not at.exception, f"Settings dialog render failed: {at.exception}"
 assert at.session_state["show_settings"] is True
+assert any(ta.label == "確認メモ（任意）" for ta in at.text_area)
 
-# 4. ヘッダーのロックボタンでログアウト → ログイン画面へ遷移すること
-at.button(key="header_lock_btn").click()
+# 4. アカウント切替メニューの「ログアウト」で初期ログイン画面へ遷移すること
+at.button(key="header_logout_btn").click()
 at.run(timeout=60)
-assert not at.exception, f"Lock transition failed: {at.exception}"
+assert not at.exception, f"Logout transition failed: {at.exception}"
 assert at.session_state["auth_user"] is None
+assert at.session_state["preselected_login_user_id"] is None
 assert len(at.selectbox) >= 1
+assert at.selectbox[0].label == "ユーザー"
 assert len(at.text_input) >= 1
+assert at.text_input[0].label == "PIN（4〜6桁数字）"
 
 # 5. 誤 PIN でのログインは拒否され、エラー表示＋未ログイン維持されること
 at.text_input[0].input("9999")
@@ -87,12 +91,19 @@ assert not at.exception, f"Re-login failed: {at.exception}"
 re_user = at.session_state["auth_user"]
 assert re_user is not None and re_user.operator_id == "admin01"
 
-# 7. 一般担当者でログイン → 設定モーダル内のアカウント切替ボタンでログイン画面へ戻れること
+# 7. アカウント切替メニューから他ユーザーを選択 → 選んだユーザーが選択済みの状態でログイン画面が開くこと
 AuthStore(AUDIT_DB_PATH).add_user("emp001", "業務 花子", "operator", "5678", actor_id="admin01")
-at.button(key="header_lock_btn").click()
 at.run(timeout=60)
 assert not at.exception
-at.selectbox[0].select("emp001")
+assert at.button(key="switch_user_btn_emp001") is not None
+at.button(key="switch_user_btn_emp001").click()
+at.run(timeout=60)
+assert not at.exception, f"Switch user menu failed: {at.exception}"
+assert at.session_state["auth_user"] is None
+assert at.session_state["preselected_login_user_id"] == "emp001"
+assert at.selectbox[0].value == "emp001"
+
+# 選択済みの emp001 のまま PIN のみ入力してログイン成功
 at.text_input[0].input("5678")
 at.button[0].click()
 at.run(timeout=60)
@@ -100,6 +111,7 @@ assert not at.exception, f"Operator login failed: {at.exception}"
 op_user = at.session_state["auth_user"]
 assert op_user is not None and op_user.operator_id == "emp001"
 
+# 一般ユーザーの設定モーダル内切替ボタンでログアウト → 初期ログイン画面へ戻ること
 at.button(key="open_settings_btn").click()
 at.run(timeout=60)
 assert not at.exception, f"Operator settings dialog failed: {at.exception}"
@@ -108,6 +120,7 @@ at.button(key="settings_switch_account_btn").click()
 at.run(timeout=60)
 assert not at.exception, f"Settings switch account failed: {at.exception}"
 assert at.session_state["auth_user"] is None
+assert at.session_state["preselected_login_user_id"] is None
 
 # 8. 隔離 DB 上の監査ログに全操作が改ざん 0 件で記録されていること
 logger = AuditLogger(AUDIT_DB_PATH, enforce_clock_guard=False)

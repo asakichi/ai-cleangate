@@ -25,6 +25,10 @@ from src.ui_components import render_bcp_inspect_card
 
 UPLOAD_TYPES = sorted(ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS)
 
+# 設定モーダル内の入力フィールド幅比率（ログイン画面 48% 幅と統一 / 地元辞書タブ 60% 幅）
+NARROW_FIELD_COLUMNS: tuple[float, float] = (4.8, 5.2)
+DICT_TAB_COLUMNS: tuple[float, float] = (6.0, 4.0)
+
 
 def operator_kwargs(user: AuthUser) -> dict[str, str]:
     """AuthUser を各サービス呼び出し用の operator_* キーワード引数辞書へ変換する."""

@@ -81,6 +81,7 @@ def init_session_defaults() -> None:
     st.session_state.setdefault("settings_focus_bcp", False)
     st.session_state.setdefault("auth_user", None)
     st.session_state.setdefault("last_activity_ts", None)
+    st.session_state.setdefault("preselected_login_user_id", None)
 
 
 def rerun_app() -> None:
@@ -90,10 +91,11 @@ def rerun_app() -> None:
         st.rerun()
 
 
-def clear_auth_session(*, notice: str = "") -> None:
+def clear_auth_session(*, notice: str = "", preselect_user_id: str | None = None) -> None:
     """認証セッションおよび画面一時状態のみを消去する（未保存ファイルは保持）."""
     st.session_state["auth_user"] = None
     st.session_state["last_activity_ts"] = None
+    st.session_state["preselected_login_user_id"] = preselect_user_id
     st.session_state["active_detail_id"] = None
     st.session_state["show_settings"] = False
     st.session_state["settings_focus_clock"] = False
@@ -118,6 +120,7 @@ def logout_and_lock(
     note: str = "",
     notice: str = "ログアウトしました。",
     full_app_rerun: bool = False,
+    preselect_user_id: str | None = None,
 ) -> None:
     user: AuthUser | None = st.session_state.get("auth_user")
     if user is not None:
@@ -129,7 +132,7 @@ def logout_and_lock(
             operator_name=user.display_name,
             operator_role=user.role,
         )
-    clear_auth_session(notice=notice)
+    clear_auth_session(notice=notice, preselect_user_id=preselect_user_id)
     if full_app_rerun:
         rerun_app()
     else:

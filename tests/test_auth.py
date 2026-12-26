@@ -316,12 +316,12 @@ def test_auth_ui_components_xss_escape_and_no_jargon() -> None:
     )
     assert "&lt;一般花子&gt;" in op_brand_html
     assert "<一般花子>" not in op_brand_html
-    assert "一般担当者" in op_brand_html
+    assert "一般ユーザー" in op_brand_html
     assert "cg-role-tag-operator" in op_brand_html
     assert "エアギャップ" not in op_brand_html
 
     role_table_html = render_role_comparison_html(highlight_role="operator")
-    assert "一般担当者" in role_table_html
+    assert "一般ユーザー" in role_table_html
     assert "管理者" in role_table_html
     assert "cg-role-col-active" in role_table_html
     assert "監査ログの削除・編集は管理者を含め誰にも許可されていません" in role_table_html
@@ -329,7 +329,7 @@ def test_auth_ui_components_xss_escape_and_no_jargon() -> None:
 
     pill_html = render_operator_pill("<一般花子>", "operator")
     assert "&lt;一般花子&gt;" in pill_html
-    assert "一般担当者" in pill_html
+    assert "一般ユーザー" in pill_html
     assert "cg-role-tag-operator" in pill_html
     assert render_operator_pill("", "admin") == ""
 

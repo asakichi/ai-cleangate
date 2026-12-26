@@ -17,7 +17,7 @@ from src.config import (
 )
 from src.network_status import NetworkStatus
 from src.pipeline import clear_error_files, export_quarantined_to_usb_root, list_error_files
-from src.ui.helpers import operator_kwargs, render_chips
+from src.ui.helpers import NARROW_FIELD_COLUMNS, operator_kwargs, render_chips
 from src.ui_components import render_network_badge
 
 
@@ -51,55 +51,57 @@ def render_admin_options_tab(
         )
     st.divider()
 
-    with st.form("admin_settings_form"):
-        idle_min = st.slider(
-            "無操作自動ロック時間（分）",
-            min_value=IDLE_TIMEOUT_MIN_MINUTES,
-            max_value=IDLE_TIMEOUT_MAX_MINUTES,
-            value=int(app_settings.idle_timeout_minutes),
-            step=1,
-            help="画面操作がない状態が続いたときに自動でロックするまでの時間です（既定：3分）。",
-        )
-        threshold = st.slider(
-            "AI 検出感度（低いほど厳格）",
-            min_value=0.10,
-            max_value=0.95,
-            value=float(app_settings.score_threshold),
-            step=0.05,
-        )
-        del_src = st.toggle(
-            "保存後、USB 内の元ファイルを自動削除する（既定：OFF）",
-            value=bool(app_settings.delete_usb_source),
-            help="ON にすると、接続中の USB 内からファイル名と内容（SHA-256）が完全一致する元ファイルを自動で消去します。",
-        )
-        if st.form_submit_button(
-            "設定を保存",
-            type="primary",
-            disabled=clock_blocked,
-            use_container_width=True,
-        ):
-            try:
-                logger.assert_clock_safe(**operator_kwargs(current_user))
-                saved = auth_store.update_settings(
-                    idle_timeout_minutes=int(idle_min),
-                    score_threshold=float(threshold),
-                    delete_usb_source=bool(del_src),
-                    actor_id=current_user.operator_id,
-                )
-                logger.log_event(
-                    action="SETTINGS_UPDATE",
-                    status="INFO",
-                    note=(
-                        f"idle_timeout_minutes={saved.idle_timeout_minutes}; "
-                        f"score_threshold={saved.score_threshold:.2f}; "
-                        f"delete_usb_source={int(saved.delete_usb_source)}"
-                    ),
-                    **operator_kwargs(current_user),
-                )
-                st.success("設定を保存しました。")
-                st.rerun()
-            except (ValueError, ClockAnomalyError) as exc:
-                st.error(str(exc))
+    opt_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+    with opt_col:
+        with st.form("admin_settings_form"):
+            idle_min = st.slider(
+                "無操作自動ロック時間（分）",
+                min_value=IDLE_TIMEOUT_MIN_MINUTES,
+                max_value=IDLE_TIMEOUT_MAX_MINUTES,
+                value=int(app_settings.idle_timeout_minutes),
+                step=1,
+                help="画面操作がない状態が続いたときに自動でロックするまでの時間です（既定：3分）。",
+            )
+            threshold = st.slider(
+                "AI 検出感度（低いほど厳格）",
+                min_value=0.10,
+                max_value=0.95,
+                value=float(app_settings.score_threshold),
+                step=0.05,
+            )
+            del_src = st.toggle(
+                "保存後、USB 内の元ファイルを自動削除する（既定：OFF）",
+                value=bool(app_settings.delete_usb_source),
+                help="ON にすると、接続中の USB 内からファイル名と内容（SHA-256）が完全一致する元ファイルを自動で消去します。",
+            )
+            if st.form_submit_button(
+                "設定を保存",
+                type="primary",
+                disabled=clock_blocked,
+                use_container_width=True,
+            ):
+                try:
+                    logger.assert_clock_safe(**operator_kwargs(current_user))
+                    saved = auth_store.update_settings(
+                        idle_timeout_minutes=int(idle_min),
+                        score_threshold=float(threshold),
+                        delete_usb_source=bool(del_src),
+                        actor_id=current_user.operator_id,
+                    )
+                    logger.log_event(
+                        action="SETTINGS_UPDATE",
+                        status="INFO",
+                        note=(
+                            f"idle_timeout_minutes={saved.idle_timeout_minutes}; "
+                            f"score_threshold={saved.score_threshold:.2f}; "
+                            f"delete_usb_source={int(saved.delete_usb_source)}"
+                        ),
+                        **operator_kwargs(current_user),
+                    )
+                    st.success("設定を保存しました。")
+                    st.rerun()
+                except (ValueError, ClockAnomalyError) as exc:
+                    st.error(str(exc))
 
     st.divider()
     err_files = list_error_files()
@@ -107,7 +109,7 @@ def render_admin_options_tab(
     if err_files:
         render_chips([ef.name for ef in err_files], icon="📄", css_class="cg-warn-chip")
         usb_mounts = find_usb_mounts()
-        ec1, ec2 = st.columns(2)
+        ec1, ec2, _ = st.columns([2.4, 2.4, 5.2])
         with ec1:
             if st.button(
                 "USB へ書き出す",

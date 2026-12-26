@@ -75,7 +75,7 @@ def main() -> None:
         return
 
     # 2. 極薄トップバー・外部通信警告・オフライン時刻異常自動検知
-    render_top_bar(net_status, current_user, logger)
+    render_top_bar(net_status, current_user, logger, auth_store)
 
     clock_status = clock_guard.evaluate(
         record_anomaly=True,
