@@ -85,7 +85,6 @@ def show_settings_dialog(
         if st.button(
             "ログアウトして管理者など別ユーザーへ切替",
             key="settings_switch_account_btn",
-            use_container_width=True,
         ):
             logout_and_lock(
                 logger,

@@ -39,7 +39,6 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
     if st.button(
         "ハッシュチェーン整合性検証を実行",
         key="audit_verify_chain_btn",
-        use_container_width=True,
     ):
         verify_res = logger.verify_chain(
             record_audit=True,
@@ -118,7 +117,6 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
             f"USB（{USB_AUDIT_EXPORT_DIRNAME}）へ出力する",
             type="primary",
             disabled=target_usb is None,
-            use_container_width=True,
             key="audit_export_usb_btn",
         ):
             assert target_usb is not None

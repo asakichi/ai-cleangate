@@ -53,7 +53,7 @@ def render_user_management_tab(
             )
             new_pin = st.text_input("初期 PIN（4〜6桁数字）", type="password", max_chars=6, autocomplete="off")
             new_pin_confirm = st.text_input("初期 PIN（確認）", type="password", max_chars=6, autocomplete="off")
-            if st.form_submit_button("ユーザーを追加", type="primary", use_container_width=True):
+            if st.form_submit_button("ユーザーを追加", type="primary"):
                 if new_pin != new_pin_confirm:
                     st.error("確認用 PIN が一致しません。")
                 else:
@@ -94,7 +94,7 @@ def render_user_management_tab(
                 )
                 reset_pin_val = st.text_input("新しい PIN（4〜6桁数字）", type="password", max_chars=6, autocomplete="off")
                 reset_pin_confirm = st.text_input("新しい PIN（確認）", type="password", max_chars=6, autocomplete="off")
-                if st.form_submit_button("PIN を再設定", use_container_width=True):
+                if st.form_submit_button("PIN を再設定"):
                     if reset_pin_val != reset_pin_confirm:
                         st.error("確認用 PIN が一致しません。")
                     else:
@@ -132,7 +132,7 @@ def render_user_management_tab(
                 ),
                 key="admin_disable_user_select",
             )
-            if st.button("選択したユーザーを削除（無効化）", key="admin_disable_user_btn", use_container_width=True):
+            if st.button("選択したユーザーを削除（無効化）", key="admin_disable_user_btn"):
                 try:
                     disabled = auth_store.disable_user(target_disable, actor_id=current_user.operator_id)
                     logger.log_event(

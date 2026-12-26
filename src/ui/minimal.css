@@ -612,3 +612,17 @@ textarea {
     background-color: #FFFFFF !important;
     color: #0F172A !important;
 }
+.cg-clock-unit-label {
+    text-align: center;
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: #334155;
+    margin-bottom: 2px;
+}
+[class*="st-key-clock_adj_"][class*="_up"] button,
+[class*="st-key-clock_adj_"][class*="_down"] button {
+    padding: 0.15rem 0.75rem !important;
+    min-height: 1.8rem !important;
+    line-height: 1.2 !important;
+    font-size: 0.9rem !important;
+}

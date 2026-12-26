@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from datetime import date
 import io
 from pathlib import Path
@@ -19,12 +20,14 @@ import src.ui.helpers as ui_helpers_mod
 from src.ui.helpers import (
     NARROW_FIELD_COLUMNS,
     build_download_payload,
+    container_align_kwargs,
     item_status,
     operator_kwargs,
     resolve_safe_clock_input_date,
     sanitize_uploaded_filename,
     sort_items,
     stage_uploaded_payloads,
+    step_wrapped_int,
 )
 from src.ui_components import MINIMAL_CSS, MINIMAL_CSS_PATH, load_minimal_css
 
@@ -228,3 +231,55 @@ def test_narrow_field_columns_centered_and_dict_tab_unrestricted() -> None:
     assert abs((left + center + right) - 10.0) < 1e-9
     assert center == 4.8
     assert not hasattr(ui_helpers_mod, "DICT_TAB_COLUMNS")
+
+
+def test_no_stretched_buttons_across_all_ui_screens() -> None:
+    """全画面の button / form_submit_button / download_button / popover で強制幅拡張を行わないこと."""
+    root = Path(__file__).resolve().parent.parent
+    files = [root / "app.py"] + sorted((root / "src").rglob("*.py"))
+    button_calls = {"button", "form_submit_button", "download_button", "popover"}
+    total_buttons = 0
+    stretched: list[str] = []
+
+    for path in files:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "st"
+                and func.attr in button_calls
+            ):
+                continue
+            total_buttons += 1
+            for kw in node.keywords:
+                if kw.arg == "use_container_width" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                    stretched.append(f"{path.relative_to(root)}:{node.lineno} (use_container_width=True)")
+                if kw.arg == "width" and isinstance(kw.value, ast.Constant) and kw.value.value == "stretch":
+                    stretched.append(f"{path.relative_to(root)}:{node.lineno} (width='stretch')")
+
+    assert total_buttons >= 40
+    assert stretched == [], f"Stretched buttons found: {stretched}"
+
+    # container_align_kwargs が現在の Streamlit シグネチャと整合し、旧シグネチャでも安全にフォールバックすること
+    kwargs = container_align_kwargs(horizontal=True, horizontal_alignment="center", vertical_alignment="center")
+    assert isinstance(kwargs, dict)
+    orig_container = ui_helpers_mod.st.container
+    try:
+        ui_helpers_mod.st.container = lambda *, border=None: None  # type: ignore[assignment]
+        assert container_align_kwargs(horizontal=True, horizontal_alignment="right") == {}
+    finally:
+        ui_helpers_mod.st.container = orig_container  # type: ignore[assignment]
+
+
+def test_step_wrapped_int_for_clock_units() -> None:
+    """時刻調整の時（0-23）・分/秒（0-59）の循環増減が境界値を含め正しく動作すること."""
+    assert step_wrapped_int(10, 1, min_value=0, max_value=23) == 11
+    assert step_wrapped_int(23, 1, min_value=0, max_value=23) == 0
+    assert step_wrapped_int(0, -1, min_value=0, max_value=23) == 23
+    assert step_wrapped_int(59, 1, min_value=0, max_value=59) == 0
+    assert step_wrapped_int(0, -1, min_value=0, max_value=59) == 59
+    assert step_wrapped_int(30, -1, min_value=0, max_value=59) == 29

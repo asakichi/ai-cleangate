@@ -81,7 +81,6 @@ def render_bcp_backup_tab(
                 f"暗号化バックアップを USB（{USB_BACKUP_EXPORT_DIRNAME}）へ作成",
                 type="primary",
                 disabled=clock_blocked or (target_usb is None),
-                use_container_width=True,
             )
 
         if bcp_exp_sub and target_usb is not None:
@@ -135,7 +134,7 @@ def render_bcp_backup_tab(
 
         with st.form("admin_bcp_inspect_form", clear_on_submit=True):
             chk_pass = st.text_input("復号パスフレーズ（事前検証用）", type="password", autocomplete="off")
-            if st.form_submit_button("① バックアップの整合性を事前検証（プレビュー）", use_container_width=True):
+            if st.form_submit_button("① バックアップの整合性を事前検証（プレビュー）"):
                 insp = inspect_bcp_backup(picked_bcp, chk_pass)
                 st.session_state["bcp_inspect_result"] = insp
 
@@ -157,7 +156,6 @@ def render_bcp_backup_tab(
             rst_sub = st.form_submit_button(
                 "② バックアップから復元を実行する",
                 disabled=clock_blocked,
-                use_container_width=True,
             )
 
         if rst_sub:

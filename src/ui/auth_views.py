@@ -18,7 +18,7 @@ from src.bcp_backup import (
 )
 from src.config import USB_BACKUP_EXPORT_DIRNAME
 from src.pipeline import discard_pending_items
-from src.ui.helpers import operator_kwargs, render_bcp_inspect_preview
+from src.ui.helpers import container_align_kwargs, operator_kwargs, render_bcp_inspect_preview
 from src.ui.session import logout_and_lock, rerun_app, reset_runtime_after_bcp_restore
 from src.ui_components import render_auth_hero, render_pending_owner_guard_card
 
@@ -46,7 +46,6 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
                 submitted = st.form_submit_button(
                     "管理者を登録して開始する",
                     type="primary",
-                    use_container_width=True,
                 )
 
             if submitted:
@@ -84,7 +83,7 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
             usb_backups = discover_usb_bcp_backups()
             if not usb_backups:
                 st.info(f"USB メモリ（{USB_BACKUP_EXPORT_DIRNAME} フォルダ等）を接続してください。")
-                if st.button("USB を再検出", key="init_bcp_rescan_btn", use_container_width=True):
+                if st.button("USB を再検出", key="init_bcp_rescan_btn"):
                     st.rerun()
                 return
 
@@ -96,7 +95,7 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
             )
             with st.form("init_bcp_inspect_form", clear_on_submit=True):
                 insp_pass = st.text_input("バックアップ用パスフレーズ（事前検証）", type="password", autocomplete="off")
-                if st.form_submit_button("① バックアップを検証する", use_container_width=True):
+                if st.form_submit_button("① バックアップを検証する"):
                     st.session_state["init_bcp_inspect"] = inspect_bcp_backup(picked_init_bcp, insp_pass)
 
             init_insp: BcpInspectResult | None = st.session_state.get("init_bcp_inspect")
@@ -127,7 +126,6 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
                 init_rst_sub = st.form_submit_button(
                     "② バックアップから復元して開始する",
                     type="primary",
-                    use_container_width=True,
                 )
 
             if init_rst_sub:
@@ -184,7 +182,8 @@ def render_login_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
                     format_func=lambda oid: f"{user_map[oid].display_name}（{oid} / {user_map[oid].role_label}）",
                 )
                 pin_input = st.text_input("PIN（4〜6桁数字）", type="password", max_chars=6, autocomplete="off")
-                submitted = st.form_submit_button("ログイン", type="primary", use_container_width=True)
+                with st.container(**container_align_kwargs(horizontal_alignment="center")):
+                    submitted = st.form_submit_button("ログイン", type="primary")
 
             if submitted:
                 res = auth_store.authenticate(selected_id, pin_input)
@@ -234,12 +233,10 @@ def render_other_pending_guard_screen(
             ),
             unsafe_allow_html=True,
         )
-        c1, c2 = st.columns(2)
-        with c1:
+        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
             if st.button(
                 "キャンセルしてログイン画面へ戻る",
                 type="primary",
-                use_container_width=True,
                 key="guard_cancel_lock_btn",
             ):
                 logout_and_lock(
@@ -248,10 +245,8 @@ def render_other_pending_guard_screen(
                     note=f"cancel_other_pending_guard; prev_owner={prev_owner_id}",
                     notice="前ユーザーの未保存作業を保持したままログイン画面へ戻りました。",
                 )
-        with c2:
             if st.button(
                 "前ユーザーの未保存作業を破棄して新規開始",
-                use_container_width=True,
                 key="guard_discard_start_btn",
             ):
                 try:

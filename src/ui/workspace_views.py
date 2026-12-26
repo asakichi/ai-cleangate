@@ -24,6 +24,7 @@ from src.pipeline import (
 from src.ui.helpers import (
     UPLOAD_TYPES,
     build_download_payload,
+    container_align_kwargs,
     item_status,
     operator_kwargs,
     process_uploaded_files,
@@ -52,64 +53,66 @@ def render_top_bar(
     st.markdown(render_minimal_brand(is_isolated=net_status.is_isolated), unsafe_allow_html=True)
 
     if current_user is not None:
-        u_info, u_switch, u_cfg = st.columns([5.2, 2.9, 1.9], vertical_alignment="center")
+        u_info, u_actions = st.columns([5.4, 4.6], vertical_alignment="center")
         with u_info:
             st.markdown(
                 f'<div class="cg-userbar-wrap">{render_operator_pill(current_user.display_name, current_user.role)}</div>',
                 unsafe_allow_html=True,
             )
-        with u_switch:
-            with st.popover(
-                "アカウント切替",
-                help="ログアウトまたは別ユーザーへの切替メニューを開きます",
-                use_container_width=True,
-            ):
-                other_users = (
-                    [u for u in auth_store.list_active_users() if u.operator_id != current_user.operator_id]
-                    if auth_store is not None
-                    else []
+        with u_actions:
+            with st.container(
+                **container_align_kwargs(
+                    horizontal=True,
+                    horizontal_alignment="right",
+                    vertical_alignment="center",
                 )
-                if other_users:
-                    st.caption("別ユーザーへ切替")
-                    for other in other_users:
-                        if st.button(
-                            f"{other.display_name}（{other.operator_id} / {other.role_label}）",
-                            key=f"switch_user_btn_{other.operator_id}",
-                            use_container_width=True,
-                        ):
-                            logout_and_lock(
-                                logger,
-                                action="LOGOUT",
-                                note=f"switch_account_to:{other.operator_id}",
-                                notice=f"{other.display_name}（{other.operator_id}）の PIN を入力してログインしてください。",
-                                preselect_user_id=other.operator_id,
-                            )
-                else:
-                    st.caption("他のユーザーは登録されていません。")
-                if st.button(
-                    "ログアウト",
-                    key="header_logout_btn",
-                    use_container_width=True,
-                ):
-                    logout_and_lock(
-                        logger,
-                        action="LOGOUT",
-                        note="header_logout_button",
-                        notice="ログアウトしました。ユーザーを選択してログインしてください。",
-                        preselect_user_id=None,
-                    )
-        with u_cfg:
-            if st.button(
-                "⚙️ 設定",
-                key="open_settings_btn",
-                help="設定を開く",
-                use_container_width=True,
             ):
-                st.session_state["active_detail_id"] = None
-                st.session_state["settings_focus_clock"] = False
-                st.session_state["settings_focus_bcp"] = False
-                st.session_state["show_settings"] = True
-                st.rerun()
+                with st.popover(
+                    "アカウント切替",
+                    help="ログアウトまたは別ユーザーへの切替メニューを開きます",
+                ):
+                    other_users = (
+                        [u for u in auth_store.list_active_users() if u.operator_id != current_user.operator_id]
+                        if auth_store is not None
+                        else []
+                    )
+                    if other_users:
+                        st.caption("別ユーザーへ切替")
+                        for other in other_users:
+                            if st.button(
+                                f"{other.display_name}（{other.operator_id} / {other.role_label}）",
+                                key=f"switch_user_btn_{other.operator_id}",
+                            ):
+                                logout_and_lock(
+                                    logger,
+                                    action="LOGOUT",
+                                    note=f"switch_account_to:{other.operator_id}",
+                                    notice=f"{other.display_name}（{other.operator_id}）の PIN を入力してログインしてください。",
+                                    preselect_user_id=other.operator_id,
+                                )
+                    else:
+                        st.caption("他のユーザーは登録されていません。")
+                    if st.button(
+                        "ログアウト",
+                        key="header_logout_btn",
+                    ):
+                        logout_and_lock(
+                            logger,
+                            action="LOGOUT",
+                            note="header_logout_button",
+                            notice="ログアウトしました。ユーザーを選択してログインしてください。",
+                            preselect_user_id=None,
+                        )
+                if st.button(
+                    "⚙️ 設定",
+                    key="open_settings_btn",
+                    help="設定を開く",
+                ):
+                    st.session_state["active_detail_id"] = None
+                    st.session_state["settings_focus_clock"] = False
+                    st.session_state["settings_focus_bcp"] = False
+                    st.session_state["show_settings"] = True
+                    st.rerun()
 
     st.markdown('<hr class="cg-min-divider">', unsafe_allow_html=True)
 
@@ -128,7 +131,6 @@ def render_clock_blocked_screen(current_user: AuthUser) -> None:
             if st.button(
                 "🕒 時刻点検・校正を開く",
                 type="primary",
-                use_container_width=True,
                 key="clock_block_open_settings_btn",
             ):
                 st.session_state["active_detail_id"] = None
@@ -141,7 +143,7 @@ def render_clock_blocked_screen(current_user: AuthUser) -> None:
 
 def render_clock_reminder_bar(clock_status: ClockStatus) -> None:
     """30 日定期点検リマインド（管理者ログイン時）を描画する."""
-    rem_l, rem_r = st.columns([6.2, 2.0], vertical_alignment="center")
+    rem_l, rem_r = st.columns([6.0, 2.2], vertical_alignment="center")
     with rem_l:
         st.markdown(
             render_clock_reminder_banner(
@@ -151,11 +153,12 @@ def render_clock_reminder_bar(clock_status: ClockStatus) -> None:
             unsafe_allow_html=True,
         )
     with rem_r:
-        if st.button("🕒 時刻点検を開く", key="clock_reminder_open_btn", use_container_width=True):
-            st.session_state["active_detail_id"] = None
-            st.session_state["settings_focus_clock"] = True
-            st.session_state["show_settings"] = True
-            st.rerun()
+        with st.container(**container_align_kwargs(horizontal_alignment="right")):
+            if st.button("🕒 時刻点検を開く", key="clock_reminder_open_btn"):
+                st.session_state["active_detail_id"] = None
+                st.session_state["settings_focus_clock"] = True
+                st.session_state["show_settings"] = True
+                st.rerun()
 
 
 def render_initial_screen(
@@ -195,7 +198,7 @@ def render_list_screen(
         for idx, item in enumerate(ordered):
             item_id = item["item_id"]
             status = item_status(item)
-            col_l, col_r = st.columns([6.5, 1.5], vertical_alignment="center")
+            col_l, col_r = st.columns([6.8, 1.2], vertical_alignment="center")
             with col_l:
                 conv_summary = str(item.get("conversion_summary") or "入力: UTF-8 / LF（変換なし）")
                 converted = bool(item.get("encoding_converted") or item.get("newline_converted"))
@@ -209,13 +212,14 @@ def render_list_screen(
                     unsafe_allow_html=True,
                 )
             with col_r:
-                if st.button("詳細", key=f"detail_btn_{item_id}", use_container_width=True):
-                    st.session_state[f"edit_{item_id}"] = item["anonymized_text"]
-                    st.session_state[f"toggle_edit_{item_id}"] = False
-                    st.session_state[f"qmemo_{item_id}"] = ""
-                    st.session_state["show_settings"] = False
-                    st.session_state["active_detail_id"] = item_id
-                    st.rerun()
+                with st.container(**container_align_kwargs(horizontal_alignment="right")):
+                    if st.button("詳細", key=f"detail_btn_{item_id}"):
+                        st.session_state[f"edit_{item_id}"] = item["anonymized_text"]
+                        st.session_state[f"toggle_edit_{item_id}"] = False
+                        st.session_state[f"qmemo_{item_id}"] = ""
+                        st.session_state["show_settings"] = False
+                        st.session_state["active_detail_id"] = item_id
+                        st.rerun()
             if idx < len(ordered) - 1:
                 st.markdown('<hr style="margin:6px 0;border:none;border-top:1px solid #F1F5F9;">', unsafe_allow_html=True)
 
@@ -228,12 +232,12 @@ def render_list_screen(
                 f'<div class="cg-guide-warn">⚠️ 要確認（{warn_count}件）の「詳細」を確認してください</div>',
                 unsafe_allow_html=True,
             )
-            st.button(
-                f"USB に保存（{len(ordered)}件）",
-                type="primary",
-                disabled=True,
-                use_container_width=True,
-            )
+            with st.container(**container_align_kwargs(horizontal_alignment="center")):
+                st.button(
+                    f"USB に保存（{len(ordered)}件）",
+                    type="primary",
+                    disabled=True,
+                )
         elif usb_mounts:
             target_usb = select_target_usb(
                 USB_OUTPUT_DIRNAME,
@@ -244,29 +248,29 @@ def render_list_screen(
             )
             assert target_usb is not None
 
-            if st.button(
-                f"USB に保存（{len(ordered)}件）",
-                type="primary",
-                use_container_width=True,
-                key="save_to_usb_btn",
-            ):
-                try:
-                    summary = finalize_and_export_to_usb(
-                        target_usb,
-                        logger,
-                        local_dict_source=anonymizer.dictionary,
-                        delete_usb_source=bool(app_settings.delete_usb_source),
-                        **operator_kwargs(current_user),
-                    )
-                    usb_label = target_usb.name or "USB"
-                    st.session_state["completed_info"] = {
-                        "count": summary.exported_count,
-                        "dest_label": f"USB（{usb_label}）/ {USB_OUTPUT_DIRNAME}",
-                        "deleted_src": summary.deleted_source_count,
-                    }
-                    st.rerun()
-                except (OSError, ClockAnomalyError) as exc:
-                    st.error(f"USB への保存に失敗しました: {exc}")
+            with st.container(**container_align_kwargs(horizontal_alignment="center")):
+                if st.button(
+                    f"USB に保存（{len(ordered)}件）",
+                    type="primary",
+                    key="save_to_usb_btn",
+                ):
+                    try:
+                        summary = finalize_and_export_to_usb(
+                            target_usb,
+                            logger,
+                            local_dict_source=anonymizer.dictionary,
+                            delete_usb_source=bool(app_settings.delete_usb_source),
+                            **operator_kwargs(current_user),
+                        )
+                        usb_label = target_usb.name or "USB"
+                        st.session_state["completed_info"] = {
+                            "count": summary.exported_count,
+                            "dest_label": f"USB（{usb_label}）/ {USB_OUTPUT_DIRNAME}",
+                            "deleted_src": summary.deleted_source_count,
+                        }
+                        st.rerun()
+                    except (OSError, ClockAnomalyError) as exc:
+                        st.error(f"USB への保存に失敗しました: {exc}")
 
             usb_label = target_usb.name or "USB"
             st.markdown(
@@ -278,40 +282,38 @@ def render_list_screen(
                 '<div class="cg-dest-note" style="margin-bottom:10px;">USB を接続してください</div>',
                 unsafe_allow_html=True,
             )
-            if st.button("USB を再検出", type="primary", use_container_width=True, key="rescan_usb_btn"):
-                st.rerun()
-            if st.button(
-                f"このPCにダウンロード（{len(ordered)}件）",
-                use_container_width=True,
-                key="fallback_download_btn",
-            ):
-                try:
-                    files = finalize_and_collect_downloads(
-                        logger,
-                        local_dict_source=anonymizer.dictionary,
-                        **operator_kwargs(current_user),
-                    )
-                except ClockAnomalyError as exc:
-                    st.error(str(exc))
+            with st.container(**container_align_kwargs(horizontal_alignment="center")):
+                if st.button("USB を再検出", type="primary", key="rescan_usb_btn"):
                     st.rerun()
-                    return
-                dl_name, dl_bytes, mime = build_download_payload(files)
-                st.session_state["pending_download"] = {
-                    "name": dl_name,
-                    "bytes": dl_bytes,
-                    "mime": mime,
-                    "count": len(files),
-                }
-                st.rerun()
+                if st.button(
+                    f"このPCにダウンロード（{len(ordered)}件）",
+                    key="fallback_download_btn",
+                ):
+                    try:
+                        files = finalize_and_collect_downloads(
+                            logger,
+                            local_dict_source=anonymizer.dictionary,
+                            **operator_kwargs(current_user),
+                        )
+                    except ClockAnomalyError as exc:
+                        st.error(str(exc))
+                        st.rerun()
+                        return
+                    dl_name, dl_bytes, mime = build_download_payload(files)
+                    st.session_state["pending_download"] = {
+                        "name": dl_name,
+                        "bytes": dl_bytes,
+                        "mime": mime,
+                        "count": len(files),
+                    }
+                    st.rerun()
 
         st.write("")
-        sub_l, sub_r = st.columns(2)
-        with sub_l:
-            if st.button("＋ ファイルを追加", use_container_width=True, key="toggle_add_more"):
+        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+            if st.button("＋ ファイルを追加", key="toggle_add_more"):
                 st.session_state["show_add_uploader"] = not st.session_state.get("show_add_uploader", False)
                 st.rerun()
-        with sub_r:
-            if st.button("やり直す", use_container_width=True, key="discard_all_btn"):
+            if st.button("やり直す", key="discard_all_btn"):
                 try:
                     discard_pending_items(
                         logger=logger,
@@ -347,37 +349,36 @@ def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
             ),
             unsafe_allow_html=True,
         )
-        if st.button(
-            "終了してログアウト（次のユーザーへ）",
-            type="primary",
-            use_container_width=True,
-            key="complete_logout_btn",
-        ):
-            logout_and_lock(
-                logger,
-                action="LOGOUT",
-                note="complete_screen_lock",
-                notice="作業を終了してログアウトしました。次のユーザーはログインしてください。",
-            )
-        st.write("")
-        if st.button("続けて別のファイルを処理する", use_container_width=True, key="next_work_btn"):
-            st.session_state.pop("completed_info", None)
-            st.rerun()
+        with st.container(**container_align_kwargs(horizontal_alignment="center")):
+            if st.button(
+                "終了してログアウト（次のユーザーへ）",
+                type="primary",
+                key="complete_logout_btn",
+            ):
+                logout_and_lock(
+                    logger,
+                    action="LOGOUT",
+                    note="complete_screen_lock",
+                    notice="作業を終了してログアウトしました。次のユーザーはログインしてください。",
+                )
+            if st.button("続けて別のファイルを処理する", key="next_work_btn"):
+                st.session_state.pop("completed_info", None)
+                st.rerun()
 
     err_files = list_error_files()
     usb_mounts = find_usb_mounts()
     if err_files and usb_mounts:
         st.write("")
-        if st.button(
-            f"隔離ファイル（{len(err_files)}件）を USB へ書き出す",
-            use_container_width=True,
-            key="done_export_err",
-        ):
-            try:
-                cnt, dest = export_quarantined_to_usb_root(usb_mounts[0])
-                st.success(f"{cnt} 件を {dest.name} へ書き出しました。")
-            except OSError as exc:
-                st.error(f"書き出しに失敗しました: {exc}")
+        with st.container(**container_align_kwargs(horizontal_alignment="center")):
+            if st.button(
+                f"隔離ファイル（{len(err_files)}件）を USB へ書き出す",
+                key="done_export_err",
+            ):
+                try:
+                    cnt, dest = export_quarantined_to_usb_root(usb_mounts[0])
+                    st.success(f"{cnt} 件を {dest.name} へ書き出しました。")
+                except OSError as exc:
+                    st.error(f"書き出しに失敗しました: {exc}")
 
 
 def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -> None:
@@ -390,22 +391,20 @@ def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -
             ),
             unsafe_allow_html=True,
         )
-        st.download_button(
-            label=f"ファイルを保存する（{dl_info['name']}）",
-            data=dl_info["bytes"],
-            file_name=dl_info["name"],
-            mime=dl_info["mime"],
-            type="primary",
-            use_container_width=True,
-            key="actual_download_btn",
-        )
+        with st.container(**container_align_kwargs(horizontal_alignment="center")):
+            st.download_button(
+                label=f"ファイルを保存する（{dl_info['name']}）",
+                data=dl_info["bytes"],
+                file_name=dl_info["name"],
+                mime=dl_info["mime"],
+                type="primary",
+                key="actual_download_btn",
+            )
         st.write("")
-        c1, c2 = st.columns(2)
-        with c1:
+        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
             if st.button(
                 "終了してログアウト（次のユーザーへ）",
                 type="primary",
-                use_container_width=True,
                 key="dl_logout_btn",
             ):
                 logout_and_lock(
@@ -414,7 +413,6 @@ def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -
                     note="download_screen_lock",
                     notice="作業を終了してログアウトしました。次のユーザーはログインしてください。",
                 )
-        with c2:
-            if st.button("続けて別のファイルを処理する", use_container_width=True, key="next_after_dl_btn"):
+            if st.button("続けて別のファイルを処理する", key="next_after_dl_btn"):
                 st.session_state.pop("pending_download", None)
                 st.rerun()

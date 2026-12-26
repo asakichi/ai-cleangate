@@ -16,8 +16,70 @@ from src.clock_guard import (
     requires_adjust_reason,
 )
 from src.common import JST
-from src.ui.helpers import NARROW_FIELD_COLUMNS, operator_kwargs, resolve_safe_clock_input_date
+from src.ui.helpers import (
+    NARROW_FIELD_COLUMNS,
+    container_align_kwargs,
+    operator_kwargs,
+    resolve_safe_clock_input_date,
+    step_wrapped_int,
+)
 from src.ui_components import render_clock_status_card
+
+
+def _step_clock_unit(
+    state_key: str,
+    delta: int,
+    min_value: int,
+    max_value: int,
+    fallback: int,
+) -> None:
+    """時刻調整の時・分・秒入力値を上向き↑／下向き↓ボタンで循環増減する."""
+    cur = st.session_state.get(state_key)
+    base = fallback if cur is None else int(cur)
+    st.session_state[state_key] = step_wrapped_int(
+        base,
+        delta,
+        min_value=min_value,
+        max_value=max_value,
+    )
+
+
+def _render_clock_unit_stepper(
+    label: str,
+    *,
+    state_key: str,
+    default_value: int,
+    min_value: int,
+    max_value: int,
+) -> int:
+    """直接入力と上向き↑／下向き↓ボタンの両方で増減できる時刻単位入力を描画する."""
+    st.session_state.setdefault(state_key, int(default_value))
+    st.markdown(f'<div class="cg-clock-unit-label">{label}</div>', unsafe_allow_html=True)
+    with st.container(**container_align_kwargs(horizontal_alignment="center")):
+        st.button(
+            "↑",
+            key=f"{state_key}_up",
+            help=f"{label}を 1 増やす",
+            on_click=_step_clock_unit,
+            args=(state_key, 1, min_value, max_value, int(default_value)),
+        )
+    value = st.number_input(
+        label,
+        min_value=min_value,
+        max_value=max_value,
+        step=1,
+        key=state_key,
+        label_visibility="collapsed",
+    )
+    with st.container(**container_align_kwargs(horizontal_alignment="center")):
+        st.button(
+            "↓",
+            key=f"{state_key}_down",
+            help=f"{label}を 1 減らす",
+            on_click=_step_clock_unit,
+            args=(state_key, -1, min_value, max_value, int(default_value)),
+        )
+    return int(default_value) if value is None else int(value)
 
 
 def render_clock_settings_tab(
@@ -79,7 +141,7 @@ def render_clock_settings_tab(
                     if clock_status.can_resolve_by_time_check
                     else "✓ ズレなし確認を記録する（TIME_CHECK）"
                 )
-                if st.form_submit_button(btn_label, type="primary", use_container_width=True):
+                if st.form_submit_button(btn_label, type="primary"):
                     try:
                         clock_guard.record_time_check(
                             note=chk_memo,
@@ -107,7 +169,10 @@ def render_clock_settings_tab(
 
     now_jst = datetime.now(JST)
     default_adj_date = resolve_safe_clock_input_date(now_jst.date(), clock_status)
-    _, d_col, h_col, m_col, s_col, _ = st.columns([2.575, 2.0, 0.95, 0.95, 0.95, 2.575])
+    _, d_col, h_col, m_col, s_col, _ = st.columns(
+        [2.15, 2.1, 1.2, 1.2, 1.2, 2.15],
+        vertical_alignment="center",
+    )
     with d_col:
         target_date = st.date_input(
             "日付",
@@ -117,11 +182,29 @@ def render_clock_settings_tab(
             key="clock_adj_date",
         )
     with h_col:
-        target_hour = st.number_input("時", min_value=0, max_value=23, value=now_jst.hour, step=1, key="clock_adj_hour")
+        target_hour = _render_clock_unit_stepper(
+            "時",
+            state_key="clock_adj_hour",
+            default_value=now_jst.hour,
+            min_value=0,
+            max_value=23,
+        )
     with m_col:
-        target_minute = st.number_input("分", min_value=0, max_value=59, value=now_jst.minute, step=1, key="clock_adj_min")
+        target_minute = _render_clock_unit_stepper(
+            "分",
+            state_key="clock_adj_min",
+            default_value=now_jst.minute,
+            min_value=0,
+            max_value=59,
+        )
     with s_col:
-        target_second = st.number_input("秒", min_value=0, max_value=59, value=now_jst.second, step=1, key="clock_adj_sec")
+        target_second = _render_clock_unit_stepper(
+            "秒",
+            state_key="clock_adj_sec",
+            default_value=now_jst.second,
+            min_value=0,
+            max_value=59,
+        )
 
     target_dt = datetime(
         target_date.year,
@@ -163,7 +246,6 @@ def render_clock_settings_tab(
                 "🕒 時刻を校正して監査ログに記録する",
                 type="primary" if not clock_status.ok else "secondary",
                 disabled=not helper_ok,
-                use_container_width=True,
             )
             if not helper_ok:
                 st.caption(f"※ {helper_msg}")
@@ -179,6 +261,8 @@ def render_clock_settings_tab(
             if res.ok:
                 # OS 時刻変更直後のタイムスタンプ急変による意図しない自動ロックを防止
                 st.session_state["last_activity_ts"] = time.time()
+                for clock_key in ("clock_adj_date", "clock_adj_hour", "clock_adj_min", "clock_adj_sec"):
+                    st.session_state.pop(clock_key, None)
                 st.session_state["settings_focus_clock"] = True
                 st.session_state["clock_flash_success"] = res.message
                 st.rerun()

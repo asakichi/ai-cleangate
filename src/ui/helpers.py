@@ -6,6 +6,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date
 import html
+import inspect
 import io
 from pathlib import Path
 import tempfile
@@ -27,6 +28,24 @@ UPLOAD_TYPES = sorted(ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS)
 
 # 設定モーダル内の入力フィールド幅比率（ログイン画面 48% 幅と統一・中央配置）
 NARROW_FIELD_COLUMNS: tuple[float, float, float] = (2.6, 4.8, 2.6)
+
+
+def container_align_kwargs(
+    *,
+    horizontal: bool = False,
+    horizontal_alignment: str = "left",
+    vertical_alignment: str = "top",
+) -> dict[str, Any]:
+    """Streamlit バージョン差を吸収しつつ st.container の整列引数を組み立てる."""
+    params = inspect.signature(st.container).parameters
+    kwargs: dict[str, Any] = {}
+    if horizontal and "horizontal" in params:
+        kwargs["horizontal"] = True
+    if "horizontal_alignment" in params:
+        kwargs["horizontal_alignment"] = horizontal_alignment
+    if "vertical_alignment" in params:
+        kwargs["vertical_alignment"] = vertical_alignment
+    return kwargs
 
 
 def operator_kwargs(user: AuthUser) -> dict[str, str]:
@@ -77,6 +96,12 @@ def resolve_safe_clock_input_date(now_date: date, clock_status: ClockStatus) -> 
         if min_d <= fl_d <= max_d:
             return fl_d
     return date(2026, 1, 1)
+
+
+def step_wrapped_int(current: int, delta: int, *, min_value: int, max_value: int) -> int:
+    """範囲 [min_value, max_value] 内で整数を循環増減する（時 0-23 / 分・秒 0-59 用）."""
+    span = max_value - min_value + 1
+    return min_value + ((int(current) - min_value + delta) % span)
 
 
 def sanitize_uploaded_filename(raw_name: str, fallback: str) -> str:

@@ -109,6 +109,8 @@ def clear_auth_session(*, notice: str = "", preselect_user_id: str | None = None
     st.session_state.pop("dict_flash_success", None)
     st.session_state.pop("bcp_flash_success", None)
     st.session_state.pop("clock_flash_success", None)
+    for clock_key in ("clock_adj_date", "clock_adj_hour", "clock_adj_min", "clock_adj_sec"):
+        st.session_state.pop(clock_key, None)
     if notice:
         st.session_state["auth_notice"] = notice
 
@@ -202,6 +204,8 @@ def close_settings_dialog() -> None:
     st.session_state["show_settings"] = False
     st.session_state["settings_focus_clock"] = False
     st.session_state["settings_focus_bcp"] = False
+    for clock_key in ("clock_adj_date", "clock_adj_hour", "clock_adj_min", "clock_adj_sec"):
+        st.session_state.pop(clock_key, None)
 
 
 def reset_runtime_after_bcp_restore(*, notice: str) -> None:

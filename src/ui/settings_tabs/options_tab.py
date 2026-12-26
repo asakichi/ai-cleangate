@@ -17,7 +17,12 @@ from src.config import (
 )
 from src.network_status import NetworkStatus
 from src.pipeline import clear_error_files, export_quarantined_to_usb_root, list_error_files
-from src.ui.helpers import NARROW_FIELD_COLUMNS, operator_kwargs, render_chips
+from src.ui.helpers import (
+    NARROW_FIELD_COLUMNS,
+    container_align_kwargs,
+    operator_kwargs,
+    render_chips,
+)
 from src.ui_components import render_network_badge
 
 
@@ -78,7 +83,6 @@ def render_admin_options_tab(
                 "設定を保存",
                 type="primary",
                 disabled=clock_blocked,
-                use_container_width=True,
             ):
                 try:
                     logger.assert_clock_safe(**operator_kwargs(current_user))
@@ -109,12 +113,10 @@ def render_admin_options_tab(
     if err_files:
         render_chips([ef.name for ef in err_files], icon="📄", css_class="cg-warn-chip")
         usb_mounts = find_usb_mounts()
-        _, ec1, ec2, _ = st.columns([2.6, 2.4, 2.4, 2.6])
-        with ec1:
+        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
             if st.button(
                 "USB へ書き出す",
                 disabled=not bool(usb_mounts),
-                use_container_width=True,
                 key="settings_export_err",
             ):
                 try:
@@ -122,8 +124,7 @@ def render_admin_options_tab(
                     st.success(f"{cnt} 件を {dest.name} へ書き出しました。")
                 except OSError as exc:
                     st.error(f"書き出しに失敗しました: {exc}")
-        with ec2:
-            if st.button("端末内を消去", use_container_width=True, key="settings_clear_err"):
+            if st.button("端末内を消去", key="settings_clear_err"):
                 clear_error_files()
                 st.rerun()
     else:

@@ -11,7 +11,13 @@ from src.audit_log import AuditLogger, ClockAnomalyError
 from src.auth import AuthUser
 from src.pipeline import quarantine_item, save_item_review
 from src.rechecker import recheck_anonymized_text
-from src.ui.helpers import find_pending_item, item_status, operator_kwargs, render_chips
+from src.ui.helpers import (
+    container_align_kwargs,
+    find_pending_item,
+    item_status,
+    operator_kwargs,
+    render_chips,
+)
 from src.ui.session import close_detail_dialog, dialog_kwargs
 from src.ui_components import (
     SVG_ICONS,
@@ -111,9 +117,8 @@ def show_detail_dialog(
             label_visibility="collapsed",
         )
 
-    act_ng, act_ok = st.columns([1, 1.4])
-    with act_ng:
-        if st.button("⚠️ 問題あり（隔離）", key=f"ng_{item_id}", use_container_width=True):
+    with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+        if st.button("⚠️ 問題あり（隔離）", key=f"ng_{item_id}"):
             reason_txt = st.session_state.get(f"qmemo_{item_id}", "").strip() or "目視確認により隔離"
             try:
                 quarantine_item(
@@ -131,8 +136,7 @@ def show_detail_dialog(
             st.session_state["active_detail_id"] = None
             st.rerun()
 
-    with act_ok:
-        if st.button("✓ 確認OK（確定）", type="primary", key=f"ok_{item_id}", use_container_width=True):
+        if st.button("✓ 確認OK（確定）", type="primary", key=f"ok_{item_id}"):
             save_item_review(item_id, edited_text, local_dict_source=anonymizer.dictionary)
             st.session_state["active_detail_id"] = None
             st.rerun()

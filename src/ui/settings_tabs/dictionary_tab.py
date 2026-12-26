@@ -95,7 +95,6 @@ def _render_dict_export_section(
                 f"USB（{USB_DICT_EXPORT_DIRNAME}）へエクスポート",
                 type="primary",
                 disabled=clock_blocked or (target_usb is None),
-                use_container_width=True,
             )
 
         if exp_submitted and target_usb is not None:
@@ -150,7 +149,6 @@ def _render_dict_pack_import_section(
                 "選択した更新辞書パックを安全マージ取込",
                 type="primary",
                 disabled=clock_blocked,
-                use_container_width=True,
                 key="dict_pack_usb_import_btn",
             ):
                 try:
@@ -177,7 +175,6 @@ def _render_dict_pack_import_section(
         if st.button(
             "アップロードした更新辞書パックを取り込む",
             disabled=clock_blocked or (up_pack is None) or (up_sha is None),
-            use_container_width=True,
             key="dict_pack_upload_btn",
         ):
             assert up_pack is not None and up_sha is not None
@@ -232,7 +229,6 @@ def _render_dict_custom_import_section(
                 custom_usb_sub = st.form_submit_button(
                     "選択した USB 辞書を非破壊マージ取込",
                     disabled=clock_blocked,
-                    use_container_width=True,
                 )
             if custom_usb_sub:
                 try:
@@ -262,7 +258,6 @@ def _render_dict_custom_import_section(
         if st.button(
             "選択したファイルをマージ取込",
             disabled=clock_blocked or (up_custom is None),
-            use_container_width=True,
             key="dict_custom_up_btn",
         ):
             assert up_custom is not None
@@ -333,7 +328,6 @@ def render_dictionary_settings_tab(
             "辞書に追加",
             type="primary",
             disabled=clock_blocked,
-            use_container_width=True,
         ):
             try:
                 added = add_dictionary_term_with_audit(
@@ -363,7 +357,6 @@ def render_dictionary_settings_tab(
             "選択した語句を辞書から削除",
             key="dict_del_btn",
             disabled=clock_blocked,
-            use_container_width=True,
         ):
             try:
                 disabled = disable_dictionary_term_with_audit(
@@ -399,7 +392,6 @@ def render_dictionary_settings_tab(
                 "選択した語句を再有効化",
                 key="dict_reenable_btn",
                 disabled=clock_blocked,
-                use_container_width=True,
             ):
                 try:
                     enabled = enable_dictionary_term_with_audit(

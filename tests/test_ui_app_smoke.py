@@ -57,12 +57,28 @@ assert at.button(key="header_logout_btn").label == "ログアウト"
 assert at.button(key="open_settings_btn") is not None
 assert at.button(key="open_settings_btn").label == "⚙️ 設定"
 
-# 3. 設定ダイアログを開いて 6 タブが例外なく描画され、時刻点検メモが複数行入力（text_area）であること
+# 3. 設定ダイアログを開いて 6 タブが例外なく描画され、時刻点検メモ（text_area）と時・分の↑↓増減ボタンが動作すること
 at.button(key="open_settings_btn").click()
 at.run(timeout=60)
 assert not at.exception, f"Settings dialog render failed: {at.exception}"
 assert at.session_state["show_settings"] is True
 assert any(ta.label == "確認メモ（任意）" for ta in at.text_area)
+assert at.button(key="clock_adj_hour_up").label == "↑"
+assert at.button(key="clock_adj_hour_down").label == "↓"
+assert at.button(key="clock_adj_min_up").label == "↑"
+assert at.button(key="clock_adj_min_down").label == "↓"
+
+# 時・分の直接入力＋上向き↑・下向き↓ボタンによる増減（23→0 / 0→59 循環含む）
+at.number_input(key="clock_adj_hour").set_value(23)
+at.number_input(key="clock_adj_min").set_value(0)
+at.run(timeout=60)
+assert not at.exception and at.session_state["clock_adj_hour"] == 23 and at.session_state["clock_adj_min"] == 0
+at.button(key="clock_adj_hour_up").click()
+at.run(timeout=60)
+assert not at.exception and at.session_state["clock_adj_hour"] == 0
+at.button(key="clock_adj_min_down").click()
+at.run(timeout=60)
+assert not at.exception and at.session_state["clock_adj_min"] == 59
 
 # 4. アカウント切替メニューの「ログアウト」で初期ログイン画面へ遷移すること
 at.button(key="header_logout_btn").click()
