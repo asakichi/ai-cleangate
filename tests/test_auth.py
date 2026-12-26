@@ -35,6 +35,7 @@ from src.common import JST
 from src.ui_components import (
     render_auth_hero,
     render_minimal_brand,
+    render_operator_pill,
     render_pending_owner_guard_card,
     render_role_comparison_html,
 )
@@ -325,6 +326,12 @@ def test_auth_ui_components_xss_escape_and_no_jargon() -> None:
     assert "cg-role-col-active" in role_table_html
     assert "監査ログの削除・編集は管理者を含め誰にも許可されていません" in role_table_html
     assert "エアギャップ" not in role_table_html
+
+    pill_html = render_operator_pill("<一般花子>", "operator")
+    assert "&lt;一般花子&gt;" in pill_html
+    assert "一般担当者" in pill_html
+    assert "cg-role-tag-operator" in pill_html
+    assert render_operator_pill("", "admin") == ""
 
     hero_html = render_auth_hero("担当者ログイン<1>", "PIN入力")
     assert "&lt;1&gt;" in hero_html

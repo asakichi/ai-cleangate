@@ -116,7 +116,7 @@ def logout_and_lock(
     *,
     action: str = "LOGOUT",
     note: str = "",
-    notice: str = "ロックしました。",
+    notice: str = "ログアウトしました。",
     full_app_rerun: bool = False,
 ) -> None:
     user: AuthUser | None = st.session_state.get("auth_user")

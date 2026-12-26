@@ -281,6 +281,11 @@ html, body, [class*="css"] {
     font-weight: 700;
     white-space: nowrap;
 }
+.cg-userbar-wrap {
+    display: flex;
+    align-items: center;
+    min-height: 36px;
+}
 .cg-role-tag {
     display: inline-block;
     padding: 1px 7px;

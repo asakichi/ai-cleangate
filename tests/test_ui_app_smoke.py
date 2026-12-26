@@ -29,6 +29,7 @@ ui_session.LOCAL_RELEASE_INFO_PATH = None
 
 from streamlit.testing.v1 import AppTest
 from src.audit_log import AuditLogger
+from src.auth import AuthStore
 from src.config import AUDIT_DB_PATH
 
 at = AppTest.from_file(str(project_root / "app.py"), default_timeout=60)
@@ -48,11 +49,13 @@ at.button[0].click()
 at.run(timeout=60)
 assert not at.exception, f"Initial admin submit failed: {at.exception}"
 
-# 2. 自動ログイン後のメイン作業画面（ヘッダーのロック・設定ボタンが存在）
+# 2. 自動ログイン後のメイン作業画面（ヘッダーのログアウト/切替・設定ボタンが存在）
 auth_user = at.session_state["auth_user"]
 assert auth_user is not None and auth_user.operator_id == "admin01"
 assert at.button(key="header_lock_btn") is not None
+assert at.button(key="header_lock_btn").label == "ログアウト / 担当者切替"
 assert at.button(key="open_settings_btn") is not None
+assert at.button(key="open_settings_btn").label == "⚙️ 設定"
 
 # 3. 設定ダイアログを開いて 6 タブが例外なく描画されること
 at.button(key="open_settings_btn").click()
@@ -84,7 +87,29 @@ assert not at.exception, f"Re-login failed: {at.exception}"
 re_user = at.session_state["auth_user"]
 assert re_user is not None and re_user.operator_id == "admin01"
 
-# 7. 隔離 DB 上の監査ログに全操作が改ざん 0 件で記録されていること
+# 7. 一般担当者でログイン → 設定モーダル内のアカウント切替ボタンでログイン画面へ戻れること
+AuthStore(AUDIT_DB_PATH).add_user("emp001", "業務 花子", "operator", "5678", actor_id="admin01")
+at.button(key="header_lock_btn").click()
+at.run(timeout=60)
+assert not at.exception
+at.selectbox[0].select("emp001")
+at.text_input[0].input("5678")
+at.button[0].click()
+at.run(timeout=60)
+assert not at.exception, f"Operator login failed: {at.exception}"
+op_user = at.session_state["auth_user"]
+assert op_user is not None and op_user.operator_id == "emp001"
+
+at.button(key="open_settings_btn").click()
+at.run(timeout=60)
+assert not at.exception, f"Operator settings dialog failed: {at.exception}"
+assert at.button(key="settings_switch_account_btn") is not None
+at.button(key="settings_switch_account_btn").click()
+at.run(timeout=60)
+assert not at.exception, f"Settings switch account failed: {at.exception}"
+assert at.session_state["auth_user"] is None
+
+# 8. 隔離 DB 上の監査ログに全操作が改ざん 0 件で記録されていること
 logger = AuditLogger(AUDIT_DB_PATH, enforce_clock_guard=False)
 verify = logger.verify_chain(record_audit=False)
 assert verify.ok is True and verify.tampered_ids == ()

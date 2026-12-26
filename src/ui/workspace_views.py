@@ -38,6 +38,7 @@ from src.ui_components import (
     render_file_row_label,
     render_minimal_brand,
     render_network_warning_banner,
+    render_operator_pill,
 )
 
 
@@ -46,35 +47,41 @@ def render_top_bar(
     current_user: AuthUser | None,
     logger: AuditLogger,
 ) -> None:
-    """極薄トップバー・区切り線・外部通信警告バーを描画する."""
+    """極薄トップバー（1段目: ブランド＋通信状態 / 2段目: ログイン担当者＋切替・設定）を描画する."""
+    st.markdown(render_minimal_brand(is_isolated=net_status.is_isolated), unsafe_allow_html=True)
+
     if current_user is not None:
-        top_l, top_lock, top_cfg = st.columns([8.2, 1.3, 1.0], vertical_alignment="center")
-        with top_l:
+        u_info, u_switch, u_cfg = st.columns([4.8, 3.4, 1.8], vertical_alignment="center")
+        with u_info:
             st.markdown(
-                render_minimal_brand(
-                    is_isolated=net_status.is_isolated,
-                    operator_name=current_user.display_name,
-                    operator_role=current_user.role,
-                ),
+                f'<div class="cg-userbar-wrap">{render_operator_pill(current_user.display_name, current_user.role)}</div>',
                 unsafe_allow_html=True,
             )
-        with top_lock:
-            if st.button("🔒 ロック", key="header_lock_btn", use_container_width=True):
+        with u_switch:
+            if st.button(
+                "ログアウト / 担当者切替",
+                key="header_lock_btn",
+                help="ログアウトしてログイン画面へ戻ります（管理者など別アカウントへの切替）",
+                use_container_width=True,
+            ):
                 logout_and_lock(
                     logger,
                     action="LOGOUT",
                     note="header_lock_button",
-                    notice="ロックしました。",
+                    notice="ログアウトしました。担当者を選択してログインしてください。",
                 )
-        with top_cfg:
-            if st.button("⚙️", key="open_settings_btn", help="設定", use_container_width=True):
+        with u_cfg:
+            if st.button(
+                "⚙️ 設定",
+                key="open_settings_btn",
+                help="設定を開く",
+                use_container_width=True,
+            ):
                 st.session_state["active_detail_id"] = None
                 st.session_state["settings_focus_clock"] = False
                 st.session_state["settings_focus_bcp"] = False
                 st.session_state["show_settings"] = True
                 st.rerun()
-    else:
-        st.markdown(render_minimal_brand(is_isolated=net_status.is_isolated), unsafe_allow_html=True)
 
     st.markdown('<hr class="cg-min-divider">', unsafe_allow_html=True)
 
@@ -313,7 +320,7 @@ def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
             unsafe_allow_html=True,
         )
         if st.button(
-            "🔒 終了してロック（次の人へ）",
+            "終了してログアウト（次の担当者へ）",
             type="primary",
             use_container_width=True,
             key="complete_logout_btn",
@@ -322,7 +329,7 @@ def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
                 logger,
                 action="LOGOUT",
                 note="complete_screen_lock",
-                notice="作業を終了してロックしました。",
+                notice="作業を終了してログアウトしました。次の担当者はログインしてください。",
             )
         st.write("")
         if st.button("続けて別のファイルを処理する", use_container_width=True, key="next_work_btn"):
@@ -368,7 +375,7 @@ def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -
         c1, c2 = st.columns(2)
         with c1:
             if st.button(
-                "🔒 終了してロック（次の人へ）",
+                "終了してログアウト（次の担当者へ）",
                 type="primary",
                 use_container_width=True,
                 key="dl_logout_btn",
@@ -377,7 +384,7 @@ def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -
                     logger,
                     action="LOGOUT",
                     note="download_screen_lock",
-                    notice="作業を終了してロックしました。",
+                    notice="作業を終了してログアウトしました。次の担当者はログインしてください。",
                 )
         with c2:
             if st.button("続けて別のファイルを処理する", use_container_width=True, key="next_after_dl_btn"):

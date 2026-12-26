@@ -9,7 +9,7 @@ from src.audit_log import AuditLogger
 from src.auth import AppSettings, AuthStore, AuthUser
 from src.clock_guard import ClockGuard, ClockStatus
 from src.network_status import NetworkStatus
-from src.ui.session import close_settings_dialog, dialog_kwargs
+from src.ui.session import close_settings_dialog, dialog_kwargs, logout_and_lock
 from src.ui.settings_tabs.audit_tab import render_audit_log_tab
 from src.ui.settings_tabs.bcp_tab import render_bcp_backup_tab
 from src.ui.settings_tabs.clock_tab import render_clock_settings_tab
@@ -78,10 +78,23 @@ def show_settings_dialog(
     else:
         st.caption(
             "一般担当者権限では「地元辞書」の語句編集のみ行えます。"
-            "担当者管理・動作設定・監査ログ・辞書持出・時刻校正・バックアップは管理者へご依頼ください。"
+            "担当者管理・動作設定・監査ログ・辞書持出・時刻校正・バックアップは管理者アカウントへ切り替えて操作してください。"
         )
         with st.expander("管理者との役割・権限の違いを見る", expanded=False):
             st.markdown(render_role_comparison_html(highlight_role="operator"), unsafe_allow_html=True)
+        if st.button(
+            "ログアウトして管理者など別アカウントへ切替",
+            key="settings_switch_account_btn",
+            use_container_width=True,
+        ):
+            logout_and_lock(
+                logger,
+                action="LOGOUT",
+                note="settings_switch_account",
+                notice="ログアウトしました。管理者など別の担当者を選択してログインしてください。",
+                full_app_rerun=True,
+            )
+        st.divider()
         render_dictionary_settings_tab(
             anonymizer,
             logger,

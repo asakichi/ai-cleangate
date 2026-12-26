@@ -338,6 +338,19 @@ def render_role_comparison_html(*, highlight_role: str = "") -> str:
     )
 
 
+def render_operator_pill(operator_name: str, operator_role: str = "") -> str:
+    """ログイン中の担当者名と役割タグのピル HTML を返す."""
+    if not operator_name:
+        return ""
+    if operator_role == "admin":
+        role_badge = '<span class="cg-role-tag">管理者</span>'
+    elif operator_role == "operator":
+        role_badge = '<span class="cg-role-tag cg-role-tag-operator">一般担当者</span>'
+    else:
+        role_badge = ""
+    return f'<span class="cg-user-pill">👤 {html.escape(operator_name)}{role_badge}</span>'
+
+
 def render_minimal_brand(
     *,
     is_isolated: bool = True,
@@ -345,17 +358,7 @@ def render_minimal_brand(
     operator_role: str = "",
 ) -> str:
     """ヘッダのブランド表示・担当者表示・外部通信ステータスバッジ."""
-    user_html = ""
-    if operator_name:
-        if operator_role == "admin":
-            role_badge = '<span class="cg-role-tag">管理者</span>'
-        elif operator_role == "operator":
-            role_badge = '<span class="cg-role-tag cg-role-tag-operator">一般担当者</span>'
-        else:
-            role_badge = ""
-        user_html = (
-            f'<span class="cg-user-pill">👤 {html.escape(operator_name)}{role_badge}</span>'
-        )
+    user_html = render_operator_pill(operator_name, operator_role)
     right_group = f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">{user_html}{render_network_badge(is_isolated)}</div>'
     return (
         '<div class="cg-min-topbar">'
@@ -400,7 +403,7 @@ def render_pending_owner_guard_card(
         f'<div class="cg-guard-title">⚠️ 前担当者（{html.escape(prev_owner_name)} / {html.escape(prev_owner_id)}）の未保存作業が残っています（{pending_count}件）</div>'
         '<div class="cg-guard-body">'
         "他の方の作業途中のデータは、そのまま開けません。<br>"
-        "前担当者に引き継ぐ場合は「キャンセルしてロックへ戻る」を、破棄して新しく作業を始める場合は「破棄して新規開始」を選択してください。"
+        "前担当者に引き継ぐ場合は「キャンセルしてログイン画面へ戻る」を、破棄して新しく作業を始める場合は「前担当者の未保存作業を破棄して新規開始」を選択してください。"
         "</div>"
         f'<div class="cg-chip-wrap" style="margin-top:10px;">{chips}</div>'
         f"{extra}"

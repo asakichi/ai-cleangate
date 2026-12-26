@@ -228,7 +228,7 @@ def render_other_pending_guard_screen(
         c1, c2 = st.columns(2)
         with c1:
             if st.button(
-                "キャンセルしてロックへ戻る",
+                "キャンセルしてログイン画面へ戻る",
                 type="primary",
                 use_container_width=True,
                 key="guard_cancel_lock_btn",
@@ -237,7 +237,7 @@ def render_other_pending_guard_screen(
                     logger,
                     action="LOGOUT",
                     note=f"cancel_other_pending_guard; prev_owner={prev_owner_id}",
-                    notice="前担当者の未保存作業を保持したままロック画面へ戻りました。",
+                    notice="前担当者の未保存作業を保持したままログイン画面へ戻りました。",
                 )
         with c2:
             if st.button(
