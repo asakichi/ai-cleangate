@@ -66,7 +66,7 @@ def render_clock_settings_tab(
         else:
             st.caption("スマートフォン等の正確な時計と照合し、ズレがなければ「ズレなし確認」を記録してください（30日ごとにリマインド表示）。")
 
-        chk_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+        _, chk_col, _ = st.columns(NARROW_FIELD_COLUMNS)
         with chk_col:
             with st.form("admin_time_check_form", clear_on_submit=True):
                 chk_memo = st.text_area(
@@ -107,7 +107,7 @@ def render_clock_settings_tab(
 
     now_jst = datetime.now(JST)
     default_adj_date = resolve_safe_clock_input_date(now_jst.date(), clock_status)
-    d_col, h_col, m_col, s_col, _ = st.columns([2.0, 0.95, 0.95, 0.95, 5.15])
+    _, d_col, h_col, m_col, s_col, _ = st.columns([2.575, 2.0, 0.95, 0.95, 0.95, 2.575])
     with d_col:
         target_date = st.date_input(
             "日付",
@@ -145,7 +145,7 @@ def render_clock_settings_tab(
             "監査証跡のため、変更理由の入力が必須となります。"
         )
 
-    adj_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+    _, adj_col, _ = st.columns(NARROW_FIELD_COLUMNS)
     with adj_col:
         with st.form("admin_time_adjust_form", clear_on_submit=True):
             reason_label = "変更理由（必須）" if need_reason else "変更理由（任意）"

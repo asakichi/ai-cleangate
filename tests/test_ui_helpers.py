@@ -15,7 +15,9 @@ import src.audit_verify as audit_verify_mod
 from src.auth import AuthUser
 from src.clock_guard import ClockStatus, ReleaseFloorInfo
 from src.config import BUILD_TIMESTAMP, get_build_timestamp
+import src.ui.helpers as ui_helpers_mod
 from src.ui.helpers import (
+    NARROW_FIELD_COLUMNS,
     build_download_payload,
     item_status,
     operator_kwargs,
@@ -216,3 +218,13 @@ def test_get_build_timestamp_and_audit_facade_and_bundle_whitelist(
         assert '"src"' in bundle_text
         assert '"tests/conftest.py"' in bundle_text
         assert '"tests/test_ui_helpers.py"' in bundle_text
+
+
+def test_narrow_field_columns_centered_and_dict_tab_unrestricted() -> None:
+    """幅狭化対象タブの入力列が中央配置（左右対称 48%）であり、地元辞書タブ用の幅制限定数が存在しないこと."""
+    assert len(NARROW_FIELD_COLUMNS) == 3
+    left, center, right = NARROW_FIELD_COLUMNS
+    assert left == right
+    assert abs((left + center + right) - 10.0) < 1e-9
+    assert center == 4.8
+    assert not hasattr(ui_helpers_mod, "DICT_TAB_COLUMNS")

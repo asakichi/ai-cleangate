@@ -91,11 +91,14 @@ assert not at.exception, f"Re-login failed: {at.exception}"
 re_user = at.session_state["auth_user"]
 assert re_user is not None and re_user.operator_id == "admin01"
 
-# 7. アカウント切替メニューから他ユーザーを選択 → 選んだユーザーが選択済みの状態でログイン画面が開くこと
+# 7. アカウント切替メニューに区切り線がなく、ログアウトが他ユーザーより下にあること＋他ユーザー選択で切替できること
 AuthStore(AUDIT_DB_PATH).add_user("emp001", "業務 花子", "operator", "5678", actor_id="admin01")
 at.run(timeout=60)
 assert not at.exception
 assert at.button(key="switch_user_btn_emp001") is not None
+assert not any(m.value.strip() == "---" for m in at.markdown)
+btn_keys = [b.key for b in at.button]
+assert btn_keys.index("switch_user_btn_emp001") < btn_keys.index("header_logout_btn")
 at.button(key="switch_user_btn_emp001").click()
 at.run(timeout=60)
 assert not at.exception, f"Switch user menu failed: {at.exception}"

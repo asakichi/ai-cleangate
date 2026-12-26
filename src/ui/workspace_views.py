@@ -64,24 +64,11 @@ def render_top_bar(
                 help="ログアウトまたは別ユーザーへの切替メニューを開きます",
                 use_container_width=True,
             ):
-                if st.button(
-                    "ログアウト",
-                    key="header_logout_btn",
-                    use_container_width=True,
-                ):
-                    logout_and_lock(
-                        logger,
-                        action="LOGOUT",
-                        note="header_logout_button",
-                        notice="ログアウトしました。ユーザーを選択してログインしてください。",
-                        preselect_user_id=None,
-                    )
                 other_users = (
                     [u for u in auth_store.list_active_users() if u.operator_id != current_user.operator_id]
                     if auth_store is not None
                     else []
                 )
-                st.divider()
                 if other_users:
                     st.caption("別ユーザーへ切替")
                     for other in other_users:
@@ -99,6 +86,18 @@ def render_top_bar(
                             )
                 else:
                     st.caption("他のユーザーは登録されていません。")
+                if st.button(
+                    "ログアウト",
+                    key="header_logout_btn",
+                    use_container_width=True,
+                ):
+                    logout_and_lock(
+                        logger,
+                        action="LOGOUT",
+                        note="header_logout_button",
+                        notice="ログアウトしました。ユーザーを選択してログインしてください。",
+                        preselect_user_id=None,
+                    )
         with u_cfg:
             if st.button(
                 "⚙️ 設定",

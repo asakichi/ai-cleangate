@@ -51,7 +51,7 @@ def render_admin_options_tab(
         )
     st.divider()
 
-    opt_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+    _, opt_col, _ = st.columns(NARROW_FIELD_COLUMNS)
     with opt_col:
         with st.form("admin_settings_form"):
             idle_min = st.slider(
@@ -109,7 +109,7 @@ def render_admin_options_tab(
     if err_files:
         render_chips([ef.name for ef in err_files], icon="📄", css_class="cg-warn-chip")
         usb_mounts = find_usb_mounts()
-        ec1, ec2, _ = st.columns([2.4, 2.4, 5.2])
+        _, ec1, ec2, _ = st.columns([2.6, 2.4, 2.4, 2.6])
         with ec1:
             if st.button(
                 "USB へ書き出す",

@@ -56,7 +56,7 @@ def render_bcp_backup_tab(
     if clock_blocked:
         st.error("時刻異常を検知中のため、バックアップ作成は一時停止しています。")
 
-    exp_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+    _, exp_col, _ = st.columns(NARROW_FIELD_COLUMNS)
     with exp_col:
         target_usb = select_target_usb(
             USB_BACKUP_EXPORT_DIRNAME,
@@ -124,7 +124,7 @@ def render_bcp_backup_tab(
         st.caption(f"USB（{USB_BACKUP_EXPORT_DIRNAME} 等）に .cgbackup ファイルが見つかりません。")
         return
 
-    rst_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+    _, rst_col, _ = st.columns(NARROW_FIELD_COLUMNS)
     with rst_col:
         picked_bcp = st.selectbox(
             "復元対象バックアップ（.cgbackup）",

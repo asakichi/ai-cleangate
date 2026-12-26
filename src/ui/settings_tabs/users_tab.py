@@ -39,7 +39,7 @@ def render_user_management_tab(
     with st.expander("一般ユーザーと管理者の役割・権限の違いを見る", expanded=False):
         st.markdown(render_role_comparison_html(), unsafe_allow_html=True)
 
-    add_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+    _, add_col, _ = st.columns(NARROW_FIELD_COLUMNS)
     with add_col:
         with st.form("admin_add_user_form", clear_on_submit=True):
             st.markdown("**新規ユーザーの追加**")
@@ -79,7 +79,7 @@ def render_user_management_tab(
     active_users = auth_store.list_active_users()
     if active_users:
         st.divider()
-        reset_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+        _, reset_col, _ = st.columns(NARROW_FIELD_COLUMNS)
         with reset_col:
             with st.form("admin_reset_pin_form", clear_on_submit=True):
                 st.markdown("**PIN の再設定（ロック解除含む）**")
@@ -118,7 +118,7 @@ def render_user_management_tab(
     removable_users = [u for u in active_users if u.operator_id != current_user.operator_id]
     if removable_users:
         st.divider()
-        del_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+        _, del_col, _ = st.columns(NARROW_FIELD_COLUMNS)
         with del_col:
             st.markdown("**ユーザーの削除（ログイン無効化）**")
             st.caption("※過去の操作履歴を保持するため、アカウントは無効化扱いとなりログイン不可になります。")
