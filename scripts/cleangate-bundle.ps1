@@ -145,6 +145,8 @@ $releasePaths = @(
     "tests/test_bcp_backup.py",
     "tests/test_common.py",
     "tests/test_ui_helpers.py",
+    "tests/test_install_acceptance.py",
+    "tests/test_ui_app_smoke.py",
     "tests/sample_data/sample_01_consultation.txt",
     "tests/sample_data/sample_02_report.csv",
     "tests/sample_data/sample_03_interview.xlsx",

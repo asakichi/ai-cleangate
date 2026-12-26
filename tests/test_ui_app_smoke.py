@@ -1,0 +1,125 @@
+"""Streamlit UI 実画面スモークテスト（streamlit.testing.v1.AppTest による隔離実行）.
+
+src/pipeline.py 等の既定引数（DEFAULT_PATHS）を本番 DATA/ から完全に切り離すため、
+独立した子プロセスへ CLEANGATE_DATA_DIR / CLEANGATE_USB_ROOT を与えて app.py を起動し、
+初回管理者セットアップ → メイン作業画面 → 設定モーダル → ロック → 誤PIN拒否 → 再ログイン
+の実画面遷移をブラウザ不要・完全オフラインで検証する。
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+_APPTEST_DRIVER = r"""
+from pathlib import Path
+import sys
+
+project_root = Path(sys.argv[1]).resolve()
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
+
+# インストール先端末の RELEASE_INFO.txt 時刻ズレに影響されず純粋に UI 遷移を検証する
+import src.ui.session as ui_session
+ui_session.LOCAL_RELEASE_INFO_PATH = None
+
+from streamlit.testing.v1 import AppTest
+from src.audit_log import AuditLogger
+from src.config import AUDIT_DB_PATH
+
+at = AppTest.from_file(str(project_root / "app.py"), default_timeout=60)
+
+# 1. 初回起動：初回セットアップ画面が表示され例外がないこと
+at.run(timeout=60)
+assert not at.exception, f"Initial render failed: {at.exception}"
+assert at.session_state["auth_user"] is None
+assert len(at.text_input) >= 4
+
+# 初回管理者登録フォーム入力・送信
+at.text_input[0].input("admin01")
+at.text_input[1].input("管理 太郎")
+at.text_input[2].input("1234")
+at.text_input[3].input("1234")
+at.button[0].click()
+at.run(timeout=60)
+assert not at.exception, f"Initial admin submit failed: {at.exception}"
+
+# 2. 自動ログイン後のメイン作業画面（ヘッダーのロック・設定ボタンが存在）
+auth_user = at.session_state["auth_user"]
+assert auth_user is not None and auth_user.operator_id == "admin01"
+assert at.button(key="header_lock_btn") is not None
+assert at.button(key="open_settings_btn") is not None
+
+# 3. 設定ダイアログを開いて 6 タブが例外なく描画されること
+at.button(key="open_settings_btn").click()
+at.run(timeout=60)
+assert not at.exception, f"Settings dialog render failed: {at.exception}"
+assert at.session_state["show_settings"] is True
+
+# 4. ヘッダーのロックボタンでログアウト → ログイン画面へ遷移すること
+at.button(key="header_lock_btn").click()
+at.run(timeout=60)
+assert not at.exception, f"Lock transition failed: {at.exception}"
+assert at.session_state["auth_user"] is None
+assert len(at.selectbox) >= 1
+assert len(at.text_input) >= 1
+
+# 5. 誤 PIN でのログインは拒否され、エラー表示＋未ログイン維持されること
+at.text_input[0].input("9999")
+at.button[0].click()
+at.run(timeout=60)
+assert not at.exception, f"Bad PIN submit failed: {at.exception}"
+assert at.session_state["auth_user"] is None
+assert len(at.error) >= 1
+
+# 6. 正 PIN で再ログイン成功し、メイン画面へ復帰すること
+at.text_input[0].input("1234")
+at.button[0].click()
+at.run(timeout=60)
+assert not at.exception, f"Re-login failed: {at.exception}"
+re_user = at.session_state["auth_user"]
+assert re_user is not None and re_user.operator_id == "admin01"
+
+# 7. 隔離 DB 上の監査ログに全操作が改ざん 0 件で記録されていること
+logger = AuditLogger(AUDIT_DB_PATH, enforce_clock_guard=False)
+verify = logger.verify_chain(record_audit=False)
+assert verify.ok is True and verify.tampered_ids == ()
+actions = {row["action"] for row in logger.fetch_recent(20)}
+assert {"USER_ADD", "LOGIN_OK", "LOGOUT", "LOGIN_FAIL"}.issubset(actions)
+print("UI_APPTEST_SMOKE_OK")
+"""
+
+
+def test_streamlit_app_ui_smoke_isolated_lifecycle(tmp_path: Path) -> None:
+    """隔離された一時 DATA/USB 環境で app.py の実画面ライフサイクルが例外なく完走することを検証する."""
+    tmp_data = tmp_path / "DATA"
+    tmp_usb = tmp_path / "USB"
+    tmp_usb.mkdir(parents=True, exist_ok=True)
+
+    env = os.environ.copy()
+    env["CLEANGATE_DATA_DIR"] = str(tmp_data)
+    env["CLEANGATE_USB_ROOT"] = str(tmp_usb)
+    env["PYTHONUTF8"] = "1"
+
+    proc = subprocess.run(
+        [sys.executable, "-c", _APPTEST_DRIVER, str(PROJECT_ROOT)],
+        cwd=str(PROJECT_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    assert proc.returncode == 0, (
+        f"AppTest smoke failed (code={proc.returncode})\n"
+        f"--- STDOUT ---\n{proc.stdout}\n"
+        f"--- STDERR ---\n{proc.stderr}"
+    )
+    assert "UI_APPTEST_SMOKE_OK" in proc.stdout
+    assert (tmp_data / "db" / "audit.db").is_file()
+    assert (tmp_data / "db" / "dictionary.db").is_file()
