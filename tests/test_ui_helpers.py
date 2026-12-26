@@ -27,9 +27,20 @@ from src.ui.helpers import (
     sanitize_uploaded_filename,
     sort_items,
     stage_uploaded_payloads,
-    step_wrapped_int,
 )
-from src.ui_components import MINIMAL_CSS, MINIMAL_CSS_PATH, load_minimal_css
+from src.ui_components import (
+    BRAND_APP_ICON_SVG_PATH,
+    BRAND_FAVICON_PNG_PATH,
+    BRAND_MARK_SVG_PATH,
+    MINIMAL_CSS,
+    MINIMAL_CSS_PATH,
+    load_brand_app_icon_svg,
+    load_brand_mark_svg,
+    load_minimal_css,
+    render_auth_hero,
+    render_minimal_brand,
+    resolve_page_icon,
+)
 
 
 def test_build_download_payload_single_and_zip() -> None:
@@ -168,14 +179,23 @@ def test_sanitize_and_stage_uploaded_payloads_and_operator_kwargs() -> None:
 
 
 def test_minimal_css_externalized_and_cached() -> None:
-    """src/ui/minimal.css からの外出し読込・キャッシュ・互換定数・禁止用語不在を検証."""
+    """src/ui/minimal.css からの外出し読込・デザインシステム・スピンボタン CSS・完全オフライン・禁止用語不在を検証."""
     assert MINIMAL_CSS_PATH.is_file()
     assert MINIMAL_CSS_PATH.name == "minimal.css"
     assert MINIMAL_CSS == load_minimal_css()
     assert MINIMAL_CSS.strip().startswith("<style>")
     assert MINIMAL_CSS.strip().endswith("</style>")
+    assert ":root" in MINIMAL_CSS
+    assert "--cg-primary" in MINIMAL_CSS
     assert ".cg-min-topbar" in MINIMAL_CSS
     assert ".cg-bcp-card" in MINIMAL_CSS
+    assert "stFormSubmitButton" in MINIMAL_CSS
+    assert "stPopoverButton" in MINIMAL_CSS
+    assert "stNumberInputField" in MINIMAL_CSS
+    assert "inner-spin-button" in MINIMAL_CSS
+    assert "stNumberInputStepDown" in MINIMAL_CSS
+    assert "http://" not in MINIMAL_CSS
+    assert "https://" not in MINIMAL_CSS
     assert "エアギャップ" not in MINIMAL_CSS
 
 
@@ -275,11 +295,30 @@ def test_no_stretched_buttons_across_all_ui_screens() -> None:
         ui_helpers_mod.st.container = orig_container  # type: ignore[assignment]
 
 
-def test_step_wrapped_int_for_clock_units() -> None:
-    """時刻調整の時（0-23）・分/秒（0-59）の循環増減が境界値を含め正しく動作すること."""
-    assert step_wrapped_int(10, 1, min_value=0, max_value=23) == 11
-    assert step_wrapped_int(23, 1, min_value=0, max_value=23) == 0
-    assert step_wrapped_int(0, -1, min_value=0, max_value=23) == 23
-    assert step_wrapped_int(59, 1, min_value=0, max_value=59) == 0
-    assert step_wrapped_int(0, -1, min_value=0, max_value=59) == 59
-    assert step_wrapped_int(30, -1, min_value=0, max_value=59) == 29
+def test_official_brand_logo_assets_and_rendering(tmp_path: Path) -> None:
+    """トップバー・認証ヒーロー・favicon・Ubuntuデスクトップ定義が公式 AI CleanGate ロゴを使用していること."""
+    assert BRAND_MARK_SVG_PATH.is_file()
+    assert BRAND_APP_ICON_SVG_PATH.is_file()
+    assert BRAND_FAVICON_PNG_PATH.is_file()
+
+    mark_svg = load_brand_mark_svg()
+    app_icon_svg = load_brand_app_icon_svg()
+    assert "<svg" in mark_svg and "#125440" in mark_svg and "#D93848" in mark_svg
+    assert "<svg" in app_icon_svg and "#125440" in app_icon_svg and "#D93848" in app_icon_svg
+
+    assert resolve_page_icon() == BRAND_FAVICON_PNG_PATH
+    assert resolve_page_icon(tmp_path / "missing.png") == "🛡️"
+
+    brand_html = render_minimal_brand(is_isolated=True)
+    assert mark_svg in brand_html
+    assert "cg-min-brand-ai" in brand_html
+    assert "CleanGate" in brand_html
+
+    hero_html = render_auth_hero("ユーザーログイン", "PIN を入力してください。")
+    assert app_icon_svg in hero_html
+
+    root = Path(__file__).resolve().parent.parent
+    desktop_raw = (root / "scripts" / "desktop" / "cleangate-ui.desktop").read_bytes()
+    assert b"\r\n" not in desktop_raw
+    desktop_text = desktop_raw.decode("utf-8")
+    assert "Icon=/home/$USER/ai-cleangate/assets/brand/cleangate-app-icon-green-256.png" in desktop_text

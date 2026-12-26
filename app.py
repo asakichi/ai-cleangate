@@ -44,7 +44,7 @@ from src.ui.workspace_views import (
     render_list_screen,
     render_top_bar,
 )
-from src.ui_components import MINIMAL_CSS, render_clock_anomaly_banner
+from src.ui_components import MINIMAL_CSS, render_clock_anomaly_banner, resolve_page_icon
 
 # 既存テスト（tests/test_clock_guard.py）互換エイリアス
 _resolve_safe_clock_input_date = resolve_safe_clock_input_date
@@ -53,7 +53,7 @@ _resolve_safe_clock_input_date = resolve_safe_clock_input_date
 def main() -> None:
     st.set_page_config(
         page_title="AI CleanGate",
-        page_icon="🛡️",
+        page_icon=resolve_page_icon(),
         layout="centered",
         initial_sidebar_state="collapsed",
     )

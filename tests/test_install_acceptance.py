@@ -83,6 +83,10 @@ def test_install_required_packages_assets_and_ui_modules() -> None:
         "requirements.txt",
         ".streamlit/config.toml",
         "src/ui/minimal.css",
+        "assets/brand/cleangate-mark.svg",
+        "assets/brand/cleangate-app-icon-green.svg",
+        "assets/brand/cleangate-app-icon-green-128.png",
+        "assets/brand/cleangate-app-icon-green-256.png",
         "config/local_dictionary.json",
         "config/plan_policy.json",
         "cleangate-install.sh",
@@ -124,6 +128,10 @@ def test_install_required_packages_assets_and_ui_modules() -> None:
         assert '"tests/test_install_acceptance.py"' in bundle_text
         assert '"tests/test_ui_app_smoke.py"' in bundle_text
         assert '"scripts/setup-firefox-policy.sh"' in bundle_text
+        assert '"assets/brand/cleangate-mark.svg"' in bundle_text
+        assert '"assets/brand/cleangate-app-icon-green.svg"' in bundle_text
+        assert '"assets/brand/cleangate-app-icon-green-128.png"' in bundle_text
+        assert '"assets/brand/cleangate-app-icon-green-256.png"' in bundle_text
 
     # 7. Firefox ポリシー設定スクリプトの JSON 妥当性・ロック無効化設定・改行コード確認
     ff_script_path = PROJECT_ROOT / "scripts" / "setup-firefox-policy.sh"

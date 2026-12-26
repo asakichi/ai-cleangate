@@ -98,12 +98,6 @@ def resolve_safe_clock_input_date(now_date: date, clock_status: ClockStatus) -> 
     return date(2026, 1, 1)
 
 
-def step_wrapped_int(current: int, delta: int, *, min_value: int, max_value: int) -> int:
-    """範囲 [min_value, max_value] 内で整数を循環増減する（時 0-23 / 分・秒 0-59 用）."""
-    span = max_value - min_value + 1
-    return min_value + ((int(current) - min_value + delta) % span)
-
-
 def sanitize_uploaded_filename(raw_name: str, fallback: str) -> str:
     """アップロードファイル名からディレクトリ要素を取り除いた安全なファイル名を返す."""
     cleaned = Path(str(raw_name or "").replace("\\", "/")).name.strip()

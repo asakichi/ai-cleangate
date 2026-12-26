@@ -57,28 +57,29 @@ assert at.button(key="header_logout_btn").label == "ログアウト"
 assert at.button(key="open_settings_btn") is not None
 assert at.button(key="open_settings_btn").label == "⚙️ 設定"
 
-# 3. 設定ダイアログを開いて 6 タブが例外なく描画され、時刻点検メモ（text_area）と時・分の↑↓増減ボタンが動作すること
+# 3. 設定ダイアログを開いて 6 タブが例外なく描画され、時刻点検メモ（text_area）と時・分・秒数値入力が動作すること
 at.button(key="open_settings_btn").click()
 at.run(timeout=60)
 assert not at.exception, f"Settings dialog render failed: {at.exception}"
 assert at.session_state["show_settings"] is True
 assert any(ta.label == "確認メモ（任意）" for ta in at.text_area)
-assert at.button(key="clock_adj_hour_up").label == "↑"
-assert at.button(key="clock_adj_hour_down").label == "↓"
-assert at.button(key="clock_adj_min_up").label == "↑"
-assert at.button(key="clock_adj_min_down").label == "↓"
+assert not any(b.key in {"clock_adj_hour_up", "clock_adj_min_up"} for b in at.button)
 
-# 時・分の直接入力＋上向き↑・下向き↓ボタンによる増減（23→0 / 0→59 循環含む）
+# 時・分・秒の数値入力（直接入力およびステップ増減）が例外なく反映されること
 at.number_input(key="clock_adj_hour").set_value(23)
-at.number_input(key="clock_adj_min").set_value(0)
+at.number_input(key="clock_adj_min").set_value(59)
+at.number_input(key="clock_adj_sec").set_value(30)
 at.run(timeout=60)
-assert not at.exception and at.session_state["clock_adj_hour"] == 23 and at.session_state["clock_adj_min"] == 0
-at.button(key="clock_adj_hour_up").click()
+assert not at.exception
+assert at.session_state["clock_adj_hour"] == 23
+assert at.session_state["clock_adj_min"] == 59
+assert at.session_state["clock_adj_sec"] == 30
+at.number_input(key="clock_adj_hour").decrement()
+at.number_input(key="clock_adj_min").decrement()
 at.run(timeout=60)
-assert not at.exception and at.session_state["clock_adj_hour"] == 0
-at.button(key="clock_adj_min_down").click()
-at.run(timeout=60)
-assert not at.exception and at.session_state["clock_adj_min"] == 59
+assert not at.exception
+assert at.session_state["clock_adj_hour"] == 22
+assert at.session_state["clock_adj_min"] == 58
 
 # 4. アカウント切替メニューの「ログアウト」で初期ログイン画面へ遷移すること
 at.button(key="header_logout_btn").click()

@@ -96,8 +96,8 @@ BEFORE_FF_HASH="$(_hash_firefox_policy)"
 echo "[3/5] 最新コードを $APP_DIR へクリーン反映しています（.venv・DATA・既存辞書・保持ポリシー設定は保持）..."
 mkdir -p "$APP_DIR" "$APP_DIR/config" "$APP_DIR/.streamlit"
 
-# コード・スクリプト・テスト領域は旧不要ファイルが残らないようクリーン同期
-for dir_name in src scripts tests; do
+# コード・スクリプト・テスト・ブランド資産領域は旧不要ファイルが残らないようクリーン同期
+for dir_name in src scripts tests assets; do
   if [ -d "$STAGE_DIR/$dir_name" ]; then
     rm -rf "$APP_DIR/$dir_name"
     cp -r "$STAGE_DIR/$dir_name" "$APP_DIR/$dir_name"

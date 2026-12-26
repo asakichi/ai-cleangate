@@ -250,6 +250,59 @@ def render_legend_chips(entity_counts: dict[str, int]) -> str:
 
 
 # ==============================================================================
+# 公式ブランドロゴ資産（assets/brand/BRAND_GUIDELINES.md 準拠・完全オフライン読込）
+# ==============================================================================
+BRAND_ASSET_DIR = Path(__file__).resolve().parent.parent / "assets" / "brand"
+BRAND_MARK_SVG_PATH = BRAND_ASSET_DIR / "cleangate-mark.svg"
+BRAND_APP_ICON_SVG_PATH = BRAND_ASSET_DIR / "cleangate-app-icon-green.svg"
+BRAND_FAVICON_PNG_PATH = BRAND_ASSET_DIR / "cleangate-app-icon-green-128.png"
+
+_FALLBACK_BRAND_MARK_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" '
+    'role="img" aria-label="AI CleanGate Symbol">'
+    '<path d="M41 12.5H19.5C15.082 12.5 11.5 16.082 11.5 20.5V43.5C11.5 47.918 15.082 51.5 19.5 51.5'
+    'H47C49.761 51.5 52 49.261 52 46.5V33.5H30" stroke="#125440" stroke-width="6.8" '
+    'stroke-linecap="butt" stroke-linejoin="round"/>'
+    '<rect x="46.2" y="9.1" width="9.2" height="9.2" rx="2.2" fill="#D93848"/>'
+    "</svg>"
+)
+
+_FALLBACK_BRAND_APP_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none" '
+    'role="img" aria-label="AI CleanGate App Icon (Green)">'
+    '<rect x="16" y="16" width="480" height="480" rx="104" fill="#125440"/>'
+    '<g transform="translate(77.4, 76) scale(5.625)">'
+    '<path d="M41 12.5H19.5C15.082 12.5 11.5 16.082 11.5 20.5V43.5C11.5 47.918 15.082 51.5 19.5 51.5'
+    'H47C49.761 51.5 52 49.261 52 46.5V33.5H30" stroke="#FFFFFF" stroke-width="6.8" '
+    'stroke-linecap="butt" stroke-linejoin="round"/>'
+    '<rect x="46.2" y="9.1" width="9.2" height="9.2" rx="2.2" fill="#D93848" stroke="#FFFFFF" stroke-width="1.5"/>'
+    "</g></svg>"
+)
+
+
+@lru_cache(maxsize=1)
+def load_brand_mark_svg() -> str:
+    """公式シンボルマーク SVG（cleangate-mark.svg）を読み込んで返す."""
+    if BRAND_MARK_SVG_PATH.is_file():
+        return BRAND_MARK_SVG_PATH.read_text(encoding="utf-8").strip()
+    return _FALLBACK_BRAND_MARK_SVG
+
+
+@lru_cache(maxsize=1)
+def load_brand_app_icon_svg() -> str:
+    """公式アプリアイコン SVG（cleangate-app-icon-green.svg）を読み込んで返す."""
+    if BRAND_APP_ICON_SVG_PATH.is_file():
+        return BRAND_APP_ICON_SVG_PATH.read_text(encoding="utf-8").strip()
+    return _FALLBACK_BRAND_APP_ICON_SVG
+
+
+def resolve_page_icon(icon_path: Path | None = None) -> Path | str:
+    """Streamlit page_icon 用の公式ロゴ PNG パスを返す（ファイル不在時は絵文字へフォールバック）."""
+    target = BRAND_FAVICON_PNG_PATH if icon_path is None else icon_path
+    return target if target.is_file() else "🛡️"
+
+
+# ==============================================================================
 # 極限シンプル UI スタイル・コンポーネント (v0.5+)
 # ==============================================================================
 MINIMAL_CSS_PATH = Path(__file__).resolve().parent / "ui" / "minimal.css"
@@ -357,14 +410,14 @@ def render_minimal_brand(
     operator_name: str = "",
     operator_role: str = "",
 ) -> str:
-    """ヘッダのブランド表示・担当者表示・外部通信ステータスバッジ."""
+    """ヘッダの公式 AI CleanGate ロゴ・ユーザー表示・外部通信ステータスバッジ."""
     user_html = render_operator_pill(operator_name, operator_role)
     right_group = f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">{user_html}{render_network_badge(is_isolated)}</div>'
     return (
         '<div class="cg-min-topbar">'
         '<div class="cg-min-brand">'
-        f'<div class="cg-min-brand-icon">{SVG_ICONS["shield"]}</div>'
-        '<span class="cg-min-brand-name">AI CleanGate</span>'
+        f'<div class="cg-min-brand-icon">{load_brand_mark_svg()}</div>'
+        '<span class="cg-min-brand-name"><span class="cg-min-brand-ai">AI</span> CleanGate</span>'
         "</div>"
         f"{right_group}"
         "</div>"
@@ -372,10 +425,10 @@ def render_minimal_brand(
 
 
 def render_auth_hero(title: str, subtitle: str) -> str:
-    """入口認証・初期管理者セットアップ画面のヘッダ."""
+    """入口認証・初期管理者セットアップ画面のヘッダ（公式アプリアイコン使用）."""
     return (
         '<div class="cg-auth-hero">'
-        f'<div class="cg-auth-icon">{SVG_ICONS["shield"]}</div>'
+        f'<div class="cg-auth-icon">{load_brand_app_icon_svg()}</div>'
         f'<div class="cg-auth-title">{html.escape(title)}</div>'
         f'<div class="cg-auth-sub">{html.escape(subtitle)}</div>'
         "</div>"
