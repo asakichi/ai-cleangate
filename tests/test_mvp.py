@@ -546,3 +546,67 @@ def test_linux_network_status_detection_and_header_ui(tmp_path: Path) -> None:
         body = target.read_text(encoding="utf-8")
         rel = target.relative_to(root).as_posix()
         assert "エアギャップ" not in body, f"Client-facing file contains jargon: {rel}"
+
+
+def test_mapping_files_deleted_on_all_exit_paths_and_errors(tmp_path: Path) -> None:
+    """平文 PII 対照表 (mappings/*.mapping.json) が全出口経路・途中例外時に完全消去されることを検証."""
+    paths = DataPaths(tmp_path / "LOCAL_DATA")
+    usb_mount = tmp_path / "USB"
+    usb_mount.mkdir()
+    engine = JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=False)
+    logger = AuditLogger(paths.audit_db)
+
+    # 1. USB 承認出力
+    o1 = ingest_uploaded_file("u1.txt", "電話: 090-1111-2222".encode("utf-8"), engine, logger, paths=paths)
+    assert (paths.mappings / f"{o1.item_id}.mapping.json").exists()
+    finalize_and_export_to_usb(usb_mount, logger, local_dict_source=engine.dictionary, paths=paths)
+    assert list(paths.mappings.glob("*.mapping.json")) == []
+
+    # 2. ダウンロード出力
+    o2 = ingest_uploaded_file("u2.txt", "電話: 090-2222-3333".encode("utf-8"), engine, logger, paths=paths)
+    assert (paths.mappings / f"{o2.item_id}.mapping.json").exists()
+    finalize_and_collect_downloads(logger, local_dict_source=engine.dictionary, paths=paths)
+    assert list(paths.mappings.glob("*.mapping.json")) == []
+
+    # 3. 隔離
+    o3 = ingest_uploaded_file("u3.txt", "担当: 山田太郎さん".encode("utf-8"), engine, logger, paths=paths)
+    assert (paths.mappings / f"{o3.item_id}.mapping.json").exists()
+    quarantine_item(o3.item_id, "テスト隔離", logger, paths=paths)
+    assert list(paths.mappings.glob("*.mapping.json")) == []
+
+    # 4. やり直し破棄
+    o4 = ingest_uploaded_file("u4.txt", "施設: 宝塚NPOセンター".encode("utf-8"), engine, logger, paths=paths)
+    assert (paths.mappings / f"{o4.item_id}.mapping.json").exists()
+    assert discard_pending_items(paths, logger=logger) == 1
+    assert list(paths.mappings.glob("*.mapping.json")) == []
+
+    # 5. 旧互換 approve_to_clean
+    o5 = ingest_uploaded_file("u5.txt", "電話: 090-3333-4444".encode("utf-8"), engine, logger, paths=paths)
+    assert (paths.mappings / f"{o5.item_id}.mapping.json").exists()
+    approve_to_clean(o5.item_id, "電話: [JP_PHONE_001]", logger, local_dict_source=engine.dictionary, paths=paths)
+    assert list(paths.mappings.glob("*.mapping.json")) == []
+
+    # 6. process_raw_file 途中例外時（log_event で失敗した場合も中間ファイル・対照表が孤児残存しないこと）
+    class _FailingLogger(AuditLogger):
+        def log_event(self, *args, **kwargs):
+            if kwargs.get("action") == "ANONYMIZE" and kwargs.get("status") != "ERROR":
+                raise RuntimeError("simulated log_event failure")
+            return super().log_event(*args, **kwargs)
+
+    failing_logger = _FailingLogger(paths.audit_db)
+    o6 = ingest_uploaded_file("u6.txt", "電話: 090-4444-5555".encode("utf-8"), engine, failing_logger, paths=paths)
+    assert o6.success is False
+    assert list(paths.mappings.glob("*.mapping.json")) == []
+    assert list(paths.anonymized.glob("*_anonymized.txt")) == []
+    assert list(paths.processing.glob("*.meta.json")) == []
+
+
+def test_cleangate_install_sh_has_venv_dep_check_and_lf_encoding() -> None:
+    """cleangate-install.sh が UTF-8(BOMなし)/LF かつ必須パッケージ依存チェックを備えることを検証."""
+    script_path = Path(__file__).resolve().parent.parent / "cleangate-install.sh"
+    raw = script_path.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf"), "cleangate-install.sh must not have BOM"
+    assert b"\r\n" not in raw, "cleangate-install.sh must use LF line endings"
+    text = raw.decode("utf-8")
+    assert "cryptography" in text
+    assert "MISSING_DEPS" in text

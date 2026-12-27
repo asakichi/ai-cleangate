@@ -29,7 +29,8 @@
 - **OS パッケージ（`apt`）**:
   - `git`, `curl`, `wget`, `build-essential`, `python3-venv`, `python3-pip`, `python3-dev`, `sqlite3`, `libinput-tools`, `exfatprogs`, `dos2unix`（`universe` 有効化後に導入）
 - **Python 仮想環境（`~/ai-cleangate/.venv`）**:
-  - `presidio-analyzer`, `presidio-anonymizer`, `spacy`, `streamlit`, `python-docx`, `openpyxl`, `pypdf`, `pytest`
+  - Step 1 当時導入：`presidio-analyzer`, `presidio-anonymizer`, `spacy`, `streamlit`, `python-docx`, `openpyxl`, `pypdf`, `pytest`
+  - ※現行の必須パッケージ正本は [requirements.txt](../requirements.txt)（`pandas`・BCP 暗号化用 `cryptography` を追加済み）。
   - 日本語 NER モデル `ja_core_news_md` を導入し、`spacy.load('ja_core_news_md')` ➔ `OK: core_news_md` を確認済み。
 
 ### 2.3 エアギャップ・自動更新停止切り替えスクリプトの導入
@@ -46,13 +47,13 @@
 - [data_exchange_spec.md](../specs/data_exchange_spec.md) を作成し、以下を規定：
   - 媒体フォーマット：`exFAT`、文字コード：`UTF-8（BOM なし）`、改行コード：`LF`
   - Ubuntu 26.04 実機での USB マウント先：`/run/media/$USER/` 配下（実機確認済み）
-  - USB メモリ側フォルダ（最小構成）：`DATA/01_RawData/`・`DATA/04_CleanData/`
-  - Ubuntu ローカル側フォルダ：`01_RawData/`・`02_Processing/`・`03_Anonymized/`・`04_CleanData/`・`05_Error_Files/`
-  - オフラインコード更新手法：`git bundle`（認証情報レス）または直接コピー（`UPDATE/` フォルダ分離）
+  - USB メモリ側フォルダ（Step 1 当時の最小構成）：`DATA/01_RawData/`・`DATA/04_CleanData/`（※現行はフォルダ不問読込＋`安全化済み/`・`要確認_隔離/`・`監査ログ_出力/`・`辞書_出力/`・`バックアップ_出力/` 自動生成へ拡張済み。最新正本は [data_exchange_spec.md](../specs/data_exchange_spec.md) 参照）
+  - Ubuntu ローカル側フォルダ：`01_RawData/`・`02_Processing/`・`03_Anonymized/`・`04_CleanData/`・`05_Error_Files/`（※現行は永続 `db/` 追加済み）
+  - オフラインコード更新手法：Step 1 当時は `git bundle` または直接コピー（※現行標準は `cleangate-bundle.bat` ＋ `cleangate-install.sh`）
 
 ### 2.5 デスクトップ操作性・運用補助（サイドバーアイコン設置）
 - USB の安全な取り外しは Ubuntu 標準の「右クリック ➔ 取り外し」を利用。
-- 誤操作防止の確認ダイアログ付きで PC を終了できる「安全にシャットダウン」アイコン（`gnome-session-quit --power-off`）を [cleangate-shutdown.desktop](../scripts/desktop/cleangate-shutdown.desktop) として作成し、[install-desktop-shortcuts.sh](../scripts/install-desktop-shortcuts.sh)（および `gsettings set org.gnome.shell favorite-apps`）によりサイドバーへ設置完了。
+- 誤操作防止の確認ダイアログ付きで PC を終了できるアイコンを [cleangate-shutdown.desktop](../scripts/desktop/cleangate-shutdown.desktop) として作成し、[install-desktop-shortcuts.sh](../scripts/install-desktop-shortcuts.sh)（および `gsettings set org.gnome.shell favorite-apps`）によりサイドバーへ設置完了（Step 1 当時は `gnome-session-quit --power-off` 単体だったが、現行は [scripts/cleangate-power-menu.sh](../scripts/cleangate-power-menu.sh) による「`電源オフ / 再起動`」選択メニューへ拡張済み）。
 
 ---
 
@@ -62,6 +63,7 @@
 - [specs/data_exchange_spec.md](../specs/data_exchange_spec.md)
 - [docs/setup_step1_record.md](setup_step1_record.md)（本ファイル）
 - [scripts/cleangate-airgap.sh](../scripts/cleangate-airgap.sh)
+- [scripts/fix-touchpad-permanently.sh](../scripts/fix-touchpad-permanently.sh)
 - [scripts/reload-touchpad.service](../scripts/reload-touchpad.service)
 - [scripts/desktop/cleangate-shutdown.desktop](../scripts/desktop/cleangate-shutdown.desktop)
 - [scripts/install-desktop-shortcuts.sh](../scripts/install-desktop-shortcuts.sh)

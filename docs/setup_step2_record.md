@@ -23,7 +23,12 @@
 
 ---
 
-## 2. 評価機（Ubuntu・エアギャップ ON）へのオフライン搬入・起動手順
+## 2. 評価機（Ubuntu・エアギャップ ON）へのオフライン搬入・起動手順（※Step 2 当時の旧手順記録）
+
+> [!WARNING]
+> **現行運用では本セクションの旧手動コピー手順（`git bundle` ＋ `cp -r ... config ...`）は使用しないでください。**
+> `config/` を丸ごと上書きすると既存の `config/local_dictionary.json` および `config/plan_policy.json` が破壊され、さらに `assets/`・`requirements.txt`・`RELEASE_INFO.txt` も反映されません。
+> **現行の標準更新手順は `.\cleangate-bundle.bat` および `bash ~/ai-cleangate/cleangate-install.sh`** です（正本：[specs/data_exchange_spec.md](../specs/data_exchange_spec.md) §4 / [docs/ubuntu_install_guide.md](ubuntu_install_guide.md) §8）。以下は Step 2 実施当時（v0.5.0 前後）の履歴記録として保持しています。
 
 ### 2.1 Windows 側（バンドル作成またはコピー）
 1. リポジトリの変更をコミット後、USB メモリ（`exFAT`）の `UPDATE\` にバンドルを作成：

@@ -168,11 +168,45 @@ fi
 echo "[4/5] 起動中の AI CleanGate (Streamlit) を安全に停止しています..."
 pkill -f "streamlit run.*app\.py" 2>/dev/null || true
 
-echo "[5/5] ユニットテストを実行しています..."
+echo "[5/5] Python 依存パッケージ確認・ユニットテストを実行しています..."
 if [ -x "$APP_DIR/.venv/bin/python" ]; then
+  MISSING_DEPS="$("$APP_DIR/.venv/bin/python" - <<'PY'
+import importlib.util
+required = [
+    ("streamlit", "streamlit"),
+    ("pandas", "pandas"),
+    ("presidio_analyzer", "presidio-analyzer"),
+    ("presidio_anonymizer", "presidio-anonymizer"),
+    ("spacy", "spacy"),
+    ("docx", "python-docx"),
+    ("openpyxl", "openpyxl"),
+    ("pypdf", "pypdf"),
+    ("cryptography", "cryptography"),
+    ("pytest", "pytest"),
+]
+missing = [pkg for mod, pkg in required if importlib.util.find_spec(mod) is None]
+print(" ".join(missing))
+PY
+)"
+  if [ -n "$MISSING_DEPS" ]; then
+    echo "" >&2
+    echo "========================================================================" >&2
+    echo "[ERROR] $APP_DIR/.venv に必須 Python パッケージが不足しています:" >&2
+    echo "        不足パッケージ: $MISSING_DEPS" >&2
+    echo "" >&2
+    echo "  以下のいずれかの方法で .venv へ追加導入してから再実行してください:" >&2
+    echo "  (A) オフライン wheel 搬入:" >&2
+    echo "      $APP_DIR/.venv/bin/pip install --no-index --find-links=<USB>/wheels -r $APP_DIR/requirements.txt" >&2
+    echo "  (B) 保守時一時オンライン接続:" >&2
+    echo "      sudo cleangate-airgap off" >&2
+    echo "      $APP_DIR/.venv/bin/pip install -r $APP_DIR/requirements.txt" >&2
+    echo "      sudo cleangate-airgap on" >&2
+    echo "========================================================================" >&2
+    exit 1
+  fi
   (cd "$APP_DIR" && .venv/bin/python -m pytest -v)
 else
-  echo "[WARN] $APP_DIR/.venv が見つからないためテストをスキップしました。"
+  echo "[WARN] $APP_DIR/.venv が見つからないため依存確認・テストをスキップしました。"
 fi
 
 echo ""

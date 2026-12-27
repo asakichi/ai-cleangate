@@ -93,12 +93,7 @@
    ```
 5. **タッチパッド（`FTCS1000:00 2808:0102 TouchPad`）確認**:
    - カーネル上は `FTCS1000 TouchPad` として認識済み（`ETD0464` が出なくても正常）【確認済み】。
-   - **残課題（次回切り分け）**: 2 本指スクロールが未動作のため、次回起動後に以下で切り分け予定：
-     ```bash
-     gsettings set org.gnome.desktop.peripherals.touchpad edge-scrolling-enabled false
-     gsettings set org.gnome.desktop.peripherals.touchpad two-finger-scrolling-enabled true
-     sudo rmmod i2c_hid_acpi && sudo modprobe i2c_hid_acpi
-     ```
+   - **対応済み記録**: 2 本指スクロールが不安定だった課題は、後続の Step 1 にて [scripts/fix-touchpad-permanently.sh](../scripts/fix-touchpad-permanently.sh) および [scripts/reload-touchpad.service](../scripts/reload-touchpad.service) により恒久対策済み（詳細：[setup_step1_record.md](setup_step1_record.md) §2.1）。
 6. **日本語入力設定（言語サポート・IBus 確認）**:
    ※ 追加パッケージの取得を伴うため、オンライン状態（エアギャップ化前）に実施する。
    1. アプリ一覧（または設定）から **「言語サポート（Language Support）」** を開く。
@@ -107,9 +102,49 @@
 
 ---
 
-## 7. 次フェーズ（未実施：運用ハードニング ＆ 評価環境構築）
+## 7. 次フェーズ実施記録（完了済み：運用ハードニング ＆ 評価環境構築）
 
-OS 導入に続き、以下を次回実施予定【未検証】：
-1. **初期パッケージ導入**（`案 A`：オンラインで Python / Git / Presidio 等を導入 ／ または `案 B`：別 PC 取得の USB 搬入）
-2. **自動更新・テレメトリ停止**（`apt-daily*.timer` / `unattended-upgrades` / `snap refresh --hold=forever`）
-3. **通信の完全遮断（エアギャップ化）**（`rfkill block all` / `iwlwifi`・`btusb`・`r8169` の blacklist 化 / `NetworkManager` 停止）
+OS 導入に続く Step 1（初期パッケージ導入・自動更新停止・`cleangate-airgap` 通信遮断・タッチパッド恒久対策）は完了済み（詳細：[setup_step1_record.md](setup_step1_record.md)）。
+
+---
+
+## 8. AI CleanGate アプリ導入・オフライン更新・納品前チェック手順（現行標準）
+
+OS 導入後のアプリ本体セットアップおよびオフライン更新は、以下の標準手順で行う（詳細正本：[specs/data_exchange_spec.md](../specs/data_exchange_spec.md)）。
+
+### 8.1 初回 Python 環境構築（オンライン先行・エアギャップ化前）
+```bash
+mkdir -p ~/ai-cleangate && cd ~/ai-cleangate
+python3 -m venv .venv
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m spacy download ja_core_news_md
+```
+> 必須依存パッケージの SSOT は [requirements.txt](../requirements.txt)（`streamlit`, `pandas`, `presidio-analyzer`, `presidio-anonymizer`, `spacy`, `python-docx`, `openpyxl`, `pypdf`, `cryptography`, `pytest`）。
+
+### 8.2 Windows 開発機での配布 USB 作成
+```powershell
+# 変更コミット済み状態で実行（PowerShell 7.x 優先・5.1 フォールバック、41項目標準ホワイトリスト出力）
+.\cleangate-bundle.bat
+```
+USB の `UPDATE/` 配下へ `cleangate-release.tar.gz`・`.sha256`・`cleangate-install.sh`・`RELEASE_INFO.txt` が生成される。
+
+### 8.3 Ubuntu 側でのアプリ導入・更新・システム反映
+```bash
+# 初回導入（環境により /media/$USER/）
+bash /run/media/$USER/<USB名>/UPDATE/cleangate-install.sh
+
+# 2回目以降の通常更新（.venv / DATA / 既存 local_dictionary.json / plan_policy.json は自動保護）
+bash ~/ai-cleangate/cleangate-install.sh
+```
+`cleangate-install.sh` は SHA-256 検証 ➔ コード・スクリプト・テスト・`assets/` 同期 ➔ `RELEASE_INFO.txt` ローカル配置 ➔ デスクトップショートカット再同期（`install-desktop-shortcuts.sh`）➔ `.venv` 依存パッケージチェック ➔ `pytest -v` 実行 ➔ システム側設定 3 種（未適用・更新時に対話案内）を順に実施する：
+1. タッチパッド恒久対策：`sudo bash ~/ai-cleangate/scripts/fix-touchpad-permanently.sh`（対象機種時）
+2. オフライン時刻校正ヘルパー：`sudo bash ~/ai-cleangate/scripts/setup-clock-helper.sh "$USER"`（`/usr/local/sbin/cleangate-set-time` ＋ `/etc/sudoers.d/cleangate-time`）
+3. Firefox エンタープライズポリシー：`sudo bash ~/ai-cleangate/scripts/setup-firefox-policy.sh`（パスワード保存・自動生成・フォーム履歴を `/etc/firefox/policies/policies.json` でロック無効化）
+
+### 8.4 外部通信遮断（エアギャップ化）＆ 外販納品前必須チェック
+1. **通信遮断適用**: `sudo bash ~/ai-cleangate/scripts/cleangate-airgap.sh on` → `sudo reboot` → `sudo cleangate-airgap status` で完全遮断を確認。
+2. **起動・終了・バージョン確認**: サイドバーの「`AI CleanGate`」アイコンから起動し、フッターに `Version X.YY (Build YYYYMMDDNN)` が表示されること、「`電源オフ / 再起動`」メニュー（`cleangate-power-menu.sh`）が機能することを確認。
+3. **【外販納品前必須】顧客別設定置換チェック**:
+   - `config/local_dictionary.json`：開発・評価リポジトリ同梱の評価用地域語句を、**必ず顧客別の初期固有辞書へ置換**してから初回起動（`dictionary.db` 初期シード生成）を行うこと。
+   - `config/plan_policy.json`：契約プランに応じて `standard`（1825 日）または `direct`（7 日）へ設定されていることを確認すること。

@@ -1,14 +1,18 @@
 # AI CleanGate データベース仕様書（SQLite）
 
-- **文書版数**: v1.0
-- **作成日**: 2026-12-25
-- **ステータス**: **実装準拠（SSOT）** — 現行実装コード（SQLite 2DB 分離・全 7 テーブル・4 インデックス）に基づくデータベース構造の単一仕様書
+- **文書版数**: v1.1（Phase 3 モジュール分割・UI 用語整合版）
+- **作成日**: 2026-12-25（最終改訂：2026-12-28）
+- **ステータス**: **実装準拠（SSOT）** — 現行実装コード（Version 1.03・SQLite 2DB 分離・全 7 テーブル・4 インデックス）に基づくデータベース構造の単一仕様書
 - **文字コード / 改行**: UTF-8（BOM なし） / LF
 - **関連文書**: [audit_and_auth_spec.md](audit_and_auth_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [commercial_spec.md](commercial_spec.md)
 - **対応ソースコード**:
   - パス・定数定義: [src/config.py](../src/config.py)
+  - 共通 DB 接続・時刻・ハッシュ・操作者基盤: [src/common.py](../src/common.py)
   - 認証・端末ロック・設定 DB 操作: [src/auth.py](../src/auth.py)
-  - 監査ログ・メタデータ・検証・ローテーション: [src/audit_log.py](../src/audit_log.py)
+  - 監査ログ・メタデータ・保持ローテーション: [src/audit_log.py](../src/audit_log.py)
+  - 監査スキーマ・旧 DB 移行: [src/audit_migration.py](../src/audit_migration.py)
+  - 保持ポリシー読込・期間プリセット: [src/audit_policy.py](../src/audit_policy.py)
+  - ハッシュチェーン検証・提出出力: [src/audit_verify.py](../src/audit_verify.py)
   - 育成辞書 DB 操作・正規化ハッシュ・パック取込: [src/dictionary.py](../src/dictionary.py)
   - 育成辞書エクスポート・インポート: [src/dict_transfer.py](../src/dict_transfer.py)
   - BCP バックアップ・復元: [src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)
@@ -45,12 +49,12 @@ DATA/                                   # 既定: {PROJECT_ROOT}/DATA（環境�
 
 | 項目 | 仕様 | 実装箇所 |
 | :--- | :--- | :--- |
-| **DB エンジン** | Python 標準ライブラリ `sqlite3`（SQLite 3） | `src/auth.py`, `src/audit_log.py`, `src/dictionary.py`, `src/bcp_backup.py` |
-| **ジャーナルモード** | `PRAGMA journal_mode=WAL;`（通常接続時）<br>※BCP スナップショット確定時のみ `PRAGMA wal_checkpoint(TRUNCATE);` 後に `PRAGMA journal_mode=DELETE;` へ切替え、`-wal`/`-shm`/`-journal` を除去して単一ファイル自己完結化 | `AuthStore._connect`, `AuditLogger._connect`, `LocalDictionary._connect`, `bcp_backup._finalize_snapshot_journal` |
-| **外部キー設定** | `PRAGMA foreign_keys=ON;`（全通常接続で有効化） | 同上 |
-| **ロック待機** | 通常接続：`timeout=5.0`（`LocalDictionary` は `sqlite3.connect` 既定 5.0 秒）＋ `PRAGMA busy_timeout=5000;`<br>BCP バックアップ接続：`timeout=10.0` ＋ `PRAGMA busy_timeout=10000;` | 同上、`bcp_backup._sqlite_online_backup` |
-| **書込排他制御** | `AuditLogger` の初期化・追記（`log_event`）・異常記録・保持ローテーション（`prune_expired_logs`）は `isolation_level=None` ＋ `BEGIN IMMEDIATE` ～ `COMMIT` / `ROLLBACK` で直列化し、ハッシュチェーンの分岐・欠損を防止 | `src/audit_log.py` |
-| **日時形式** | すべて **JST（UTC+09:00）ISO 8601 秒精度文字列**（例：`2026-12-25T15:30:00+09:00`） | `_format_iso` / `_now_jst_iso` |
+| **DB エンジン** | Python 標準ライブラリ `sqlite3`（SQLite 3） | `src/common.py`, `src/auth.py`, `src/audit_log.py`, `src/dictionary.py`, `src/bcp_backup.py` |
+| **ジャーナルモード** | `PRAGMA journal_mode=WAL;`（通常接続時）<br>※BCP スナップショット確定時のみ `PRAGMA wal_checkpoint(TRUNCATE);` 後に `PRAGMA journal_mode=DELETE;` へ切替え、`-wal`/`-shm`/`-journal` を除去して単一ファイル自己完結化 | `common.connect_sqlite`, `bcp_backup._finalize_snapshot_journal` |
+| **外部キー設定** | `PRAGMA foreign_keys=ON;`（全通常接続で有効化） | `common.connect_sqlite` |
+| **ロック待機** | 通常接続：`timeout=5.0` ＋ `PRAGMA busy_timeout=5000;`（`AuthStore`・`AuditLogger`・`LocalDictionary` 共通で `connect_sqlite` を使用）<br>BCP バックアップ接続：`timeout=10.0` ＋ `PRAGMA busy_timeout=10000;` | `common.connect_sqlite`, `bcp_backup._sqlite_online_backup` |
+| **書込排他制御** | `AuditLogger` の初期化・追記（`log_event`）・異常記録・保持ローテーション（`prune_expired_logs`）は `isolation_level=None`（`manual_tx=True`）＋ `BEGIN IMMEDIATE` ～ `COMMIT` / `ROLLBACK` で直列化し、ハッシュチェーンの分岐・欠損を防止 | `src/audit_log.py`, `src/common.py` |
+| **日時形式** | すべて **JST（UTC+09:00）ISO 8601 秒精度文字列**（例：`2026-12-25T15:30:00+09:00`） | `src/common.py`（`format_iso` / `now_jst_iso`） |
 | **削除・改変原則** | ・`audit_logs`：UI／アプリからの手動削除・編集機能なし（保持期限超過時のシステム自動ローテーション `prune_expired_logs` のみ `RETENTION_PRUNE` チェックポイント付きで先頭連続削除）<br>・`users` / `dictionary_terms`：物理削除せず `is_active = 0`（論理無効化） | `src/audit_log.py`, `src/auth.py`, `src/dictionary.py` |
 | **生データ非保存** | 個人情報・生データ本文・PIN 平文・辞書語句本文の平文は監査ログ（`audit_logs`）へ一切保存しない | `src/audit_log.py`, `src/auth.py`, `src/dict_transfer.py` |
 
@@ -186,7 +190,7 @@ CREATE TABLE IF NOT EXISTS users (
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `operator_id` | `TEXT` |不可 | — | `PRIMARY KEY` | 担当者 ID。2〜32 文字の半角英数字・`-`・`_`（`^[A-Za-z0-9_-]{2,32}$`）。`system`（大文字小文字不問）は予約語のため禁止 |
 | `display_name` | `TEXT` | 不可 | — | — | 表示名（氏名）。前後空白除去済み 1〜40 文字 |
-| `role` | `TEXT` | 不可 | — | `CHECK (role IN ('operator', 'admin'))` | ロール区分。`'operator'`＝一般担当者、`'admin'`＝管理者 |
+| `role` | `TEXT` | 不可 | — | `CHECK (role IN ('operator', 'admin'))` | ロール区分。`'operator'`＝一般ユーザー、`'admin'`＝管理者 |
 | `pin_salt` | `TEXT` | 不可 | — | — | ランダムソルト 16 バイトの小文字 16 進文字列（32 文字） |
 | `pin_hash` | `TEXT` | 不可 | — | — | PIN（半角数字 4〜6 桁）の鍵導出ハッシュ。<br>・標準：`scrypt$16384$8$1$<64hex>`（`dklen=32`）<br>・`hashlib.scrypt` 非対応時フォールバック：`pbkdf2_sha256$600000$<64hex>` |
 | `is_active` | `INTEGER` | 不可 | `1` | — | 有効フラグ。`1`＝有効、`0`＝論理無効化（削除扱い。ログイン不可・監査参照用に保持） |
@@ -306,7 +310,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 | 2 | `timestamp` | `TEXT` | 不可 | — | — | イベント発生日時（ISO 8601 JST、秒精度） |
 | 3 | `operator_id` | `TEXT` | 不可 | `'SYSTEM'` | — | 操作者 ID。システム自動処理時は `'SYSTEM'` |
 | 4 | `operator_name` | `TEXT` | 不可 | `'システム'` | — | 操作時点の担当者表示名スナップショット（論理無効化後も当時の氏名を保持） |
-| 5 | `operator_role` | `TEXT` | 不可 | `'system'` | — | 操作時点のロール（`'operator'` / `'admin'` / `'system'`。未登録 ID での再認証失敗時は `'unknown'` を記録する場合あり） |
+| 5 | `operator_role` | `TEXT` | 不可 | `'system'` | — | 操作時点のロール（`'operator'` / `'admin'` / `'system'`。未登録 ID での通常ログイン失敗・再認証失敗時は `'unknown'` を記録する場合あり） |
 | 6 | `action` | `TEXT` | 不可 | — | — | イベント種別コード（下表の全 26 種） |
 | 7 | `status` | `TEXT` | 不可 | — | — | 結果ステータス（`'PASS'` / `'WARN'` / `'ERROR'` / `'BLOCKED'` / `'INFO'`） |
 | 8 | `filename` | `TEXT` | 不可 | `''` | — | 対象ファイル名（パス除外のファイル名のみ。該当なしは空文字） |
@@ -361,13 +365,13 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 
 #### ハッシュチェーン算出・検証規則
 
-1. **`entry_hash` 算出（`compute_entry_hash`）**:
+1. **`entry_hash` 算出（`audit_verify.compute_entry_hash`）**:
    以下の 16 キー（`id` と `entry_hash` を除く全項目）からなる辞書を `json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))` で正規化 JSON 文字列化し、UTF-8 バイト列の SHA-256（小文字 64 桁 hex）を算出する。
    - 対象キー：`prev_hash`, `timestamp`, `operator_id`, `operator_name`, `operator_role`, `action`, `status`, `filename`, `input_sha256`, `output_sha256`, `dictionary_sha256`, `entity_counts_json`, `recheck_warnings_count`（int）, `manual_edited`（int）, `processing_ms`（int）, `note`
 2. **起点ハッシュ (`prev_hash`) 決定**:
    - テーブルが空、または直前末尾行の `entry_hash == 'LEGACY'` の場合 ➔ `'GENESIS'`
    - それ以外 ➔ 直前末尾行（`ORDER BY id DESC LIMIT 1`）の `entry_hash`
-3. **検証アルゴリズム（`_verify_rows`）**:
+3. **検証アルゴリズム（`audit_verify.verify_audit_rows`）**:
    - 先頭に連続する `prev_hash == 'LEGACY' AND entry_hash == 'LEGACY'` のブロックを移行履歴として分離する。
    - 以降のチェーン行すべてについて：① `LEGACY` 混入なし、② `compute_entry_hash` の再計算一致、③ 隣接行で `row.prev_hash == prev_row.entry_hash` を検証する。
    - チェーン先頭行の `prev_hash` が `'GENESIS'` でない場合、チェーン内の最新の有効な `RETENTION_PRUNE` チェックポイントの `note` JSON における `pruned_tail_hash == first_row.prev_hash` かつ `pruned_until_id < first_row.id` を満たせば正規ローテーション済み（改ざん 0 件）と判定する。
@@ -529,8 +533,8 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
 
 | 対象 DB | 移行パターン | 発動条件 | 処理内容 |
 | :--- | :--- | :--- | :--- |
-| `DATA/db/audit.db` | **インプレーススキーマ移行**（`_migrate_inplace_schema`） | `audit_logs` が存在し、必須 6 列（`input_sha256`, `output_sha256`, `dictionary_sha256`, `manual_edited`, `prev_hash`, `entry_hash`）のいずれかが不足 | `audit_logs` を `audit_logs_legacy_tmp` へリネーム ➔ 新スキーマで `audit_logs` 作成 ➔ 旧 `file_sha256` を `input_sha256` へ引き継ぎつつ全行を `prev_hash='LEGACY', entry_hash='LEGACY'` で移送 ➔ 一時テーブル削除 ➔ `audit_meta.schema_migrated_at` 記録 |
-| `DATA/db/audit.db` | **旧 DB ファイル移行**（`_maybe_migrate_legacy_db`） | `DATA/02_Processing/audit_log.db` が存在し、`audit_meta.legacy_db_migrated` が未記録 | すでにハッシュチェーン行が存在する場合は `skipped_chained_non_empty:<日時>` を記録してスキップ。未存在時は旧 DB の全行を先頭 `LEGACY` ブロックとしてコピーし、`legacy_db_migrated`・`legacy_db_migrated_count` を記録（旧ファイル自体は非削除） |
+| `DATA/db/audit.db` | **インプレーススキーマ移行**（`audit_migration.migrate_inplace_schema`） | `audit_logs` が存在し、必須 6 列（`input_sha256`, `output_sha256`, `dictionary_sha256`, `manual_edited`, `prev_hash`, `entry_hash`）のいずれかが不足 | `audit_logs` を `audit_logs_legacy_tmp` へリネーム ➔ 新スキーマで `audit_logs` 作成 ➔ 旧 `file_sha256` を `input_sha256` へ引き継ぎつつ全行を `prev_hash='LEGACY', entry_hash='LEGACY'` で移送 ➔ 一時テーブル削除 ➔ `audit_meta.schema_migrated_at` 記録 |
+| `DATA/db/audit.db` | **旧 DB ファイル移行**（`audit_migration.maybe_migrate_legacy_db`） | `DATA/02_Processing/audit_log.db` が存在し、`audit_meta.legacy_db_migrated` が未記録 | すでにハッシュチェーン行が存在する場合は `skipped_chained_non_empty:<日時>` を記録してスキップ。未存在時は旧 DB の全行を先頭 `LEGACY` ブロックとしてコピーし、`legacy_db_migrated`・`legacy_db_migrated_count` を記録（旧ファイル自体は非削除） |
 | `DATA/db/dictionary.db` | **初期シード JSON 移行**（`_migrate_from_seed_json`） | `dictionary_terms` 0 件かつ `dictionary_packs` 0 件かつ `config/local_dictionary.json` が存在 | 全カテゴリ・語句を `source='vendor_master'`, `pack_id='initial_seed'`, `is_active=1`, `added_by='SYSTEM'` で登録し、`dictionary_packs` へ `'initial_seed'` を記録（元 JSON は保持） |
 
 ### 4.2 監査ログ保持ローテーション（`prune_expired_logs`）
@@ -562,7 +566,7 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
 
 ### 4.4 オフライン更新時の永続データ保護
 
-[cleangate-install.sh](../cleangate-install.sh) によるコード更新時、`src/`・`scripts/`・`tests/` のみがクリーン同期され、以下の永続 DB・設定領域は上書き・削除対象外として保護される。
+[cleangate-install.sh](../cleangate-install.sh) によるコード更新時、`src/`・`scripts/`・`tests/`・`assets/` のみがクリーン同期され、以下の永続 DB・設定領域は上書き・削除対象外として保護される。
 - `DATA/`（`DATA/db/audit.db`, `DATA/db/dictionary.db`, `DATA/db/_pre_restore_backups/`, 旧 `DATA/02_Processing/audit_log.db` を含む）
 - `config/local_dictionary.json`（既存優先でスキップ）
 - `config/plan_policy.json`（既存優先でスキップ）

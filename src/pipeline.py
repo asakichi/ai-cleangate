@@ -67,6 +67,10 @@ def _clean_path(item_id: str, paths: DataPaths) -> Path:
     return paths.clean / f"{item_id}_clean.txt"
 
 
+def _mapping_path(item_id: str, paths: DataPaths) -> Path:
+    return paths.mappings / f"{item_id}.mapping.json"
+
+
 def _resolve_dictionary_sha256(
     local_dict_source: Path | LocalDictionary,
     fallback: str = "",
@@ -268,8 +272,8 @@ def process_raw_file(
         # 仮出力を 03_Anonymized へ保存（UTF-8 BOMなし・LF）
         write_utf8_lf(_anonymized_path(item_id, paths), result.anonymized_text)
 
-        # 対照表はローカル専用領域のみへ保存
-        mapping_file = paths.mappings / f"{item_id}.mapping.json"
+        # 対照表は処理中のみローカル専用領域へ一時保存（承認・隔離・破棄時に即消去）
+        mapping_file = _mapping_path(item_id, paths)
         write_utf8_lf(mapping_file, json.dumps(result.mapping, ensure_ascii=False, indent=2))
 
         # 目視確認 UI 用のメタデータを 02_Processing へ保存
@@ -341,6 +345,9 @@ def process_raw_file(
 
     except ClockAnomalyError:
         proc_copy.unlink(missing_ok=True)
+        _anonymized_path(item_id, paths).unlink(missing_ok=True)
+        _mapping_path(item_id, paths).unlink(missing_ok=True)
+        _meta_path(item_id, paths).unlink(missing_ok=True)
         raise
     except Exception as exc:
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
@@ -348,6 +355,9 @@ def process_raw_file(
         if raw_path.exists():
             shutil.move(str(raw_path), str(err_dest))
         proc_copy.unlink(missing_ok=True)
+        _anonymized_path(item_id, paths).unlink(missing_ok=True)
+        _mapping_path(item_id, paths).unlink(missing_ok=True)
+        _meta_path(item_id, paths).unlink(missing_ok=True)
         write_utf8_lf(paths.error / f"{raw_path.name}.error.txt", f"Error: {exc}\n")
 
         logger.log_event(
@@ -404,8 +414,9 @@ def approve_to_clean(
         bool(initial_sha) and compute_text_sha256(final_text) != initial_sha
     )
 
-    # 処理済みの一時データ・生データコピーを削除
+    # 処理済みの一時データ・生データコピー・対照表を削除
     _anonymized_path(item_id, paths).unlink(missing_ok=True)
+    _mapping_path(item_id, paths).unlink(missing_ok=True)
     (paths.processing / meta["filename"]).unlink(missing_ok=True)
     meta_file.unlink(missing_ok=True)
 
@@ -481,6 +492,7 @@ def quarantine_item(
         + "\n"
     )
     write_utf8_lf(paths.error / f"{item_id}_reason.txt", reason_body)
+    _mapping_path(item_id, paths).unlink(missing_ok=True)
     meta_file.unlink(missing_ok=True)
 
     logger.log_event(
@@ -684,6 +696,7 @@ def _prepare_and_cleanup_pending_item(
     )
 
     _anonymized_path(item_id, paths).unlink(missing_ok=True)
+    _mapping_path(item_id, paths).unlink(missing_ok=True)
     (paths.processing / orig_filename).unlink(missing_ok=True)
     _meta_path(item_id, paths).unlink(missing_ok=True)
     return warnings, dict_sha256, manual_edited, reviewed_tag
@@ -898,12 +911,15 @@ def discard_pending_items(
                 discarded_names.append(orig_filename)
             if item_id:
                 _anonymized_path(item_id, paths).unlink(missing_ok=True)
+                _mapping_path(item_id, paths).unlink(missing_ok=True)
             if orig_filename:
                 (paths.processing / orig_filename).unlink(missing_ok=True)
             meta_file.unlink(missing_ok=True)
             count += 1
         except OSError:
             continue
+    for mf in list(paths.mappings.glob("*.mapping.json")):
+        mf.unlink(missing_ok=True)
     for rf in list_raw_files(paths):
         rf.unlink(missing_ok=True)
 

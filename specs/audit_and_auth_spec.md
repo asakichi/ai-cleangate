@@ -1,9 +1,9 @@
 # AI CleanGate 認証・監査・オフライン時刻防衛 設計仕様書
 
-- **文書版数**: v1.1（育成辞書 SQLite 2DB 分離・エクスポート・BCP バックアップ仕様追加版）
-- **作成日**: 2026-12-24（最終改訂：2026-12-25）
-- **ステータス**: **設計確定（未実装）** — 現行の最小監査ログ実装（[src/audit_log.py](../src/audit_log.py)）および単一 JSON 辞書（[src/dictionary.py](../src/dictionary.py)）から本仕様へ段階的に移行する。
-- **関連文書**: [commercial_spec.md](commercial_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [setup_step1_record.md](../docs/setup_step1_record.md)
+- **文書版数**: v1.2（Step A〜D 実装完了同期・5テーブル構成・Firefox ポリシー・バージョン表示・UI 文言整合版）
+- **作成日**: 2026-12-24（最終改訂：2026-12-28）
+- **ステータス**: **実装済み（Version 1.03 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・育成辞書 2DB ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`）まで実装・ユニットテスト検証済み。
+- **関連文書**: [commercial_spec.md](commercial_spec.md) / [database_spec.md](database_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [setup_step1_record.md](../docs/setup_step1_record.md)
 - **想定適合水準**: 個人情報保護法ガイドライン、厚生労働省「医療情報システムの安全管理に関するガイドライン 第6.0版」、金融機関（FISC 安全対策基準）、自治体・行政受託案件および士業法人の内部監査・外部監査要件。
 
 ---
@@ -35,42 +35,49 @@
 - **PIN 保護**:
   - 平文保存を禁止し、ユーザー個別のランダムソルト付き鍵導出ハッシュ（Python 標準 `hashlib.scrypt` または `pbkdf2_hmac("sha256", ...)`）で保存する。
   - **連続失敗ロック**: 同一担当者または端末全体で連続 5 回認証失敗した場合、60 秒間ロックし `LOGIN_FAIL` を監査ログへ記録する。
+- **ブラウザ側のパスワード保存・自動生成の完全禁止（実装済み）**:
+  - Firefox エンタープライズポリシー（[scripts/setup-firefox-policy.sh](../scripts/setup-firefox-policy.sh) → `/etc/firefox/policies/policies.json`）で `PasswordManagerEnabled: false`・`OfferToSaveLogins: false`・`DisableFormHistory: true`・`DisableFirefoxAccounts: true` および関連 `Preferences` 5 項目を `Status: "locked"` で強制固定し、かつ UI 上の全パスワード／PIN／パスフレーズ入力欄に `autocomplete="off"` を設定する。
 - **初期セットアップ**:
-  - 初回起動時（管理者未登録時）のみ「初期管理者アカウント作成ウィザード」を表示し、管理者 ID・氏名・初期 PIN を設定する（ハードコードされた固定パスワードを残さない）。
+  - 初回起動時（有効な管理者が 0 名の場合）のみ「初回セットアップ（管理者登録 / バックアップ復元）」画面を表示し、管理者 ID・氏名・初期 PIN を設定する（ハードコードされた固定パスワードを残さない）。代替機移行時は同画面の「バックアップから復元」タブから `.cgbackup` で復元可能。
 
 ### 2.2 自動ロックと連続作業の両立
-- **完了画面の導線**: USB 保存完了画面に以下の 2 ボタンを並置する。
-  1. **「終了してロック（次の人へ）」**（主ボタン・推奨）➔ 即座にログアウト（`LOGOUT` 記録）し、入口認証画面へ戻る。
-  2. **「続けて別のファイルを処理する」** ➔ 同一担当者のまま連続処理可能。
+- **完了画面の導線**: USB 保存完了画面（およびダウンロード準備完了画面）に以下の 2 ボタンを並置する。
+  1. **「終了してログアウト（次のユーザーへ）」**（主ボタン・推奨）➔ 即座にログアウト（`LOGOUT` 記録）し、入口ログイン画面へ戻る。
+  2. **「続けて別のファイルを処理する」** ➔ 同一ユーザーのまま連続処理可能。
+- **トップバー構成・アカウント切替・フッター表記（実装済み）**:
+  - 2 段トップバーを採用（1 段目：公式ロゴ＋外部通信状態バッジ、2 段目：ログイン中の氏名・ロールバッジ＋「アカウント切替」ポップオーバー［他有効ユーザーへの切替／ログアウト］＋「⚙️ 設定」ボタン）。
+  - 全画面最下部フッターに `AI CleanGate Version X.YY (Build YYYYMMDDNN)`（`src/config.py:format_app_version()` 経由）を常時表示する。
 - **無操作タイムアウト**:
-  - 画面操作なしで **既定 3 分**（管理者が 1〜10 分の範囲で設定変更可）経過すると自動的にロックし、`AUTO_LOCK` を記録する。
+  - 画面操作なしで **既定 3 分**（管理者が 1〜10 分の範囲で設定変更可、`app_settings.idle_timeout_minutes`）経過すると自動的にロックし、`AUTO_LOCK` を記録する（`@st.fragment(run_every=15)` による定期監視＋リクエスト時検証の二重ガード）。
 - **未保存作業（確認待ちファイル）の扱い**:
   - 自動ロック発生時に確認待ちの一時ファイルが存在する場合、データは自動削除せず画面のみロックする。
-  - **同一担当者**が再ログインした場合 ➔ そのまま続きから作業再開。
-  - **別担当者**がログインした場合 ➔ 「前担当者（〇〇）の未保存作業が残っています」と明示警告し、**「前担当者の未保存作業を破棄して新規開始」**（`DISCARD` を記録）または **「キャンセルしてロックへ戻る」** を選択させる。
+  - **同一ユーザー**が再ログインした場合 ➔ そのまま続きから作業再開。
+  - **別ユーザー**がログインした場合 ➔ 「⚠️ 前ユーザー（氏名 / ID）の未保存作業が残っています」と明示警告し、**「キャンセルしてログイン画面へ戻る」**（主ボタン）または **「前ユーザーの未保存作業を破棄して新規開始」**（`DISCARD` を記録）を選択させる。
 
 ---
 
 ## 3. ロール・権限分離
 
-ロールは **一般担当者（`operator`）** と **管理者（`admin`）** の 2 種類とする。
+ロールは **一般ユーザー（`operator`）** と **管理者（`admin`）** の 2 種類とする（UI 表示名も「一般ユーザー」「管理者」に統一）。
 
-| 機能カテゴリ | 一般担当者 (`operator`) | 管理者 (`admin`) | 監査ログ記録 |
+| 機能カテゴリ | 一般ユーザー (`operator`) | 管理者 (`admin`) | 監査ログ記録 |
 | :--- | :---: | :---: | :--- |
 | ファイル投入・匿名化・目視確認・手修正・隔離・USB 保存 | ✅ | ✅ | 自動記録 |
-| **地元辞書の編集（追加・削除）** | ✅ | ✅ | **自動記録**（操作者・語句カテゴリ・操作種別） |
-| 担当者管理（追加・削除［内部論理無効化］・PIN リセット） | ❌ | ✅ | 自動記録 |
-| 詳細オプション設定（無操作ロック時間・元ファイル削除既定等） | ❌ | ✅ | 自動記録 |
+| **地元辞書の日常育成（閲覧・追加・無効化・再有効化）** | ✅ | ✅ | **自動記録**（操作者・語句カテゴリ・操作種別） |
+| ユーザー管理（追加・削除［内部論理無効化］・PIN リセット） | ❌ | ✅ | 自動記録 |
+| 詳細オプション設定（無操作ロック時間・AI検出感度・元ファイル削除既定・隔離ファイル管理・バージョン確認） | ❌ | ✅ | 自動記録 |
 | 監査ログ閲覧・改ざん整合性検証・期間指定 USB エクスポート | ❌ | ✅ | 自動記録 |
 | 育成辞書の USB エクスポート／マージインポート・更新辞書 USB 取込 | ❌ | ✅ | 自動記録（機密警告確認＋管理者再認証） |
 | 故障 BCP・移行用まるごとバックアップ／復元（暗号化アーカイブ） | ❌ | ✅ | 自動記録 |
 | オフライン時刻確認・時刻校正 | ❌ | ✅ | 自動記録 |
 | **監査ログの手動削除・編集・初期化** | **❌ 不可** | **❌ 不可** | **UI／アプリから完全禁止** |
 
-### 3.1 担当者削除時の内部処理（論理無効化）
-- 管理者が設定画面から担当者を「削除」した場合、過去の監査ログとの整合性・追跡性を保つため DB レコードは物理削除せず **`is_active = 0`（論理無効化）** とする。
-- 無効化された担当者は入口の選択一覧から非表示となりログイン不可になるが、監査ログ上の `operator_id`・`operator_name` は永続保持される。
-- 最後の有効な管理者（`admin`）が 1 名のみの場合は誤って無効化できないようガードする。
+> **設定モーダルの権限制御（実装済み）**: 管理者は全 6 タブ（`地元辞書` / `ユーザー管理` / `詳細オプション` / `監査ログ` / `時刻点検・校正` / `BCP バックアップ`、異常・遷移指定時は該当タブを先頭表示）を利用可能。一般ユーザーはタブ非表示とし、地元辞書の日常編集（閲覧・追加・無効化・再有効化）および管理者との権限比較表のみ表示する。
+
+### 3.1 ユーザー削除時の内部処理（論理無効化）
+- 管理者が設定画面からユーザーを「削除」した場合、過去の監査ログとの整合性・追跡性を保つため DB レコードは物理削除せず **`is_active = 0`（論理無効化）** とする。
+- 無効化されたユーザーは入口の選択一覧から非表示となりログイン不可になるが、監査ログ上の `operator_id`・`operator_name` は永続保持される。
+- ログイン中の自分自身および最後の有効な管理者（`admin`）が 1 名のみの場合は無効化できないようガードする。
 
 ---
 
@@ -78,17 +85,17 @@
 
 ### 4.1 SQLite スキーマ設計（`DATA/db/audit.db`）
 
-- 永続 DB の正式配置先を `DATA/db/audit.db` とし、`DATA/db/dictionary.db`（§8 参照）と物理分離する。
-- 電源断耐性（ACID）および参照整合性確保のため、接続時に `PRAGMA journal_mode=WAL;` および `PRAGMA foreign_keys=ON;` を適用する。
+- 永続 DB の正式配置先を `DATA/db/audit.db` とし、`DATA/db/dictionary.db`（§8 参照）と物理分離する。全 5 テーブル（`users`, `auth_terminal_state`, `app_settings`, `audit_logs`, `audit_meta`）＋ 2 インデックスの詳細 DDL・制約・キー定義の正本（SSOT）は [database_spec.md](database_spec.md) を参照。
+- 電源断耐性（ACID）および参照整合性確保のため、接続時に `PRAGMA journal_mode=WAL;`、`PRAGMA foreign_keys=ON;`、`PRAGMA busy_timeout=5000;` を適用する。
 
-#### テーブル 1：`users`（担当者マスタ）
+#### テーブル 1：`users`（ユーザーマスタ）
 ```sql
 CREATE TABLE IF NOT EXISTS users (
-    operator_id TEXT PRIMARY KEY,          -- 例: "emp001", "admin01"
-    display_name TEXT NOT NULL,            -- 表示名（例: "山田 太郎"）
+    operator_id TEXT PRIMARY KEY,          -- 例: "emp001", "admin01"（2〜32文字、system予約禁止）
+    display_name TEXT NOT NULL,            -- 表示名（1〜40文字、例: "山田 太郎"）
     role TEXT NOT NULL CHECK (role IN ('operator', 'admin')),
-    pin_salt TEXT NOT NULL,                -- ランダムソルト（hex）
-    pin_hash TEXT NOT NULL,                -- scrypt / PBKDF2 ハッシュ（hex）
+    pin_salt TEXT NOT NULL,                -- ランダムソルト（16B hex）
+    pin_hash TEXT NOT NULL,                -- scrypt$16384$8$1$<hex>（フォールバック pbkdf2_sha256$600000$<hex>）
     is_active INTEGER NOT NULL DEFAULT 1,  -- 1=有効, 0=無効化（削除扱い）
     failed_attempts INTEGER NOT NULL DEFAULT 0,
     locked_until TEXT,                     -- ISO8601 (JST) または NULL
@@ -97,15 +104,19 @@ CREATE TABLE IF NOT EXISTS users (
 );
 ```
 
-#### テーブル 2：`audit_logs`（追記専用・ハッシュチェーン付き監査ログ）
+#### テーブル 2・3：`auth_terminal_state`（端末全体ロックアウト状態）・`app_settings`（アプリ永続設定）
+- `auth_terminal_state`（`id = 1` 単一行固定）：ユーザー横断の総当たり対策として端末全体の連続失敗回数・60 秒ロック期限を保持。時刻巻き戻し起因のデッドロックを防ぐため `(locked_until - now) > 65秒` は無効扱いとする。
+- `app_settings`（`key`, `value`, `updated_at`, `updated_by`）：`idle_timeout_minutes`（既定 `3`、1〜10分）、`score_threshold`（既定 `0.50`、0.10〜0.95）、`delete_usb_source`（既定 `0`）の 3 設定を永続化。
+
+#### テーブル 4：`audit_logs`（追記専用・ハッシュチェーン付き監査ログ）
 ```sql
 CREATE TABLE IF NOT EXISTS audit_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp TEXT NOT NULL,               -- ISO8601 (JST, 秒精度)
-    operator_id TEXT NOT NULL,             -- 操作者ID（システム自動処理時は "SYSTEM"）
-    operator_name TEXT NOT NULL,           -- 操作時点の表示名スナップショット
-    operator_role TEXT NOT NULL,           -- 'operator' / 'admin' / 'system'
-    action TEXT NOT NULL,                  -- 下記 4.2 のイベント種別
+    operator_id TEXT NOT NULL DEFAULT 'SYSTEM',     -- 操作者ID（システム自動処理時は "SYSTEM"）
+    operator_name TEXT NOT NULL DEFAULT 'システム', -- 操作時点の表示名スナップショット
+    operator_role TEXT NOT NULL DEFAULT 'system',   -- 'operator' / 'admin' / 'system' / 'unknown'
+    action TEXT NOT NULL,                  -- 下記 4.2 のイベント種別（全26種）
     status TEXT NOT NULL,                  -- 'PASS' / 'WARN' / 'ERROR' / 'BLOCKED' / 'INFO'
     filename TEXT NOT NULL DEFAULT '',
     input_sha256 TEXT NOT NULL DEFAULT '', -- 処理前ファイルの SHA-256
@@ -119,7 +130,12 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     prev_hash TEXT NOT NULL,               -- 直前行の entry_hash（先頭は "GENESIS"）
     entry_hash TEXT NOT NULL               -- 本行全フィールド＋prev_hash の SHA-256
 );
+CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(timestamp);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 ```
+
+#### テーブル 5：`audit_meta`（移行状態・時刻監視アンカーメタデータ）
+- `schema_migrated_at`, `legacy_db_migrated`, `legacy_db_migrated_count`, `last_clock_anomaly_signature`, `last_clock_check_at`, `last_clock_check_action`, `clock_monitor_started_at` の 7 キーを保持し、7 日ローテーションで古いログが削除されても 30 日定期点検基準および異常重複抑止を維持する。
 
 > **既存 DB からのマイグレーション方針**: 既存の `DATA/02_Processing/audit_log.db`（旧 `audit_logs` テーブル・`file_sha256` カラム等）が存在する場合は、起動時に `DATA/db/audit.db` へ安全にコピー移行した上で新カラムを追加（または既存行を `LEGACY` として引き継ぎ、以降のレコードからハッシュチェーンを開始）し、過去のログを失わないようにする。
 
@@ -162,7 +178,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 ### 4.5 監査提出用エクスポート（USB 出力）
 - 管理者が期間（例：今月・前月・今年度・任意期間・全期間）を指定し、接続中の USB の **`USB:/監査ログ_出力/`** へ以下 2 ファイルを自動出力する（同時に `AUDIT_EXPORT` を記録）。
   1. **`audit_log_YYYYMMDD_YYYYMMDD.csv`**:
-     - Excel での文字化けを防ぐ UTF-8（または指定エンコード）形式で、期間内の全監査項目（`id`, `timestamp`, `operator_id`, `operator_name`, `action`, `status`, `filename`, `input_sha256`, `output_sha256`, `dictionary_sha256`, `entity_counts_json`, `recheck_warnings_count`, `manual_edited`, `note`, `prev_hash`, `entry_hash`）を出力。
+     - Excel での文字化けを防ぐ **`UTF-8 (BOM 付き / utf-8-sig)`・改行 LF** 形式で、期間内の規定 16 カラム（`id`, `timestamp`, `operator_id`, `operator_name`, `action`, `status`, `filename`, `input_sha256`, `output_sha256`, `dictionary_sha256`, `entity_counts_json`, `recheck_warnings_count`, `manual_edited`, `note`, `prev_hash`, `entry_hash`）を出力。
   2. **`audit_verify_report_YYYYMMDD.txt`**:
      - 全件ハッシュチェーン検証結果（`PASS: 改ざん検知 0 件` / 対象レコード数 / 検証日時）
      - 保持ポリシー（標準 5 年 / 直販 7 日）および `RETENTION_PRUNE` 履歴有無
@@ -180,17 +196,19 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 #### ① 時刻異常の自動検知＆保護ガード
 - アプリ起動時およびログ書込直前に、OS の現在時刻 `T_now` と直前監査ログの最大時刻 `T_last` を比較する。
 - 以下のいずれかに該当する場合、**誤った日付で監査ログが汚染されるのを防ぐため匿名化・承認処理を一時ブロック**し、画面上部へ赤色警告を表示するとともに `CLOCK_ANOMALY` を記録する：
-  1. **時刻巻き戻し検知**: `T_now < T_last`（CMOS ボタン電池切れによる `1970-01-01` 等へのリセット、または大幅な逆行。数秒以内の微小な校正戻しは `TIME_ADJUST` 承認時のみ許容）
-  2. **異常な未来飛び検知**: `T_now > T_last + 30日`（※長期休業明けの正当な経過である場合は、管理者が時刻確認・承認を行うことで `TIME_CHECK` 記録の上、ブロック解除）
-  3. **USB 下限チェック（補助）**: 更新 USB 内の `RELEASE_INFO.txt` 作成日時より `T_now` が過去である場合も電池切れ異常として警告。
+  1. **時刻巻き戻し検知（`rollback`）**: `T_now < T_last`（許容閾値 0 秒。1 秒でも過去なら検知し、時刻校正による復旧を要求）
+  2. **異常な未来飛び検知（`future_jump`）**: `T_now > T_last + 30日`（※長期休業明けの正当な経過である場合は、管理者が時刻確認・承認を行うことで `TIME_CHECK` 記録の上、ブロック解除）
+  3. **USB／ローカル控えリリース下限チェック（`release_floor`）**: 接続中 USB の `UPDATE/RELEASE_INFO.txt`・USB 直下 `RELEASE_INFO.txt`・ローカル控え `PROJECT_ROOT/RELEASE_INFO.txt` の最新 `Built At` 日時より `T_now` が過去である場合も電池切れ異常として警告・ブロック。
+- **時刻異常時のバイパス許可 13 アクションと非信頼時刻マーカー（実装済み）**:
+  - 復旧・監査・認証を阻害しないため、`CLOCK_GUARD_BYPASS_ACTIONS` の 13 種（`CLOCK_ANOMALY`, `TIME_CHECK`, `TIME_ADJUST`, `LOGIN_OK`, `LOGIN_FAIL`, `LOGOUT`, `AUTO_LOCK`, `USER_ADD`, `USER_DISABLE`, `USER_PIN_RESET`, `AUDIT_VERIFY`, `AUDIT_EXPORT`, `RETENTION_PRUNE`）のみ異常時も記録を許可し、時刻系 3 種以外のイベントには `note` へ `clock_untrusted=1` を自動付与して信頼基準時刻 `T_last` 算出から除外する。同一異常エピソード中の `CLOCK_ANOMALY` 重複記録は `audit_meta.last_clock_anomaly_signature` で抑止する。
 
 #### ② 管理者専用のオフライン時刻校正 UI ＋ 最小権限ヘルパー
-- 業務ユーザー（`cleangate`）に汎用 `sudo` 権限を与えず、時刻設定のみを行う専用スクリプト `/usr/local/sbin/cleangate-set-time`（`timedatectl set-time` および `hwclock --systohc` を実行し、入力フォーマットを厳格検証）のみを `/etc/sudoers.d/cleangate-time` で限定許可する。
-- 管理者はスマートフォン等の正確な時計と照合し、設定画面「時刻点検・校正」から現在時刻を入力して校正できる。
+- 業務ユーザー（`cleangate`）に汎用 `sudo` 権限を与えず、時刻設定のみを行う専用スクリプト `/usr/local/sbin/cleangate-set-time`（[scripts/setup-clock-helper.sh](../scripts/setup-clock-helper.sh) で配置、`timedatectl set-time` および `hwclock --systohc` を実行し、年レンジ `2020〜2099` および暦上の実在性を厳格検証）のみを `/etc/sudoers.d/cleangate-time` で限定許可する。
+- 管理者はスマートフォン等の正確な時計と照合し、設定画面「時刻点検・校正」から現在時刻を入力＋管理者 PIN 再認証のうえ校正できる（**1 分超の巻き戻し［`> 60秒`］または 1 日超の変更［`> 86400秒`］時は変更理由の入力が必須**）。
 - 校正実行時、**変更前時刻・変更後時刻・補正差分（秒）・実施管理者 ID** を `TIME_ADJUST` として監査ログへ強制記録する。
 
 #### ③ 30 日定期点検リマインド ＋ 5 年サイクルでの電池予防交換
-- 最終の `TIME_CHECK` または `TIME_ADJUST` から **30 日以上経過**している場合、管理者ログイン時に控えめな通知バーを表示する（月次辞書 USB 取込時などに 10 秒で確認し、ズレがなければ「ズレなし確認」ボタンで `TIME_CHECK` を記録）。
+- 最終の `TIME_CHECK` または `TIME_ADJUST`（7 日ローテーションでログ削除後も `audit_meta.last_clock_check_at` / `clock_monitor_started_at` で基準保全）から **30 日以上経過**している場合、管理者ログイン時に控えめな通知バーを表示する（月次辞書 USB 取込時などに 10 秒で確認し、ズレがなければ「ズレなし確認」ボタンで `TIME_CHECK` を記録）。
 - マザーボードの CMOS ボタン電池（CR2032：寿命 3〜5 年）については、標準プランの **5 年経過後アップグレードプラン**（既存端末継続時の標準作業）または法定耐用年数（4〜5 年）での端末リプレイス時に**必ず予防交換**する運用とする。
 
 ### 5.2 上位オプション（秒単位の自動時刻同期を必須とする顧客向け）
@@ -211,14 +229,14 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 ---
 
-## 7. 段階的実装ロードマップ
+## 7. 段階的実装ステータス（全ステップ完了）
 
-| フェーズ | 実装対象 | 主な成果物 |
+| フェーズ | 実装対象 | 主な成果物・状態 |
 | :--- | :--- | :--- |
-| **Step A** | 認証・担当者管理・権限分離 | `src/auth.py`（PIN ハッシュ・ロックアウト・`users` CRUD）、入口認証画面、無操作自動ロック、権限ガード、単体テスト |
-| **Step B** | 監査ログ高度化・保持ポリシー・提出出力 | `src/audit_log.py` 刷新（新スキーマ・ハッシュチェーン・検証・5年/7日ローテーション・CSV＋検証レポート USB 出力）、`config/plan_policy.json`、既存 DB マイグレーション、単体テスト |
-| **Step C** | オフライン時刻防衛 | 時刻異常検知ガード、`TIME_CHECK` / `TIME_ADJUST` / `CLOCK_ANOMALY` 記録、30日リマインド、Ubuntu 側 `scripts/cleangate-set-time.sh` ＋ sudoers 設定、ホワイトリスト更新 |
-| **Step D** | 育成辞書 SQLite 化・エクスポート・BCP バックアップ | `src/dictionary.py` の `DATA/db/dictionary.db` 移行（既存 JSON 自動初期取込・正規化ハッシュ算出・更新辞書 USB 安全マージ）、管理者専用辞書エクスポート／マージインポート、`sqlite3.Connection.backup()` による暗号化 BCP バックアップ／復元、単体テスト |
+| **Step A** | 認証・ユーザー管理・権限分離 | ✅ 実装済：`src/auth.py`, `src/ui/auth_views.py`, `src/ui/settings_tabs/users_tab.py`, `scripts/setup-firefox-policy.sh`, `tests/test_auth.py` |
+| **Step B** | 監査ログ高度化・保持ポリシー・提出出力 | ✅ 実装済：`src/audit_log.py`, `src/audit_migration.py`, `src/audit_policy.py`, `src/audit_verify.py`, `config/plan_policy.json`, `src/ui/settings_tabs/audit_tab.py`, `tests/test_audit_log.py` |
+| **Step C** | オフライン時刻防衛 | ✅ 実装済：`src/clock_guard.py`, `scripts/cleangate-set-time.sh`, `scripts/setup-clock-helper.sh`, `src/ui/settings_tabs/clock_tab.py`, `tests/test_clock_guard.py` |
+| **Step D** | 育成辞書 SQLite 化・エクスポート・BCP バックアップ | ✅ 実装済：`src/dictionary.py`, `src/dict_transfer.py`, `src/bcp_backup.py`, `src/crypto_archive.py`, `src/ui/settings_tabs/dictionary_tab.py`, `src/ui/settings_tabs/bcp_tab.py`, `scripts/benchmark_dictionary.py`, `tests/test_dictionary_db.py`, `tests/test_dict_transfer.py`, `tests/test_bcp_backup.py` |
 
 ---
 
@@ -232,8 +250,9 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 ```text
 DATA/
 └── db/                      # 【永続管理領域】オフライン更新時も厳格保護
-    ├── audit.db             # 追記専用：users / audit_logs（ハッシュチェーン・5年/7日保持）
-    └── dictionary.db        # 育成対応：dictionary_terms / dictionary_packs（source区分・論理無効化）
+    ├── audit.db             # 追記専用：users / auth_terminal_state / app_settings / audit_logs / audit_meta
+    ├── dictionary.db        # 育成対応：dictionary_terms / dictionary_packs（source区分・論理無効化）
+    └── _pre_restore_backups/# BCP 復元前の既存 DB 自動退避領域
 ```
 
 ### 8.2 SQLite スキーマ設計（`DATA/db/dictionary.db`）
@@ -242,7 +261,7 @@ DATA/
 ```sql
 CREATE TABLE IF NOT EXISTS dictionary_terms (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    category TEXT NOT NULL,                -- 例: "地名", "駅名", "企業・団体", "医療機関", "学校", "人名・職員"
+    category TEXT NOT NULL,                -- 初期シード既定: "LOCAL_FACILITY", "LOCAL_ORG", "LOCAL_AREA"（任意カテゴリ追加可）
     term TEXT NOT NULL,                    -- 前後空白除去済みの語句
     source TEXT NOT NULL CHECK (source IN ('vendor_master', 'option_pack', 'user_custom')),
     pack_id TEXT NOT NULL DEFAULT '',      -- 取込元パックID（user_custom の場合は空文字）
@@ -275,7 +294,7 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
 ```
 
 - **既存 JSON からの自動初期マイグレーション**: 初回起動時に `DATA/db/dictionary.db` が未作成で `config/local_dictionary.json` が存在する場合、全語句を `source = 'vendor_master'`・`pack_id = 'initial_seed'`・`is_active = 1`・`added_by = 'SYSTEM'` として自動登録する（元の `config/local_dictionary.json` は削除せず初期シード兼フォールバックとして保持）。
-- **検索・検出パフォーマンス方針（`【未検証】`）**: 数千件規模（辞書カスタマイズオプション複数導入時）でも高速検出を維持するため、アプリ起動時および辞書変更・取込時に有効語句（`is_active = 1`）をメモリへ事前コンパイル展開する構成とし、大量辞書ベンチマークで実測確認する。
+- **検索・検出パフォーマンス方針（実装済み）**: 数千件規模（辞書カスタマイズオプション複数導入時）でも高速検出を維持するため、アプリ起動時および辞書変更・取込時に有効語句（`is_active = 1`）をカテゴリ別 Trie 最適化正規表現（`build_trie_regex`）へ事前コンパイル展開する構成とし、大量辞書ベンチマークスクリプト（[scripts/benchmark_dictionary.py](../scripts/benchmark_dictionary.py)）を整備済み。
 
 ### 8.3 正規化辞書ハッシュ（`dictionary_sha256`）算出規則
 - SQLite ファイル本体のバイナリハッシュは `VACUUM` や WAL チェックポイント、無効行やメモ列の編集だけで変化してしまうため、監査証跡用の `dictionary_sha256` には使用しない。
@@ -289,9 +308,9 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
    - **出力前ガード**: 「育成辞書には職員名・取引先名等の機密情報が含まれるため、組織承認済みの暗号化 USB のみを使用してください」の明示警告確認 ＋ **管理者 PIN 再認証**を必須とする。
    - **出力対象選択**: 「お客様育成辞書（`user_custom`）のみ」または「有効な全辞書（マスタ＋育成）」を選択可能。
    - **出力形式**:
-     - 棚卸し確認用 CSV（UTF-8、`category,term,source,is_active,added_by,updated_at`）
-     - 他拠点展開・再取込用 JSON（＋ 改ざん・破損検知用 `.sha256`）
-     - ※任意オプションとしてパスフレーズ付き暗号化アーカイブ出力も選択可能とする。
+     - 棚卸し確認用 CSV（Excel 文字化け防止の `UTF-8 (BOM 付き / utf-8-sig)`・LF、`category,term,source,is_active,added_by,updated_at`）
+     - 他拠点展開・再取込用 JSON（UTF-8 BOM なし ＋ 改ざん・破損検知用 `.sha256`）
+     - 任意オプション：パスフレーズ（**12〜256 文字**）付き AES-256-GCM 暗号化アーカイブ（`.cgdict` ＋ `.cgdict.sha256`）
    - 実行時に `DICT_EXPORT`（出力対象区分・件数・出力ファイル SHA-256）を監査ログへ記録する。
 2. **他拠点辞書・CSV/JSON のマージインポート**:
    - 管理者が USB 内の辞書 JSON/CSV を取り込む際、既存レコードを破壊せず新規語句のみ `source = 'user_custom'` として重複スキップ追加し、`DICT_IMPORT` を記録する。
@@ -308,14 +327,14 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
 1. **オンラインスナップショット生成（DB 破損防止）**:
    - アプリ稼働中の単純ファイルコピーは禁止し、Python 標準の **`sqlite3.Connection.backup()`** を用いて `DATA/db/audit.db` と `DATA/db/dictionary.db` のトランザクション整合性が保たれたスナップショットを取得する。
 2. **同梱ファイル構成**:
-   - `audit.db`（`users`・`audit_logs` の完全スナップショット）
-   - `dictionary.db`（`dictionary_terms`・`dictionary_packs` の完全スナップショット）
-   - `config/plan_policy.json` およびアプリ設定ファイル
-   - `backup_manifest.json`（アプリ版数、バックアップ作成日時、実行管理者 ID、各ファイルの SHA-256、スナップショット時点の `audit.db` ハッシュチェーン検証結果）
+   - `db/audit.db`（5 テーブルの完全スナップショット、WAL チェックポイント＋DELETE ジャーナル確定済）
+   - `db/dictionary.db`（2 テーブルの完全スナップショット、同上）
+   - `config/plan_policy.json` および `config/local_dictionary.json`（存在時同梱）
+   - `backup_manifest.json`（アプリ版数、バックアップ作成日時、実行管理者 ID・氏名、各ファイルの SHA-256・サイズ・件数、`dictionary_sha256`、スナップショット時点の `audit.db` ハッシュチェーン検証結果）
 3. **暗号化保護と出力形式（管理者専用）**:
-   - 管理者が入力したバックアップ用パスフレーズを用いて上記一式を**暗号化アーカイブ**（例：`cleangate_backup_YYYYMMDD_HHMMSS.cgbackup`）へ格納し、改ざん・破損検知用 `.sha256` と合わせて `USB:/バックアップ_出力/` へ出力する。
+   - 管理者が入力したバックアップ用パスフレーズ（**12〜256 文字**、`src/config.py:MIN_PASSPHRASE_LENGTH`）と KDF（`scrypt`）＋ **`AES-256-GCM`**（ヘッダ AAD 認証付き）を用いて上記一式を暗号化アーカイブ（`cleangate_backup_YYYYMMDD_HHMMSS.cgbackup`）へ格納し、改ざん・破損検知用 `.sha256` と合わせて `USB:/バックアップ_出力/` へ出力する。
    - 実行時に `BACKUP_EXPORT`（アーカイブ SHA-256・各 DB 件数）を監査ログへ記録する。
-   - **運用上のトレードオフと必須ルール**: 非暗号化 USB を誤用した場合の育成辞書・担当者ハッシュ・監査履歴流出を防止できる反面、**バックアップ用パスフレーズを紛失すると復元不能**となるため、導入時運用ガイドにてパスフレーズのオフライン厳重保管（金庫保管等）を徹底する。
+   - **運用上のトレードオフと必須ルール**: 非暗号化 USB を誤用した場合の育成辞書・ユーザーハッシュ・監査履歴流出を防止できる反面、**バックアップ用パスフレーズを紛失すると復元不能**となるため、導入時運用ガイドにてパスフレーズのオフライン厳重保管（金庫保管等）を徹底する。
 4. **代替機・新端末での復元手順**:
-   - 管理者設定画面（または初期セットアップ画面の「バックアップから復元」導線）から USB 内のバックアップアーカイブを指定する。
-   - ① `.sha256` 整合性検証 ➔ ② パスフレーズ復号 ➔ ③ `backup_manifest.json` 照合 ➔ ④ `audit.db` の全件ハッシュチェーン検証（改ざん 0 件確認）➔ ⑤ 既存ローカル DB の自動退避のうえ復元適用 ➔ ⑥ 復元完了イベント **`BACKUP_RESTORE`** を復元済み `audit.db` のハッシュチェーン末尾へ追記記録し、代替機・新端末での監査証跡の連続性を維持する。
+   - 管理者設定画面（稼働中端末：現行管理者 PIN 再認証必須）または初回セットアップ画面の「バックアップから復元」タブ（有効管理者 0 名時：バックアップ内 `audit.db` の有効管理者 ID・PIN で照合）から USB 内の `.cgbackup` を指定する。
+   - ① `.sha256` 整合性検証 ➔ ② パスフレーズ復号・展開（パストラバーサル／DoS 防御付き）➔ ③ `backup_manifest.json` 構成・SHA-256・サイズ照合 ➔ ④ 両 DB `PRAGMA integrity_check`・必須テーブル確認・`dictionary_sha256` 照合・`audit.db` 全件ハッシュチェーン検証（改ざん 0 件）・有効管理者 1 名以上確認 ➔ ⑤ 既存ローカル DB の `DATA/db/_pre_restore_backups/pre_restore_YYYYMMDD_HHMMSS/` への自動退避のうえ復元適用（**既存 `config/plan_policy.json` は契約保持期間改ざん防止のため上書きせず保護**、未存在時のみ配置）➔ ⑥ 復元完了イベント **`BACKUP_RESTORE`** を復元済み `audit.db` のハッシュチェーン末尾へ追記記録し事後検証（異常時は退避領域から自動ロールバック）。
