@@ -210,6 +210,9 @@ $sizeKB = [math]::Round($item.Length / 1KB, 1)
 $headShort = (git -C $RepoRoot log -1 --oneline)
 $headFull = (git -C $RepoRoot rev-parse HEAD)
 $builtAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss zzz")
+$configHeadText = (git -C $RepoRoot show "HEAD:src/config.py") -join "`n"
+$appVersion = if ($configHeadText -match 'APP_VERSION\s*=\s*"([^"]+)"') { $Matches[1] } else { "unknown" }
+$appBuildNumber = if ($configHeadText -match 'APP_BUILD_NUMBER\s*=\s*"([^"]+)"') { $Matches[1] } else { "unknown" }
 
 # sha256sum -c 互換形式（スペース2つ + LF）
 [System.IO.File]::WriteAllText($shaPath, "$hash  $archiveName`n", $utf8NoBom)
@@ -228,6 +231,8 @@ $fileCount = @($archiveEntries).Count
 $infoLines = @(
     "AI CleanGate Release Archive Info",
     "==================================",
+    "Version  : $appVersion",
+    "Build No : $appBuildNumber",
     "Built At : $builtAt",
     "Mode     : $packageMode",
     "HEAD     : $headFull",
@@ -243,6 +248,7 @@ $infoLines = @(
 Write-Host ""
 Write-Host "[完了] USB 配布アーカイブを作成しました！" -ForegroundColor Green
 Write-Host "  出力先   : $updateDir"
+Write-Host "  Version  : $appVersion (Build $appBuildNumber)"
 Write-Host "  モード   : $packageMode ($fileCount ファイル)"
 Write-Host "  サイズ   : $sizeKB KB ($($item.Length) bytes)"
 Write-Host "  HEAD     : $headShort"

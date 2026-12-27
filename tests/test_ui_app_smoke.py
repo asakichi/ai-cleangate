@@ -30,7 +30,7 @@ ui_session.LOCAL_RELEASE_INFO_PATH = None
 from streamlit.testing.v1 import AppTest
 from src.audit_log import AuditLogger
 from src.auth import AuthStore
-from src.config import AUDIT_DB_PATH
+from src.config import AUDIT_DB_PATH, format_app_version
 
 at = AppTest.from_file(str(project_root / "app.py"), default_timeout=60)
 
@@ -39,6 +39,8 @@ at.run(timeout=60)
 assert not at.exception, f"Initial render failed: {at.exception}"
 assert at.session_state["auth_user"] is None
 assert len(at.text_input) >= 4
+expected_ver = format_app_version()
+assert any(expected_ver in m.value for m in at.markdown), f"Footer version missing: {expected_ver}"
 
 # 初回管理者登録フォーム入力・送信
 at.text_input[0].input("admin01")
@@ -56,6 +58,7 @@ assert at.button(key="header_logout_btn") is not None
 assert at.button(key="header_logout_btn").label == "ログアウト"
 assert at.button(key="open_settings_btn") is not None
 assert at.button(key="open_settings_btn").label == "⚙️ 設定"
+assert any(expected_ver in m.value for m in at.markdown), f"Main footer version missing: {expected_ver}"
 
 # 3. 設定ダイアログを開いて 6 タブが例外なく描画され、時刻点検メモ（text_area）と時・分・秒数値入力が動作すること
 at.button(key="open_settings_btn").click()

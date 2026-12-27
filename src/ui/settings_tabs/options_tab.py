@@ -9,10 +9,10 @@ import streamlit as st
 from src.audit_log import AuditLogger, ClockAnomalyError
 from src.auth import AppSettings, AuthStore, AuthUser, has_permission
 from src.config import (
-    APP_VERSION,
     IDLE_TIMEOUT_MAX_MINUTES,
     IDLE_TIMEOUT_MIN_MINUTES,
     find_usb_mounts,
+    format_app_version,
     get_build_timestamp,
 )
 from src.network_status import NetworkStatus
@@ -131,4 +131,4 @@ def render_admin_options_tab(
         st.caption("隔離されたファイルはありません。")
 
     st.divider()
-    st.caption(f"Version: {APP_VERSION} ｜ Build: {get_build_timestamp()} ｜ Output: UTF-8 (LF)")
+    st.caption(f"{format_app_version()} ｜ Built At: {get_build_timestamp()} ｜ Output: UTF-8 (LF)")

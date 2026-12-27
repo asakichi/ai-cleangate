@@ -9,7 +9,7 @@ import streamlit as st
 
 from src.audit_log import ClockAnomalyError
 from src.common import JST
-from src.config import ensure_data_dirs
+from src.config import ensure_data_dirs, format_app_version
 from src.network_status import check_network_status
 from src.pipeline import (
     find_other_pending_owner,
@@ -44,7 +44,7 @@ from src.ui.workspace_views import (
     render_list_screen,
     render_top_bar,
 )
-from src.ui_components import MINIMAL_CSS, render_clock_anomaly_banner, resolve_page_icon
+from src.ui_components import MINIMAL_CSS, render_app_footer, render_clock_anomaly_banner, resolve_page_icon
 
 # 既存テスト（tests/test_clock_guard.py）互換エイリアス
 _resolve_safe_clock_input_date = resolve_safe_clock_input_date
@@ -97,9 +97,11 @@ def main() -> None:
     # 3. 初回セットアップ / 入口認証ゲート（時刻異常時も管理者ログイン・校正のため許可）
     if not auth_store.has_any_active_admin():
         render_initial_setup_screen(auth_store, logger)
+        st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
     if current_user is None:
         render_login_screen(auth_store, logger)
+        st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
 
     idle_lock_watcher(app_settings.idle_timeout_minutes)
@@ -111,6 +113,7 @@ def main() -> None:
             show_settings_dialog(
                 anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
             )
+        st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
 
     # 3.6 30 日定期点検リマインド（管理者ログイン時）
@@ -122,6 +125,7 @@ def main() -> None:
     other_owner = find_other_pending_owner(current_user.operator_id) if pending_items else None
     if other_owner is not None:
         render_other_pending_guard_screen(other_owner[0], other_owner[1], pending_items, logger, current_user)
+        st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
 
     # 5. ローカル 01_RawData に未処理ファイルが残っていた場合は認証済み担当者の作業として引き継ぐ
@@ -162,6 +166,8 @@ def main() -> None:
         show_settings_dialog(
             anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
         )
+
+    st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
 
 
 if __name__ == "__main__":

@@ -895,3 +895,14 @@ textarea {
     overflow: hidden;
     border: 1px solid var(--cg-border);
 }
+/* アプリ画面下部バージョン・ビルド番号フッター */
+.cg-app-footer {
+    margin-top: 28px;
+    padding: 10px 0 4px 0;
+    border-top: 1px solid var(--cg-border);
+    text-align: center;
+    font-size: 0.78rem;
+    color: var(--cg-ink-muted);
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+}

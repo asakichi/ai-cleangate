@@ -178,7 +178,7 @@ fi
 echo ""
 echo "[完了] 最新コードへのインストール・更新が完了しました！"
 if [ -f "$ARCHIVE_DIR/RELEASE_INFO.txt" ]; then
-  grep -E "^(Mode|Summary|SHA-256|Files)" "$ARCHIVE_DIR/RELEASE_INFO.txt" | sed 's/^/  /' || true
+  grep -E "^(Version|Build No|Mode|Summary|SHA-256|Files)" "$ARCHIVE_DIR/RELEASE_INFO.txt" | sed 's/^/  /' || true
 fi
 
 if [ -d "$HOME/ai-cleangate-repo" ]; then

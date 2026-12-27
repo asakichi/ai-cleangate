@@ -7,9 +7,11 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-APP_VERSION = "0.5.0-mvp"
-BUILD_TIMESTAMP = "2026-12-12 21:30 JST"
+APP_VERSION = "1.01"
+APP_BUILD_NUMBER = "2026122701"
+BUILD_TIMESTAMP = "2026-12-27 22:38 JST"
 _BUILD_AT_LINE_RE = re.compile(r"^\s*Built\s+At\s*:\s*(.+?)\s*$", re.IGNORECASE)
+_BUILD_NO_LINE_RE = re.compile(r"^\s*Build\s+No\s*:\s*([0-9]{10})\s*$", re.IGNORECASE)
 
 # プロジェクトルート（src/ の親ディレクトリ）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -136,6 +138,25 @@ def get_build_timestamp(release_info_path: Path = LOCAL_RELEASE_INFO_PATH) -> st
         except OSError:
             pass
     return BUILD_TIMESTAMP
+
+
+def get_build_number(release_info_path: Path = LOCAL_RELEASE_INFO_PATH) -> str:
+    """ローカル控え RELEASE_INFO.txt の Build No（YYYYMMDD+2桁）を動的取得し、未存在時は APP_BUILD_NUMBER を返す."""
+    path = Path(release_info_path)
+    if path.is_file():
+        try:
+            for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                m = _BUILD_NO_LINE_RE.match(line)
+                if m and m.group(1).strip():
+                    return m.group(1).strip()
+        except OSError:
+            pass
+    return APP_BUILD_NUMBER
+
+
+def format_app_version(release_info_path: Path = LOCAL_RELEASE_INFO_PATH) -> str:
+    """アプリケーションのバージョン＋ビルド番号表記（例: Version 1.01 (Build 2026122701)）を返す."""
+    return f"Version {APP_VERSION} (Build {get_build_number(release_info_path)})"
 
 
 def ensure_data_dirs() -> None:

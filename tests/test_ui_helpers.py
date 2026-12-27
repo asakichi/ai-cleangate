@@ -15,7 +15,14 @@ import src.audit_policy as audit_policy_mod
 import src.audit_verify as audit_verify_mod
 from src.auth import AuthUser
 from src.clock_guard import ClockStatus, ReleaseFloorInfo
-from src.config import BUILD_TIMESTAMP, get_build_timestamp
+from src.config import (
+    APP_BUILD_NUMBER,
+    APP_VERSION,
+    BUILD_TIMESTAMP,
+    format_app_version,
+    get_build_number,
+    get_build_timestamp,
+)
 import src.ui.helpers as ui_helpers_mod
 from src.ui.helpers import (
     NARROW_FIELD_COLUMNS,
@@ -322,3 +329,67 @@ def test_official_brand_logo_assets_and_rendering(tmp_path: Path) -> None:
     assert b"\r\n" not in desktop_raw
     desktop_text = desktop_raw.decode("utf-8")
     assert "Icon=/home/$USER/ai-cleangate/assets/brand/cleangate-app-icon-green-256.png" in desktop_text
+
+
+def test_app_version_build_number_and_bump_script(tmp_path: Path) -> None:
+    """Version 1.01・ビルド番号（YYYYMMDD+2桁）・RELEASE_INFO連動・自動カウントアップを検証."""
+    import importlib.util
+    import re
+    from src.ui_components import render_app_footer
+
+    assert re.fullmatch(r"[0-9]+\.[0-9]{2}", APP_VERSION)
+    assert tuple(int(p) for p in APP_VERSION.split(".")) >= (1, 1)
+    assert re.fullmatch(r"[0-9]{10}", APP_BUILD_NUMBER)
+
+    # RELEASE_INFO.txt 未存在・破損時は APP_BUILD_NUMBER にフォールバック、正常時は Build No を優先
+    assert get_build_number(tmp_path / "missing.txt") == APP_BUILD_NUMBER
+    assert format_app_version(tmp_path / "missing.txt") == f"Version {APP_VERSION} (Build {APP_BUILD_NUMBER})"
+
+    rel_file = tmp_path / "RELEASE_INFO.txt"
+    rel_file.write_text("Version  : 1.01\nBuild No : 2026122803\n", encoding="utf-8")
+    assert get_build_number(rel_file) == "2026122803"
+    assert format_app_version(rel_file) == f"Version {APP_VERSION} (Build 2026122803)"
+
+    bad_rel = tmp_path / "BAD_INFO.txt"
+    bad_rel.write_text("Build No : invalid\n", encoding="utf-8")
+    assert get_build_number(bad_rel) == APP_BUILD_NUMBER
+
+    footer_html = render_app_footer(format_app_version(tmp_path / "missing.txt"))
+    assert "cg-app-footer" in footer_html
+    assert f"Version {APP_VERSION} (Build {APP_BUILD_NUMBER})" in footer_html
+
+    # 開発リポジトリのみ scripts/bump_version.py のカウントアップ挙動を検証
+    root = Path(__file__).resolve().parent.parent
+    bump_path = root / "scripts" / "bump_version.py"
+    if bump_path.is_file():
+        spec = importlib.util.spec_from_file_location("bump_version_mod", bump_path)
+        assert spec is not None and spec.loader is not None
+        bump_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bump_mod)
+
+        assert bump_mod.bump_version_str("1.01") == "1.02"
+        assert bump_mod.bump_version_str("1.99") == "2.00"
+        assert bump_mod.bump_build_number("2026122701", "20261227") == "2026122702"
+        assert bump_mod.bump_build_number("2026122709", "20261228") == "2026122801"
+
+        tmp_cfg = tmp_path / "config.py"
+        tmp_cfg.write_text(
+            'APP_VERSION = "1.01"\nAPP_BUILD_NUMBER = "2026122701"\nBUILD_TIMESTAMP = "2026-12-27 22:38 JST"\n',
+            encoding="utf-8",
+        )
+        # dry-run はファイルを変更しない
+        old_v, new_v, old_b, new_b = bump_mod.bump_config_file(tmp_cfg, date_yyyymmdd="20261227", dry_run=True)
+        assert (old_v, new_v, old_b, new_b) == ("1.01", "1.02", "2026122701", "2026122702")
+        assert 'APP_VERSION = "1.01"' in tmp_cfg.read_text(encoding="utf-8")
+
+        # 同日更新: 1.01 -> 1.02, 2026122701 -> 2026122702
+        bump_mod.bump_config_file(tmp_cfg, date_yyyymmdd="20261227", dry_run=False)
+        txt1 = tmp_cfg.read_text(encoding="utf-8")
+        assert 'APP_VERSION = "1.02"' in txt1
+        assert 'APP_BUILD_NUMBER = "2026122702"' in txt1
+
+        # 翌日更新: 1.02 -> 1.03, 2026122702 -> 2026122801
+        bump_mod.bump_config_file(tmp_cfg, date_yyyymmdd="20261228", dry_run=False)
+        txt2 = tmp_cfg.read_text(encoding="utf-8")
+        assert 'APP_VERSION = "1.03"' in txt2
+        assert 'APP_BUILD_NUMBER = "2026122801"' in txt2

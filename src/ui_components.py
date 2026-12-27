@@ -435,6 +435,11 @@ def render_auth_hero(title: str, subtitle: str) -> str:
     )
 
 
+def render_app_footer(version_label: str) -> str:
+    """画面下部の控えめなバージョン・ビルド番号フッター HTML を返す."""
+    return f'<div class="cg-app-footer">AI CleanGate {html.escape(version_label)}</div>'
+
+
 def render_pending_owner_guard_card(
     prev_owner_name: str,
     prev_owner_id: str,
