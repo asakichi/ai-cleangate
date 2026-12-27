@@ -393,3 +393,30 @@ def test_app_version_build_number_and_bump_script(tmp_path: Path) -> None:
         txt2 = tmp_cfg.read_text(encoding="utf-8")
         assert 'APP_VERSION = "1.03"' in txt2
         assert 'APP_BUILD_NUMBER = "2026122801"' in txt2
+
+
+def test_powershell_scripts_dual_compatible_5x_and_7x() -> None:
+    """PowerShell スクリプトとバッチランチャーが PowerShell 5.1 / 7.x 両対応の要件を満たすこと."""
+    root = Path(__file__).resolve().parent.parent
+    bundle_ps1 = root / "scripts" / "cleangate-bundle.ps1"
+    bundle_bat = root / "cleangate-bundle.bat"
+    if not bundle_ps1.is_file():
+        return
+
+    # 1. 日本語を含む .ps1 が PowerShell 5.1 でも文字化けしない UTF-8 BOM 付きであること
+    raw = bundle_ps1.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), "cleangate-bundle.ps1 must keep UTF-8 BOM for PowerShell 5.1"
+    text = raw.decode("utf-8-sig")
+
+    # 2. PowerShell 5.1 / 7.x 両対応の必須ガードが入っていること
+    assert "#Requires -Version 5.1" in text
+    assert "PSNativeCommandUseErrorActionPreference" in text
+    assert "[System.IO.DriveInfo]::GetDrives()" in text
+    assert "Get-Volume" not in text
+    assert "[System.Globalization.CultureInfo]::InvariantCulture" in text
+
+    # 3. ランチャー bat が pwsh (7.x) と powershell (5.1) の両方をサポートしていること
+    if bundle_bat.is_file():
+        bat_text = bundle_bat.read_text(encoding="ascii")
+        assert "pwsh" in bat_text
+        assert "powershell" in bat_text

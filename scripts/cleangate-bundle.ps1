@@ -1,12 +1,14 @@
 ﻿<#
 .SYNOPSIS
-    AI CleanGate 評価機・本番機（Ubuntu）向け ホワイトリスト配布アーカイブ作成スクリプト
+    AI CleanGate 評価機・本番機（Ubuntu）向け ホワイトリスト配布アーカイブ作成スクリプト（PowerShell 5.1 / 7.x 両対応）
 .EXAMPLE
     .\cleangate-bundle.bat
     .\cleangate-bundle.bat E
     .\cleangate-bundle.bat -WithBenchmarks
     .\cleangate-bundle.bat E -WithBenchmarks
+    pwsh -NoProfile -File .\scripts\cleangate-bundle.ps1 -OutDir .\out -Force
 #>
+#Requires -Version 5.1
 param(
     [Parameter(Position = 0)]
     [string]$Drive = "",
@@ -18,7 +20,38 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+# PowerShell 7.3+ でネイティブコマンドの非 0 終了が即時例外化しないよう抑制し、$LASTEXITCODE で統一判定する
+if (Test-Path -LiteralPath Variable:PSNativeCommandUseErrorActionPreference) {
+    $PSNativeCommandUseErrorActionPreference = $false
+}
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+try { [Console]::OutputEncoding = $utf8NoBom } catch { }
+$OutputEncoding = $utf8NoBom
+
+function Get-RemovableUsbVolumes {
+    <#
+    .SYNOPSIS
+        PowerShell 5.1 (.NET Framework) / 7.x (.NET) 共通でリムーバブル USB ドライブ一覧を取得する。
+    #>
+    $results = @()
+    foreach ($d in [System.IO.DriveInfo]::GetDrives()) {
+        if ($d.DriveType -ne [System.IO.DriveType]::Removable) { continue }
+        if (-not $d.IsReady) { continue }
+        if ([string]::IsNullOrWhiteSpace($d.Name)) { continue }
+        $letter = $d.Name.Substring(0, 1).ToUpperInvariant()
+        $label = ""
+        $fs = ""
+        try { $label = [string]$d.VolumeLabel } catch { }
+        try { $fs = [string]$d.DriveFormat } catch { }
+        $results += [PSCustomObject]@{
+            DriveLetter     = $letter
+            FileSystemLabel = $label
+            FileSystem      = $fs
+        }
+    }
+    return @($results | Sort-Object DriveLetter)
+}
 
 if ($Help -or $Drive -in @("-h", "--help", "/?")) {
     Write-Host "=================================================================="
@@ -33,13 +66,26 @@ if ($Help -or $Drive -in @("-h", "--help", "/?")) {
     exit 0
 }
 
-$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+$runtimeEdition = if ($PSVersionTable.PSEdition) { $PSVersionTable.PSEdition } else { "Desktop" }
 
 Write-Host "=== AI CleanGate 配布アーカイブ作成（ホワイトリスト方式） ===" -ForegroundColor Cyan
 Write-Host "リポジトリ: $RepoRoot"
+Write-Host "実行環境  : PowerShell $($PSVersionTable.PSVersion) ($runtimeEdition)"
+
+foreach ($cmdName in @("git", "tar")) {
+    if (-not (Get-Command -Name $cmdName -ErrorAction SilentlyContinue)) {
+        Write-Host "[ERROR] 必要なコマンド '$cmdName' が見つかりません。PATH を確認してください。" -ForegroundColor Red
+        exit 1
+    }
+}
 
 # 1. 未コミット変更の確認（git archive は HEAD のコミット済み内容のみ固めるため注意喚起）
-$dirty = git -C $RepoRoot status --porcelain
+$dirty = @(& git -C $RepoRoot status --porcelain)
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[ERROR] git status の実行に失敗しました。" -ForegroundColor Red
+    exit $LASTEXITCODE
+}
 if ($dirty -and -not $Force) {
     Write-Host ""
     Write-Host "[注意] 未コミットの変更／未追跡ファイルがあります（アーカイブには HEAD のコミット済み内容のみ含まれます）:" -ForegroundColor Yellow
@@ -69,11 +115,7 @@ if ($OutDir) {
             $null = Read-Host "USB メモリを挿入したら Enter キーを押してください（中止は Ctrl+C）"
         }
     } else {
-        $usbVolumes = @(
-            Get-Volume |
-                Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter -and (Test-Path "$($_.DriveLetter):\") } |
-                Sort-Object DriveLetter
-        )
+        $usbVolumes = @(Get-RemovableUsbVolumes)
         while ($usbVolumes.Count -eq 0) {
             if ($NoWait) {
                 Write-Host "[ERROR] リムーバブル USB ドライブが検出されませんでした。" -ForegroundColor Red
@@ -83,11 +125,7 @@ if ($OutDir) {
             Write-Host ""
             Write-Host "[待機中] USB メモリが挿入されていません。" -ForegroundColor Yellow
             $null = Read-Host "USB メモリを挿入したら Enter キーを押してください（中止は Ctrl+C）"
-            $usbVolumes = @(
-                Get-Volume |
-                    Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter -and (Test-Path "$($_.DriveLetter):\") } |
-                    Sort-Object DriveLetter
-            )
+            $usbVolumes = @(Get-RemovableUsbVolumes)
         }
         if ($usbVolumes.Count -eq 1) {
             $v = $usbVolumes[0]
@@ -113,7 +151,8 @@ if ($OutDir) {
     $updateDir = "${targetLetter}:\UPDATE"
 }
 
-New-Item -ItemType Directory -Force -Path $updateDir | Out-Null
+$createdDir = New-Item -ItemType Directory -Force -Path $updateDir
+$updateDir = (Resolve-Path -LiteralPath $createdDir.FullName).Path
 
 # 3. 配布ホワイトリスト（営業資料・スクショ・テンプレート・開発用スクリプトを完全除外）
 $releasePaths = @(
@@ -174,11 +213,17 @@ if ($WithBenchmarks) {
 
 # HEAD に全ホワイトリスト項目が存在するか事前検証
 $missing = @()
-foreach ($p in $releasePaths) {
-    $null = git -C $RepoRoot cat-file -e "HEAD:$p" 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        $missing += $p
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    foreach ($p in $releasePaths) {
+        $null = & git -C $RepoRoot cat-file -e "HEAD:$p" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            $missing += $p
+        }
     }
+} finally {
+    $ErrorActionPreference = $prevEap
 }
 if ($missing.Count -gt 0) {
     Write-Host "[ERROR] HEAD に存在しないホワイトリスト項目があります:" -ForegroundColor Red
@@ -203,14 +248,24 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # 5. SHA-256 チェックサム・インストーラ本体・リリース情報を UTF-8(BOMなし)/LF で出力
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$item = Get-Item $archivePath
-$hash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLower()
+$item = Get-Item -LiteralPath $archivePath
+$hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
 $sizeKB = [math]::Round($item.Length / 1KB, 1)
-$headShort = (git -C $RepoRoot log -1 --oneline)
-$headFull = (git -C $RepoRoot rev-parse HEAD)
-$builtAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss zzz")
-$configHeadText = (git -C $RepoRoot show "HEAD:src/config.py") -join "`n"
+$headShort = [string]((& git -C $RepoRoot -c i18n.logOutputEncoding=utf-8 log -1 --oneline) -join " ").Trim()
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[ERROR] git log の取得に失敗しました。" -ForegroundColor Red
+    exit $LASTEXITCODE
+}
+$headFull = [string]((& git -C $RepoRoot rev-parse HEAD) -join "").Trim()
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[ERROR] git rev-parse の取得に失敗しました。" -ForegroundColor Red
+    exit $LASTEXITCODE
+}
+$builtAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss zzz", [System.Globalization.CultureInfo]::InvariantCulture)
+$configHeadText = (& git -C $RepoRoot show "HEAD:src/config.py") -join "`n"
+if ($LASTEXITCODE -ne 0) {
+    $configHeadText = ""
+}
 $appVersion = if ($configHeadText -match 'APP_VERSION\s*=\s*"([^"]+)"') { $Matches[1] } else { "unknown" }
 $appBuildNumber = if ($configHeadText -match 'APP_BUILD_NUMBER\s*=\s*"([^"]+)"') { $Matches[1] } else { "unknown" }
 
@@ -219,14 +274,18 @@ $appBuildNumber = if ($configHeadText -match 'APP_BUILD_NUMBER\s*=\s*"([^"]+)"')
 
 # 初回導入／旧方式からの移行用にアーカイブ内の cleangate-install.sh をバイナリ無変換で UPDATE 直下へ同梱
 & tar -xzf $archivePath -C $updateDir cleangate-install.sh
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path $installerPath)) {
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installerPath)) {
     Write-Host "[ERROR] アーカイブからの cleangate-install.sh 抽出に失敗しました。" -ForegroundColor Red
     exit 1
 }
 
 # アーカイブ同梱ファイル一覧を tar -tzf で取得
-$archiveEntries = & tar -tzf $archivePath | Where-Object { -not $_.EndsWith("/") }
-$fileCount = @($archiveEntries).Count
+$archiveEntries = @(& tar -tzf $archivePath | Where-Object { $_ -and -not $_.EndsWith("/") })
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[ERROR] アーカイブ一覧の取得（tar -tzf）に失敗しました。" -ForegroundColor Red
+    exit $LASTEXITCODE
+}
+$fileCount = $archiveEntries.Count
 
 $infoLines = @(
     "AI CleanGate Release Archive Info",

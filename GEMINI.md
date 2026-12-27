@@ -18,4 +18,5 @@
 ## 配布スクリプト・改行コード規律
 
 - シェルスクリプト（`cleangate-install.sh`, `scripts/*.sh`）および `.desktop` ファイルは **UTF-8（BOM なし）・LF 改行** を厳守する。
+- PowerShell スクリプト（`scripts/*.ps1`）は **Windows PowerShell 5.1 と PowerShell 7.x の両対応**（`#Requires -Version 5.1`、`PSNativeCommandUseErrorActionPreference` 制御、`.NET` BCL ベース実装、日本語リテラル保護のため **UTF-8 BOM 付き**）を厳守し、ランチャー（`cleangate-bundle.bat`）は `pwsh`（7.x）優先・`powershell`（5.1）フォールバックとする。
 - UI 上で禁止用語「エアギャップ」は使用せず、平易な日本語（「外部通信 遮断中」等）を使用する。
