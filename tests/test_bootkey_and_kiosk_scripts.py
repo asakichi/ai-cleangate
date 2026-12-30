@@ -104,17 +104,23 @@ def test_bootkey_script_safety_invariants_and_dual_backend_support() -> None:
     assert 'ENV{ID_FS_LABEL}=="${BOOTKEY_LABEL}", ENV{UDISKS_IGNORE}="1"' in text
     assert "/etc/udev/rules.d/99-cleangate-bootkey.rules" in text
 
-    # dracut (Ubuntu 26.04 標準想定) と initramfs-tools (フォールバック keyscript) の両対応
+    # dracut (Ubuntu 26.04 標準想定：有効カーネル限定再生成) と initramfs-tools (フォールバック keyscript) の両対応
     assert "/etc/dracut.conf.d/90-cleangate-bootkey.conf" in text
     assert "usb_storage" in text and "uas" in text and "ext4" in text
-    assert "dracut --force --regenerate-all" in text
+    assert "dracut --force --regenerate-all" not in text
+    assert "list_valid_dracut_kernels" in text
+    assert 'dracut --force "/boot/initrd.img-${kver}" "$kver"' in text
     assert "CRYPTTAB_TRIED" in text
     assert "/lib/cryptsetup/askpass" in text
     assert "update-initramfs -u -k all" in text
 
-    # 初期バックアップとロールバック
+    # 初期バックアップの標準出力汚染防止（案内は >&2）、ロールバック、sync、--new-key-slot 自動判定
     assert "/etc/cleangate/backups/crypttab.orig" in text
+    assert '初期バックアップを保存しました: $CRYPTTAB_ORIG_BACKUP" >&2' in text
+    assert "rollback_crypttab_and_initramfs" in text
     assert "rebuild_initramfs_or_rollback" in text
+    assert "cmd_sync()" in text
+    assert "--new-key-slot" in text
 
 
 def test_bootkey_embedded_python_luks_slots_usb_filter_crypttab_and_ledger(tmp_path: Path) -> None:
@@ -282,6 +288,66 @@ Tokens:
     assert ledger_data["slots"]["1"]["status"] == "revoked"
     assert ledger_data["slots"]["1"]["revoked_at"] != ""
     assert "key_bytes" not in json.dumps(ledger_data)
+
+    # 6. dracut 対象カーネル抽出（旧カーネル残骸 7.0.0-30-generic を自動スキップし稼働カーネルを先頭化）
+    kver_code = _extract_python_heredoc(text, "list_valid_dracut_kernels")
+    fake_boot = tmp_path / "boot"
+    fake_mods = tmp_path / "modules"
+    fake_boot.mkdir()
+    fake_mods.mkdir()
+    (fake_mods / "7.0.0-30-generic").mkdir()  # 残骸：vmlinuz・modules.dep ともに不在
+    (fake_mods / "7.0.0-48-generic").mkdir()
+    (fake_mods / "7.0.0-48-generic" / "modules.dep").write_text("", encoding="utf-8")
+    (fake_boot / "vmlinuz-7.0.0-48-generic").write_bytes(b"fake")
+    (fake_mods / "7.0.0-56-generic").mkdir()
+    (fake_mods / "7.0.0-56-generic" / "modules.dep").write_text("", encoding="utf-8")
+    (fake_boot / "vmlinuz-7.0.0-56-generic").write_bytes(b"fake")
+
+    p_kver = subprocess.run(
+        [sys.executable, "-c", kver_code, str(fake_boot), str(fake_mods), "7.0.0-56-generic"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert p_kver.stdout.splitlines() == ["7.0.0-56-generic", "7.0.0-48-generic"]
+    assert "7.0.0-30-generic" in p_kver.stderr
+
+    # 7. 接続中 CG_BOOTKEY USB のメタデータ抽出（sync 台帳補完用・読み取り専用）
+    usb_meta_code = _extract_python_heredoc(text, "detect_connected_bootkey_usb_meta")
+    fake_lsblk_bootkey = json.dumps(
+        {
+            "blockdevices": [
+                {
+                    "name": "sda",
+                    "path": "/dev/sda",
+                    "type": "disk",
+                    "label": None,
+                    "vendor": "KIOXIA",
+                    "model": "TransMemory",
+                    "serial": "KIOX1234",
+                    "children": [
+                        {
+                            "name": "sda1",
+                            "path": "/dev/sda1",
+                            "type": "part",
+                            "label": "CG_BOOTKEY",
+                            "vendor": None,
+                            "model": None,
+                            "serial": None,
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+    p_meta = subprocess.run(
+        [sys.executable, "-c", usb_meta_code, fake_lsblk_bootkey, "CG_BOOTKEY"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert p_meta.stdout.strip() == "KIOXIA\tTransMemory\tKIOX1234"
 
 
 def test_kiosk_autologin_gdm_conf_and_autostart_invariants(tmp_path: Path) -> None:

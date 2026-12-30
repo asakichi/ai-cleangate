@@ -9,6 +9,7 @@
 #   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh status
 #   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh enroll --role primary [--memo "赤USB-1号"] [--slot N] [--target <cryptname>]
 #   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh enroll --role spare   [--memo "金庫予備"]  [--slot N] [--target <cryptname>]
+#   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh sync   [--slot N] [--role primary|spare] [--memo "メモ"] [--target <cryptname>]
 #   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh revoke <slot_number> [--target <cryptname>]
 #   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh disable [--target <cryptname>]
 
@@ -39,6 +40,9 @@ AI CleanGate 起動鍵 USB 管理ツール (cleangate-bootkey.sh)
   sudo bash scripts/cleangate-bootkey.sh enroll --role primary|spare [--memo "<メモ>"] [--slot <1-7>] [--target <name>]
       市販 USB を ext4 (LABEL=CG_BOOTKEY) で初期化し、固有ランダム鍵を LUKS 空きスロットへ登録
       あわせて udev 非表示化 (UDISKS_IGNORE=1) および自動復号＋フォールバック設定を反映
+
+  sudo bash scripts/cleangate-bootkey.sh sync [--slot <1-7>] [--role primary|spare] [--memo "<メモ>"] [--target <name>]
+      登録済み USB を消去せず、udev・/etc/crypttab・initramfs（有効カーネル限定）を再適用し管理台帳を補完
 
   sudo bash scripts/cleangate-bootkey.sh revoke <slot_number> [--target <name>]
       紛失した起動鍵 USB の LUKS キースロットのみを無効化（スロット 0 は永久保護・削除不可）
@@ -249,12 +253,12 @@ backup_crypttab_once_and_stamped() {
   if [ ! -f "$CRYPTTAB_ORIG_BACKUP" ]; then
     cp -p "$CRYPTTAB_PATH" "$CRYPTTAB_ORIG_BACKUP"
     chmod 0600 "$CRYPTTAB_ORIG_BACKUP"
-    echo "      初期バックアップを保存しました: $CRYPTTAB_ORIG_BACKUP"
+    echo "      初期バックアップを保存しました: $CRYPTTAB_ORIG_BACKUP" >&2
   fi
   local stamped="$BACKUP_DIR/crypttab.$(date +%Y%m%d_%H%M%S).bak"
   cp -p "$CRYPTTAB_PATH" "$stamped"
   chmod 0600 "$stamped"
-  echo "$stamped"
+  printf '%s\n' "$stamped"
 }
 
 write_udev_rule() {
@@ -437,30 +441,199 @@ with open(crypttab_path, "w", encoding="utf-8", newline="\n") as fh:
 PYEOF
 }
 
+list_valid_dracut_kernels() {
+  local boot_dir="${1:-/boot}"
+  local modules_dir="${2:-}"
+  local running_kver="${3:-$(uname -r)}"
+  if [ -z "$modules_dir" ]; then
+    if [ -d /usr/lib/modules ]; then
+      modules_dir="/usr/lib/modules"
+    else
+      modules_dir="/lib/modules"
+    fi
+  fi
+  python3 - "$boot_dir" "$modules_dir" "$running_kver" << 'PYEOF'
+import os
+import sys
+
+boot_dir, modules_dir, running_kver = sys.argv[1:4]
+if not os.path.isdir(modules_dir):
+    sys.exit(0)
+
+valid = []
+for name in sorted(os.listdir(modules_dir)):
+    mod_path = os.path.join(modules_dir, name)
+    if not os.path.isdir(mod_path):
+        continue
+    vmlinuz = os.path.join(boot_dir, f"vmlinuz-{name}")
+    mod_dep = os.path.join(mod_path, "modules.dep")
+    if os.path.isfile(vmlinuz) and os.path.isfile(mod_dep):
+        valid.append(name)
+    else:
+        reasons = []
+        if not os.path.isfile(vmlinuz):
+            reasons.append(f"vmlinuz-{name} 不在")
+        if not os.path.isfile(mod_dep):
+            reasons.append("modules.dep 不在")
+        sys.stderr.write(
+            f"[WARN] 不完全な旧カーネルモジュール残骸をスキップします: {name} ({', '.join(reasons)})\n"
+        )
+
+ordered = []
+if running_kver and running_kver in valid:
+    ordered.append(running_kver)
+for kver in valid:
+    if kver not in ordered:
+        ordered.append(kver)
+
+for kver in ordered:
+    print(kver)
+PYEOF
+}
+
+rollback_crypttab_and_initramfs() {
+  local backend="$1"
+  local rollback_backup="$2"
+  local remove_conf="${3:-yes}"
+
+  if [ -n "$rollback_backup" ] && [ -f "$rollback_backup" ]; then
+    cp -p "$rollback_backup" "$CRYPTTAB_PATH" || true
+  elif [ -f "$CRYPTTAB_ORIG_BACKUP" ]; then
+    cp -p "$CRYPTTAB_ORIG_BACKUP" "$CRYPTTAB_PATH" || true
+  fi
+
+  if [ "$remove_conf" = "yes" ]; then
+    if [ "$backend" = "dracut" ]; then
+      rm -f "$DRACUT_CONF_PATH" || true
+    elif [ "$backend" = "initramfs-tools" ]; then
+      rm -f "$INITRAMFS_HOOK_PATH" || true
+    fi
+  fi
+}
+
+verify_dracut_initrd_contents() {
+  local kver="${1:-$(uname -r)}"
+  local img="/boot/initrd.img-${kver}"
+  if [ ! -f "$img" ]; then
+    img="/boot/initramfs-${kver}.img"
+  fi
+  if ! command -v lsinitrd >/dev/null 2>&1 || [ ! -f "$img" ]; then
+    return 0
+  fi
+  local listing
+  listing="$(lsinitrd "$img" 2>/dev/null || true)"
+  if [ -z "$listing" ]; then
+    return 0
+  fi
+  local has_crypttab has_usb has_ext4
+  has_crypttab="$(echo "$listing" | grep -qE '(^|/)etc/crypttab$' && echo "OK" || echo "未検出")"
+  has_usb="$(echo "$listing" | grep -qE 'usb-storage|usb_storage' && echo "OK" || echo "未検出")"
+  has_ext4="$(echo "$listing" | grep -qE 'ext4\.ko' && echo "OK" || echo "未検出")"
+  echo "      initramfs 内容検査 ($img): crypttab=$has_crypttab / usb-storage=$has_usb / ext4=$has_ext4"
+}
+
 rebuild_initramfs_or_rollback() {
   local backend="$1"
   local rollback_backup="$2"
+  local remove_conf_on_fail="${3:-yes}"
 
   echo "      initramfs を再生成しています（方式: $backend）..."
   if [ "$backend" = "dracut" ]; then
-    if ! dracut --force --regenerate-all; then
-      echo "[ERROR] dracut による initramfs 再生成に失敗しました。/etc/crypttab を直前のバックアップへ戻します。" >&2
-      cp -p "$rollback_backup" "$CRYPTTAB_PATH"
-      rm -f "$DRACUT_CONF_PATH"
+    local running_kver
+    running_kver="$(uname -r)"
+    local valid_kernels=()
+    local kver
+    while IFS= read -r kver; do
+      [ -n "$kver" ] && valid_kernels+=("$kver")
+    done < <(list_valid_dracut_kernels "/boot" "" "$running_kver")
+
+    if [ "${#valid_kernels[@]}" -eq 0 ]; then
+      echo "[ERROR] 有効なカーネル（/boot/vmlinuz-* かつ modules.dep 実在）が見つかりません。ロールバックします。" >&2
+      rollback_crypttab_and_initramfs "$backend" "$rollback_backup" "$remove_conf_on_fail"
       exit 1
     fi
+
+    local built_count=0
+    local running_built=0
+    for kver in "${valid_kernels[@]}"; do
+      echo "      dracut 再生成中: $kver"
+      local rc=0
+      if [ -e "/boot/initrd.img-${kver}" ] || [ -L /boot/initrd.img ]; then
+        dracut --force "/boot/initrd.img-${kver}" "$kver" || rc=$?
+      else
+        dracut --force --kver "$kver" || rc=$?
+      fi
+
+      if [ "$rc" -eq 0 ]; then
+        built_count=$((built_count + 1))
+        if [ "$kver" = "$running_kver" ]; then
+          running_built=1
+        fi
+      else
+        if [ "$kver" = "$running_kver" ]; then
+          echo "[ERROR] 稼働中カーネル ($kver) の dracut initramfs 再生成に失敗しました。/etc/crypttab をロールバックします。" >&2
+          rollback_crypttab_and_initramfs "$backend" "$rollback_backup" "$remove_conf_on_fail"
+          exit 1
+        fi
+        echo "[WARN] 旧カーネル ($kver) の initramfs 再生成に失敗しましたがスキップします（稼働カーネル: $running_kver）。" >&2
+      fi
+    done
+
+    if [ "$built_count" -eq 0 ] || { [ -n "$running_kver" ] && [ "$running_built" -eq 0 ]; }; then
+      echo "[ERROR] 稼働中カーネル ($running_kver) の initramfs を再生成できませんでした。/etc/crypttab をロールバックします。" >&2
+      rollback_crypttab_and_initramfs "$backend" "$rollback_backup" "$remove_conf_on_fail"
+      exit 1
+    fi
+    verify_dracut_initrd_contents "$running_kver"
   elif [ "$backend" = "initramfs-tools" ]; then
     if ! update-initramfs -u -k all; then
       echo "[ERROR] update-initramfs による initramfs 再生成に失敗しました。/etc/crypttab を直前のバックアップへ戻します。" >&2
-      cp -p "$rollback_backup" "$CRYPTTAB_PATH"
-      rm -f "$INITRAMFS_HOOK_PATH"
+      rollback_crypttab_and_initramfs "$backend" "$rollback_backup" "$remove_conf_on_fail"
       exit 1
     fi
   else
     echo "[ERROR] initramfs 生成方式を特定できませんでした（dracut / initramfs-tools いずれも未検出）。" >&2
-    cp -p "$rollback_backup" "$CRYPTTAB_PATH"
+    rollback_crypttab_and_initramfs "$backend" "$rollback_backup" "$remove_conf_on_fail"
     exit 1
   fi
+}
+
+cryptsetup_add_key_to_slot() {
+  local slot="$1"
+  local luks_dev="$2"
+  local key_file="$3"
+  if cryptsetup luksAddKey --help 2>&1 | grep -q -- '--new-key-slot'; then
+    cryptsetup luksAddKey --new-key-slot "$slot" "$luks_dev" "$key_file"
+  else
+    cryptsetup luksAddKey --key-slot "$slot" "$luks_dev" "$key_file"
+  fi
+}
+
+detect_connected_bootkey_usb_meta() {
+  local lsblk_json
+  lsblk_json="$(lsblk -J -o NAME,PATH,TYPE,LABEL,VENDOR,MODEL,SERIAL)"
+  python3 - "$lsblk_json" "$BOOTKEY_LABEL" << 'PYEOF'
+import json
+import sys
+
+data = json.loads(sys.argv[1])
+target_label = sys.argv[2]
+
+def walk(nodes, parent=None):
+    for n in nodes:
+        if str(n.get("label") or "") == target_label:
+            src = parent if parent is not None else n
+            vendor = str(src.get("vendor") or n.get("vendor") or "").strip()
+            model = str(src.get("model") or n.get("model") or "").strip()
+            serial = str(src.get("serial") or n.get("serial") or "").strip()
+            print("\t".join((vendor, model, serial)))
+            return True
+        if walk(n.get("children") or [], n):
+            return True
+    return False
+
+walk(data.get("blockdevices") or [])
+PYEOF
 }
 
 list_safe_usb_candidates() {
@@ -798,7 +971,7 @@ cmd_enroll() {
   umount "$tmp_mnt"
 
   echo "[3/6] LUKS スロット $slot へ起動鍵を登録します（現在の手動パスフレーズを入力してください）..."
-  cryptsetup luksAddKey --key-slot "$slot" "$luks_dev" "$tmp_key"
+  cryptsetup_add_key_to_slot "$slot" "$luks_dev" "$tmp_key"
 
   echo "      登録した起動鍵での復号テストを実施しています..."
   if ! cryptsetup open --test-passphrase --key-file "$tmp_key" "$luks_dev"; then
@@ -827,6 +1000,127 @@ cmd_enroll() {
 
   echo ""
   echo "[完了] 起動鍵 USB（role=$role / スロット $slot）の登録が完了しました！"
+  echo "  次の実機テストを必ず 2 パターン実施してください："
+  echo "    1. 起動鍵 USB を【挿した状態】で再起動 ➔ パスフレーズ入力なしで自動復号されること"
+  echo "    2. 起動鍵 USB を【抜いた状態】で再起動 ➔ 約 ${BOOTKEY_TIMEOUT_SEC} 秒後に手動パスフレーズ入力画面へ遷移し起動できること"
+  echo "    3. OS 起動後、ファイル管理・CleanGate の USB 一覧に起動鍵 USB が表示されないこと"
+}
+
+cmd_sync() {
+  require_root
+  require_cmd cryptsetup lsblk blkid udevadm python3
+
+  local requested_slot=""
+  local role=""
+  local memo=""
+  local target_opt=""
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --slot) requested_slot="${2:-}"; shift 2 ;;
+      --role) role="${2:-}"; shift 2 ;;
+      --memo) memo="${2:-}"; shift 2 ;;
+      --target) target_opt="${2:-}"; shift 2 ;;
+      *) echo "[ERROR] 不明なオプション: $1" >&2; usage; exit 1 ;;
+    esac
+  done
+
+  if [ -n "$role" ] && [ "$role" != "primary" ] && [ "$role" != "spare" ]; then
+    echo "[ERROR] --role には primary（正鍵）または spare（予備合鍵）を指定してください。" >&2
+    exit 1
+  fi
+
+  local backend
+  backend="$(detect_initramfs_backend)"
+  if [ "$backend" = "unknown" ]; then
+    echo "[ERROR] dracut / initramfs-tools のいずれも検出できませんでした。" >&2
+    exit 1
+  fi
+
+  local entry target source key opts luks_dev active_slots
+  entry="$(resolve_crypttab_entry "$target_opt")"
+  IFS=$'\t' read -r target source key opts <<< "$entry"
+  luks_dev="$(resolve_source_device "$source")"
+
+  if ! cryptsetup isLuks "$luks_dev"; then
+    echo "[ERROR] $luks_dev は LUKS ボリュームではありません。" >&2
+    exit 1
+  fi
+
+  assert_slot0_enabled "$luks_dev"
+  active_slots="$(get_active_luks_slots "$luks_dev")"
+
+  local non_zero_slots=()
+  local s
+  for s in $active_slots; do
+    if [ "$s" -ne 0 ]; then
+      non_zero_slots+=("$s")
+    fi
+  done
+  if [ "${#non_zero_slots[@]}" -eq 0 ]; then
+    echo "[ERROR] 起動鍵用の LUKS スロット（1〜7）がまだ登録されていません。先に 'enroll' を実行してください。" >&2
+    exit 1
+  fi
+
+  local sync_slot=""
+  if [ -n "$requested_slot" ]; then
+    if ! [[ "$requested_slot" =~ ^[0-9]+$ ]] || [ "$requested_slot" -lt 1 ] || [ "$requested_slot" -gt 7 ]; then
+      echo "[ERROR] --slot には 1〜7 の整数を指定してください: $requested_slot" >&2
+      exit 1
+    fi
+    if ! [[ " $active_slots " == *" $requested_slot "* ]]; then
+      echo "[ERROR] 指定スロット $requested_slot は現在有効ではありません（有効スロット: $active_slots）。" >&2
+      exit 1
+    fi
+    sync_slot="$requested_slot"
+  elif [ "${#non_zero_slots[@]}" -eq 1 ]; then
+    sync_slot="${non_zero_slots[0]}"
+  fi
+
+  echo "=== AI CleanGate 起動鍵 USB 設定再適用 ＆ 台帳同期 (initramfs=$backend) ==="
+  echo "対象 LUKS デバイス : $luks_dev ($target)"
+  echo "現在の有効スロット : $active_slots"
+  echo ""
+
+  echo "[1/4] udev ルール ($UDEV_RULE_PATH) を再適用しています..."
+  write_udev_rule
+
+  echo "[2/4] /etc/crypttab および initramfs ($backend) 設定を再適用しています..."
+  local bak_path
+  bak_path="$(backup_crypttab_once_and_stamped)"
+  if [ "$backend" = "dracut" ]; then
+    write_dracut_conf
+  else
+    write_initramfs_tools_helpers
+  fi
+  update_crypttab_for_backend "$target" "$backend"
+
+  echo "[3/4] 有効カーネルの initramfs を再生成しています..."
+  rebuild_initramfs_or_rollback "$backend" "$bak_path"
+
+  echo "[4/4] ローカル管理台帳 ($LEDGER_PATH) を確認・同期しています..."
+  if [ -n "$sync_slot" ]; then
+    local resolved_role="$role"
+    if [ -z "$resolved_role" ]; then
+      if [ "$sync_slot" -eq 1 ]; then
+        resolved_role="primary"
+      else
+        resolved_role="spare"
+      fi
+    fi
+    local usb_meta="" u_vendor="" u_model="" u_serial=""
+    usb_meta="$(detect_connected_bootkey_usb_meta 2>/dev/null || true)"
+    if [ -n "$usb_meta" ]; then
+      IFS=$'\t' read -r u_vendor u_model u_serial <<< "$usb_meta"
+    fi
+    record_ledger_entry "enroll" "$sync_slot" "$resolved_role" "$memo" "$u_vendor" "$u_model" "$u_serial" "$luks_dev"
+    echo "      スロット $sync_slot ($resolved_role) を管理台帳へ記録しました。"
+  else
+    echo "      複数の起動鍵スロットが有効なため、台帳登録を行う場合は --slot N を指定してください。"
+  fi
+
+  echo ""
+  echo "[完了] 起動鍵 USB の自動復号設定および initramfs の同期が完了しました！"
   echo "  次の実機テストを必ず 2 パターン実施してください："
   echo "    1. 起動鍵 USB を【挿した状態】で再起動 ➔ パスフレーズ入力なしで自動復号されること"
   echo "    2. 起動鍵 USB を【抜いた状態】で再起動 ➔ 約 ${BOOTKEY_TIMEOUT_SEC} 秒後に手動パスフレーズ入力画面へ遷移し起動できること"
@@ -963,7 +1257,7 @@ PYEOF
   udevadm control --reload-rules 2>/dev/null || true
 
   echo "[3/3] initramfs を再生成しています..."
-  rebuild_initramfs_or_rollback "$backend" "$bak_path"
+  rebuild_initramfs_or_rollback "$backend" "$bak_path" "no"
 
   echo ""
   echo "[完了] 自動復号設定を解除しました（次回起動から従来の手動パスフレーズ入力になります）。"
@@ -983,6 +1277,9 @@ case "$SUBCMD" in
     ;;
   enroll)
     cmd_enroll "$@"
+    ;;
+  sync)
+    cmd_sync "$@"
     ;;
   revoke)
     cmd_revoke "$@"
