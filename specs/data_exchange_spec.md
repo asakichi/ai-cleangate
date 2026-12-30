@@ -15,6 +15,7 @@
 
 > [!NOTE]
 > `exFAT` 上では Linux の実行権限（`chmod +x`）は保持されないため、スクリプトやプログラムは USB 上から直接実行せず、必ず Ubuntu 側のローカルディレクトリへコピーしてから実行する。
+> また、本仕様で規定する「データ受け渡し用 USB（`exFAT`）」とは別に、OS 起動時の LUKS 自動復号に使用する **起動鍵 USB（`ext4` / `LABEL=CG_BOOTKEY`、生涯オフライン専用・オンライン Windows PC 接続厳禁）** は物理的に別媒体として厳格分離する（詳細：[docs/ubuntu_install_guide.md](../docs/ubuntu_install_guide.md) §8.5）。起動鍵 USB には `udev` ルール（`UDISKS_IGNORE=1`）が適用されるため、OS 起動後は自動マウント・デスクトップ表示・AI CleanGate の USB 一覧から完全除外される。
 
 ---
 
@@ -24,7 +25,7 @@
 
 利用者に事前のフォルダ作成や配置ルールを課さないよう、**USB メモリ上のフォルダ構成は不問**とする。
 
-- **入力（搬入）**: USB 内のどの場所（直下・任意のサブフォルダ）にあるファイルでも、画面へのドラッグ＆ドロップまたはファイル選択から直接読み込める。
+- **入力（搬入）**: USB 内のどの場所（直下・任意のサブフォルダ）にあるファイルでも、画面へのドラッグ＆ドロップ、ファイル選択、または画面上の **USB 内ファイル直接選択 UI**（初期画面・追加画面に併設。`🔄 USB を再読み込み` ボタンをプルダウン直上へ配置し、プルダウン外側クリックでキャンセル・初期状態へ復帰可能。出力フォルダ `安全化済み/`・`要確認_隔離/`・`監査ログ_出力/`・`辞書_出力/`・`バックアップ_出力/`・`UPDATE/`・隠し要素および `UDISKS_IGNORE=1` 対象の起動鍵 USB は自動除外）から直接読み込める。
 - **出力（搬出・自動生成）**: 保存時にアプリが USB 直下へ以下のフォルダを自動作成して書き出す（事前の初期化スクリプト実行は不要）。
 
 ```text
@@ -46,7 +47,7 @@ Ubuntu 内のローカル作業ディレクトリ（例：`~/ai-cleangate/DATA/`
 ```text
 ~/ai-cleangate/DATA/
 ├── 01_RawData/       # 【内部一時・実装済み】画面投入直後の生データ一時領域（処理後即消去）
-├── 02_Processing/    # 【内部一時・実装済み】処理中コピー・メタ・mappings/*.mapping.json（承認・隔離・破棄・例外時に即消去）
+├── 02_Processing/    # 【内部一時・実装済み】処理中コピー・メタ・mappings/*.mapping.json・手動修正ドラフト保護 (*.draft.json)（承認・隔離・破棄・例外時に即消去）
 ├── 03_Anonymized/    # 【内部一時・実装済み】仮匿名化済み・詳細確認／手動修正中（保存・隔離・破棄時に即消去）
 ├── 04_CleanData/     # 【後方互換・実装済み】承認済み一時領域
 ├── 05_Error_Files/   # 【内部隔離・実装済み】読み取り失敗・手動隔離ファイルの一時保管領域
@@ -94,7 +95,7 @@ Ubuntu 内のローカル作業ディレクトリ（例：`~/ai-cleangate/DATA/`
    # 変更をコミットした状態で実行（pwsh 7.x 優先・PowerShell 5.1 フォールバック。接続中 USB 自動検出、-WithBenchmarks 指定可）
    .\cleangate-bundle.bat
    ```
-   標準ホワイトリスト（41 項目／`-WithBenchmarks` 指定時 46 項目）をアーカイブ化し、USB の `UPDATE/` フォルダへ以下の 4 ファイルが出力される：
+   標準ホワイトリスト（44 項目／`-WithBenchmarks` 指定時 49 項目）をアーカイブ化し、USB の `UPDATE/` フォルダへ以下の 4 ファイルが出力される：
    - `cleangate-release.tar.gz`（ホワイトリスト配布本体）
    - `cleangate-release.tar.gz.sha256`（改ざん・破損検知用 SHA-256）
    - `cleangate-install.sh`（初回導入・初回移行時に USB から直接実行するための最新インストーラ）
@@ -113,7 +114,7 @@ Ubuntu 内のローカル作業ディレクトリ（例：`~/ai-cleangate/DATA/`
      # Ubuntu 26.04 実機では /run/media/$USER/ 配下にマウントされる（環境により /media/$USER/）
      bash /run/media/$USER/<USB名>/UPDATE/cleangate-install.sh
      ```
-   * 実行内容：SHA-256 自動検証 ➔ `.venv/`・`DATA/`・既存 `config/local_dictionary.json`・既存 `config/plan_policy.json` を保護しつつ `src/`・`scripts/`・`tests/`・`assets/` をクリーン同期 ➔ `RELEASE_INFO.txt` のローカル控え配置（オフライン時刻防衛下限用）➔ 権限・改行コード整備・Dock 同期 ➔ Streamlit 停止 ➔ `.venv` 必須 Python パッケージ（`cryptography` 等）チェック ➔ `pytest` 実行 ➔ システム側設定 3 種（タッチパッド恒久対策／時刻校正ヘルパー／Firefox ポリシー）の差分・未適用検知および対話実行案内。
+   * 実行内容：SHA-256 自動検証 ➔ `.venv/`・`DATA/`・既存 `config/local_dictionary.json`・既存 `config/plan_policy.json` を保護しつつ `src/`・`scripts/`・`tests/`・`assets/` をクリーン同期 ➔ `RELEASE_INFO.txt` のローカル控え配置（オフライン時刻防衛下限用）➔ 権限・改行コード整備・Dock 同期 ➔ Streamlit 停止 ➔ `.venv` 必須 Python パッケージ（`cryptography` 等）チェック ➔ `pytest` 実行 ➔ システム側設定 3 種（タッチパッド恒久対策／時刻校正ヘルパー／Firefox ポリシー）の差分・未適用検知および対話実行案内 ➔ 任意導入の起動鍵 USB（`cleangate-bootkey.sh`）・OS 自動ログイン（`setup-kiosk-autologin.sh`）参考案内表示。
 
 ### 手法 B：コードフォルダの直接コピー（簡易・緊急時）
 

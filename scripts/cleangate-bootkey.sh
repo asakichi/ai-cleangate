@@ -7,9 +7,9 @@
 #
 # Usage:
 #   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh status
-#   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh enroll --role primary [--memo "赤USB-1号"] [--slot N] [--target <cryptname>]
-#   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh enroll --role spare   [--memo "金庫予備"]  [--slot N] [--target <cryptname>]
-#   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh sync   [--slot N] [--role primary|spare] [--memo "メモ"] [--target <cryptname>]
+#   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh enroll --role primary [--memo "正鍵USB-1号"] [--slot N] [--target <cryptname>]
+#   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh enroll --role spare   [--memo "予備鍵USB-2号"] [--slot N] [--target <cryptname>]
+#   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh sync   [--slot N] [--role primary|spare] [--memo "正鍵USB-1号"] [--target <cryptname>]
 #   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh revoke <slot_number> [--target <cryptname>]
 #   sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh disable [--target <cryptname>]
 
@@ -525,10 +525,20 @@ verify_dracut_initrd_contents() {
   if [ -z "$listing" ]; then
     return 0
   fi
-  local has_crypttab has_usb has_ext4
+  local has_crypttab has_usb has_ext4 builtin_file
   has_crypttab="$(echo "$listing" | grep -qE '(^|/)etc/crypttab$' && echo "OK" || echo "未検出")"
   has_usb="$(echo "$listing" | grep -qE 'usb-storage|usb_storage' && echo "OK" || echo "未検出")"
-  has_ext4="$(echo "$listing" | grep -qE 'ext4\.ko' && echo "OK" || echo "未検出")"
+  builtin_file="/usr/lib/modules/${kver}/modules.builtin"
+  [ -f "$builtin_file" ] || builtin_file="/lib/modules/${kver}/modules.builtin"
+  if echo "$listing" | grep -qE 'ext4\.ko'; then
+    has_ext4="OK"
+  elif [ -f "$builtin_file" ] && grep -qE '/ext4\.ko$' "$builtin_file"; then
+    has_ext4="OK(builtin)"
+  elif echo "$listing" | grep -qE 'fsck\.ext4|rootfstype=ext4'; then
+    has_ext4="OK(builtin)"
+  else
+    has_ext4="未検出"
+  fi
   echo "      initramfs 内容検査 ($img): crypttab=$has_crypttab / usb-storage=$has_usb / ext4=$has_ext4"
 }
 

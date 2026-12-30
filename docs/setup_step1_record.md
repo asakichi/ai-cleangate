@@ -120,5 +120,12 @@ sudo cleangate-airgap status
 
 ### 5.2 実施時の注意点
 
-- **再遮断の順序**: `sudo cleangate-airgap on` は必ず `full-upgrade`（およびカーネル更新時の再起動）の**後**に実行する。新カーネル起動後に `update-initramfs -u` が走ることで、通信カーネルモジュールの blacklist が新カーネルへ確実に反映される。
-- **再起動後の実機確認**: `sudo cleangate-airgap status` による完全遮断確認とあわせ、評価機固有の **2 本指スクロール（`reload-touchpad.service`）** および **AI CleanGate（サイドバーアイコン）の起動** が維持されていることを確認する。
+- **再遮断の順序**: `sudo cleangate-airgap on` は必ず `full-upgrade`（およびカーネル更新時の再起動）の**後**に実行する。新カーネル起動後に initramfs 再生成が走ることで、通信カーネルモジュールの blacklist が新カーネルへ確実に反映される。
+- **旧カーネルモジュール残骸の確認（Ubuntu 26.04 / `dracut` での実機教訓）**:
+  - `apt full-upgrade` や `apt autoremove` を重ねた環境では、削除済み旧カーネルの空ディレクトリ（例：`/usr/lib/modules/7.0.0-30-generic`）が `/usr/lib/modules/` に残ることがある。
+  - [cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh)（`Version 1.07` 以降）は `/boot/vmlinuz-*` と `modules.dep` の両方が実在する有効カーネルのみを `dracut` 再生成対象とし、残骸は自動スキップする。
+  - 不要な残骸を任意で整理する場合は、稼働中カーネル（`uname -r`）および予備カーネル（`/boot/initrd.img.old`）でないことを確認したうえで、`ls -la /usr/lib/modules/<旧バージョン>`・`dpkg -l '*<旧バージョン>*'` ➔ 該当があれば `sudo apt purge '*<旧バージョン>*'` ➔ 空ディレクトリのみ `sudo rmdir /usr/lib/modules/<旧バージョン>` の順で安全に削除する。
+- **再起動後の実機確認**: `sudo cleangate-airgap status` による完全遮断確認とあわせ、以下が維持されていることを確認する。
+  - 評価機固有の **2 本指スクロール（`reload-touchpad.service`）**
+  - **起動鍵 USB 自動復号設定**（導入済み端末）：`sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh status` を確認し、カーネル更新後に initramfs を再同期したい場合は `sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh sync` を実行する（詳細：[ubuntu_install_guide.md](ubuntu_install_guide.md) §8.5）。
+  - **AI CleanGate（自動起動またはサイドバーアイコン）の起動**。

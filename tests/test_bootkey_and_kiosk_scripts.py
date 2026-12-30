@@ -121,6 +121,8 @@ def test_bootkey_script_safety_invariants_and_dual_backend_support() -> None:
     assert "rebuild_initramfs_or_rollback" in text
     assert "cmd_sync()" in text
     assert "--new-key-slot" in text
+    assert "OK(builtin)" in text
+    assert "正鍵USB-1号" in text
 
 
 def test_bootkey_embedded_python_luks_slots_usb_filter_crypttab_and_ledger(tmp_path: Path) -> None:
