@@ -11,7 +11,12 @@ from src.audit_log import AuditLogger, AuditVerificationResult, resolve_export_d
 from src.auth import AuthUser, has_permission
 from src.common import JST
 from src.config import USB_AUDIT_EXPORT_DIRNAME
-from src.ui.helpers import operator_kwargs, select_target_usb
+from src.ui.helpers import (
+    AUDIT_COLUMN_LABELS,
+    format_audit_action_label,
+    operator_kwargs,
+    select_target_usb,
+)
 from src.ui_components import render_audit_policy_card, render_audit_verify_banner
 
 
@@ -34,10 +39,11 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
         unsafe_allow_html=True,
     )
 
-    # 2. ハッシュチェーン整合性検証
-    st.markdown("**改ざん検知・整合性検証**")
+    # 2. 操作記録の改ざんチェック
+    st.markdown("**操作記録の改ざんチェック（整合性確認）**")
+    st.caption("記録が途中で書き換えられたり消されたりしていないかを自動点検します。")
     if st.button(
-        "ハッシュチェーン整合性検証を実行",
+        "記録の改ざんチェックを実行",
         key="audit_verify_chain_btn",
     ):
         verify_res = logger.verify_chain(
@@ -142,11 +148,11 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
             except (ValueError, OSError) as exc:
                 st.error(f"監査ログの出力に失敗しました: {exc}")
 
-    # 4. 監査ログ一覧（直近 200 件・フィルタ付き）
+    # 4. 操作記録一覧（直近 200 件・フィルタ付き）
     st.divider()
-    st.markdown("**直近の監査ログ**")
+    st.markdown("**直近の操作記録（最大 200 件）**")
     action_filter = st.selectbox(
-        "操作種別で絞り込み",
+        "操作内容で絞り込み",
         options=[
             "ALL",
             "ANONYMIZE",
@@ -176,39 +182,44 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
             "TIME_ADJUST",
             "CLOCK_ANOMALY",
         ],
-        format_func=lambda a: "すべて表示" if a == "ALL" else a,
+        format_func=format_audit_action_label,
         key="audit_log_action_filter",
     )
+    show_hashes = st.checkbox("技術用の識別値（SHA-256）も表示する", value=False, key="audit_show_hashes_chk")
     logs = logger.fetch_recent(
         200,
         action=None if action_filter == "ALL" else action_filter,
     )
     if logs:
         df = pd.DataFrame(logs)
+        if "action" in df.columns:
+            df["action"] = df["action"].map(lambda v: format_audit_action_label(str(v or "")))
         for hash_col in ("input_sha256", "output_sha256", "dictionary_sha256"):
             if hash_col in df.columns:
                 df[hash_col] = df[hash_col].map(lambda v: str(v)[:12] if v else "")
         if "manual_edited" in df.columns:
             df["manual_edited"] = df["manual_edited"].map(lambda v: "あり" if int(v or 0) else "なし")
-        cols = [
-            c
-            for c in (
-                "id",
-                "timestamp",
-                "operator_id",
-                "operator_name",
-                "action",
-                "status",
-                "filename",
-                "manual_edited",
-                "recheck_warnings_count",
-                "input_sha256",
-                "output_sha256",
-                "dictionary_sha256",
-                "note",
-            )
-            if c in df.columns
-        ]
-        st.dataframe(df[cols], use_container_width=True, hide_index=True)
+        base_cols = (
+            "id",
+            "timestamp",
+            "operator_name",
+            "action",
+            "status",
+            "filename",
+            "manual_edited",
+            "recheck_warnings_count",
+            "note",
+        )
+        hash_cols = ("operator_id", "input_sha256", "output_sha256", "dictionary_sha256")
+        wanted = base_cols + (hash_cols if show_hashes else ())
+        cols = [c for c in wanted if c in df.columns]
+        disp_df = df[cols].rename(columns=AUDIT_COLUMN_LABELS)
+        st.dataframe(disp_df, use_container_width=True, hide_index=True)
     else:
-        st.caption("該当する記録がありません。")
+        if action_filter != "ALL":
+            st.info(f"「{format_audit_action_label(action_filter)}」の記録は見つかりませんでした。")
+            if st.button("絞り込みを解除してすべて表示", key="audit_reset_filter_btn"):
+                st.session_state["audit_log_action_filter"] = "ALL"
+                st.rerun()
+        else:
+            st.caption("まだ操作記録がありません。")

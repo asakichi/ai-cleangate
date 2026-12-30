@@ -420,3 +420,89 @@ def test_powershell_scripts_dual_compatible_5x_and_7x() -> None:
         bat_text = bundle_bat.read_text(encoding="ascii")
         assert "pwsh" in bat_text
         assert "powershell" in bat_text
+
+
+def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -> None:
+    """全角PIN/ID正規化・平易日本語変換・3段階感度・USB直接ファイル走査・ドラフト保護を検証."""
+    from src.config import DataPaths
+    from src.pipeline import clear_item_draft, load_item_draft, save_item_draft
+    from src.ui.helpers import (
+        discover_usb_input_files,
+        format_audit_action_label,
+        format_dict_category_label,
+        normalize_id_input,
+        normalize_pin_input,
+        preset_key_to_threshold,
+        threshold_to_preset_key,
+    )
+    from src.ui_components import ENTITY_STYLES, render_complete_card, render_file_row_label
+
+    # 1. 全角→半角正規化
+    assert normalize_pin_input(" １２３４ ") == "1234"
+    assert normalize_pin_input("０９８７６５") == "098765"
+    assert normalize_id_input("　ａｄｍｉｎ＿０１ ") == "admin_01"
+
+    # 2. 平易日本語ラベルと DATE_TIME 定義
+    assert "施設" in format_dict_category_label("LOCAL_FACILITY")
+    assert "団体" in format_dict_category_label("LOCAL_ORG")
+    assert "地域" in format_dict_category_label("LOCAL_AREA")
+    assert format_audit_action_label("ANONYMIZE") == "匿名化の実行"
+    assert format_audit_action_label("APPROVE_EXPORT") == "USB へ保存"
+    assert "DATE_TIME" in ENTITY_STYLES and ENTITY_STYLES["DATE_TIME"][2] == "日時"
+
+    # 3. 3段階感度プリセット相互変換
+    assert threshold_to_preset_key(0.30) == "strict"
+    assert threshold_to_preset_key(0.50) == "standard"
+    assert threshold_to_preset_key(0.70) == "relaxed"
+    assert preset_key_to_threshold("strict") == 0.30
+    assert preset_key_to_threshold("standard") == 0.50
+    assert preset_key_to_threshold("relaxed") == 0.70
+
+    # 4. 一覧行の既定表示から UTF-8/LF ノイズを排除しつつ、必要時は表示可能であること
+    plain_row = render_file_row_label("report.txt", "auto", "変換: CRLF → LF", converted=True)
+    assert "CRLF" not in plain_row
+    tech_row = render_file_row_label("report.txt", "auto", "変換: CRLF → LF", converted=True, show_conversion=True)
+    assert "CRLF" in tech_row
+
+    # 5. 完了画面の USB 安全取り外し案内
+    eject_card = render_complete_card(1, "USB / 安全化済み", show_usb_eject_hint=True)
+    assert "取り外して" in eject_card
+
+    # 6. USB 直接ファイル走査（除外フォルダ・隠しファイル・非対応拡張子を除外）
+    usb = tmp_path / "MY_USB"
+    (usb / "相談記録").mkdir(parents=True)
+    (usb / "安全化済み").mkdir(parents=True)
+    (usb / "バックアップ_出力").mkdir(parents=True)
+    (usb / "root_doc.txt").write_text("ok", encoding="utf-8")
+    (usb / "相談記録" / "memo.docx").write_bytes(b"dummy")
+    (usb / ".hidden.txt").write_text("skip", encoding="utf-8")
+    (usb / "installer.exe").write_bytes(b"skip")
+    (usb / "安全化済み" / "done.txt").write_text("skip", encoding="utf-8")
+    (usb / "バックアップ_出力" / "b.txt").write_text("skip", encoding="utf-8")
+
+    found = discover_usb_input_files(usb_mounts=[usb])
+    found_names = [p.name for _, p in found]
+    assert found_names == ["root_doc.txt", "memo.docx"]
+
+    # 7. 手動修正ドラフトの一時保護（同一担当者のみ復元・別担当者へ非露出・削除可）
+    paths = DataPaths(tmp_path / "LOCAL_DATA")
+    save_item_draft("item_01", "修正中テキスト", "emp001", paths=paths)
+    assert load_item_draft("item_01", "emp001", paths=paths) == "修正中テキスト"
+    assert load_item_draft("item_01", "emp002", paths=paths) is None
+    clear_item_draft("item_01", paths=paths)
+    assert load_item_draft("item_01", "emp001", paths=paths) is None
+
+    # 8. アクセシビリティ CSS ＆ 起動ランチャー LF・UTF-8(BOMなし)・待機プログレス検証
+    assert ":focus-visible" in MINIMAL_CSS
+    assert "prefers-reduced-motion" in MINIMAL_CSS
+    assert "prefers-contrast" in MINIMAL_CSS
+    assert "cg-confirm-box" in MINIMAL_CSS
+    assert "cg-lock-warn-bar" in MINIMAL_CSS
+
+    root = Path(__file__).resolve().parent.parent
+    launch_sh = root / "scripts" / "launch-cleangate-ui.sh"
+    if launch_sh.is_file():
+        raw_sh = launch_sh.read_bytes()
+        assert not raw_sh.startswith(b"\xef\xbb\xbf"), "launch-cleangate-ui.sh must not have UTF-8 BOM"
+        assert b"\r\n" not in raw_sh, "launch-cleangate-ui.sh must use LF line endings"
+        assert "zenity --progress" in raw_sh.decode("utf-8")

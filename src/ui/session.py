@@ -22,8 +22,10 @@ from src.config import (
     LOCAL_RELEASE_INFO_PATH,
     PLAN_POLICY_PATH,
 )
+from src.pipeline import save_item_draft
 
 IDLE_WATCH_INTERVAL_SECONDS = 15
+IDLE_WARNING_THRESHOLD_SECONDS = 60
 
 
 @st.cache_resource
@@ -77,11 +79,25 @@ def init_session_defaults() -> None:
     st.session_state.setdefault("show_add_uploader", False)
     st.session_state.setdefault("active_detail_id", None)
     st.session_state.setdefault("show_settings", False)
+    st.session_state.setdefault("show_help", False)
     st.session_state.setdefault("settings_focus_clock", False)
     st.session_state.setdefault("settings_focus_bcp", False)
     st.session_state.setdefault("auth_user", None)
     st.session_state.setdefault("last_activity_ts", None)
     st.session_state.setdefault("preselected_login_user_id", None)
+    st.session_state.setdefault("confirm_discard_all", False)
+    st.session_state.setdefault("download_clicked", False)
+
+
+def persist_active_detail_draft() -> None:
+    """開いている詳細ダイアログの手動修正中テキストがあれば、ロック前に一時ドラフトへ退避する."""
+    user: AuthUser | None = st.session_state.get("auth_user")
+    item_id = st.session_state.get("active_detail_id")
+    if user is None or not item_id:
+        return
+    edit_key = f"edit_{item_id}"
+    if edit_key in st.session_state and isinstance(st.session_state[edit_key], str):
+        save_item_draft(str(item_id), st.session_state[edit_key], user.operator_id)
 
 
 def rerun_app() -> None:
@@ -98,14 +114,24 @@ def clear_auth_session(*, notice: str = "", preselect_user_id: str | None = None
     st.session_state["preselected_login_user_id"] = preselect_user_id
     st.session_state["active_detail_id"] = None
     st.session_state["show_settings"] = False
+    st.session_state["show_help"] = False
     st.session_state["settings_focus_clock"] = False
     st.session_state["settings_focus_bcp"] = False
     st.session_state["show_add_uploader"] = False
+    st.session_state["confirm_discard_all"] = False
+    st.session_state["download_clicked"] = False
     st.session_state.pop("completed_info", None)
     st.session_state.pop("pending_download", None)
     st.session_state.pop("last_audit_verify", None)
     st.session_state.pop("bcp_inspect_result", None)
     st.session_state.pop("init_bcp_inspect", None)
+    st.session_state.pop("_verified_bcp_passphrase", None)
+    st.session_state.pop("_verified_bcp_path", None)
+    st.session_state.pop("_init_verified_bcp_passphrase", None)
+    st.session_state.pop("_init_verified_bcp_path", None)
+    st.session_state.pop("confirm_clear_errors", None)
+    st.session_state.pop("confirm_disable_user_id", None)
+    st.session_state.pop("confirm_other_discard", None)
     st.session_state.pop("dict_flash_success", None)
     st.session_state.pop("bcp_flash_success", None)
     st.session_state.pop("clock_flash_success", None)
@@ -143,19 +169,45 @@ def logout_and_lock(
 
 @st.fragment(run_every=IDLE_WATCH_INTERVAL_SECONDS)
 def idle_lock_watcher(timeout_minutes: int) -> None:
-    """無操作タイムアウトを定期監視し、超過時のみ全画面を自動ロックする（last_activity_ts は更新しない）."""
+    """無操作タイムアウトを定期監視し、直前警告と編集ドラフト保護付きで自動ロックする."""
     user: AuthUser | None = st.session_state.get("auth_user")
     last_ts = st.session_state.get("last_activity_ts")
     if user is None or last_ts is None:
         return
-    if is_session_idle_expired(float(last_ts), timeout_minutes):
+    now_ts = time.time()
+    limit_sec = max(1, int(timeout_minutes)) * 60.0
+    remaining_sec = limit_sec - (now_ts - float(last_ts))
+
+    if is_session_idle_expired(float(last_ts), timeout_minutes, now_ts=now_ts):
+        persist_active_detail_draft()
         logout_and_lock(
             get_logger(),
             action="AUTO_LOCK",
             note=f"timeout_min={timeout_minutes}; trigger=watcher",
-            notice=f"一定時間（{timeout_minutes}分）操作がなかったため、自動的にロックしました。",
+            notice=(
+                f"一定時間（{timeout_minutes}分）操作がなかったため、自動的にロックしました。"
+                "作業途中のファイルや手動修正の内容は保護されているため、再ログイン後に続きから再開できます。"
+            ),
             full_app_rerun=True,
+            preselect_user_id=user.operator_id,
         )
+        return
+
+    if 0 < remaining_sec <= IDLE_WARNING_THRESHOLD_SECONDS:
+        sec_disp = max(1, int(remaining_sec))
+        warn_l, warn_r = st.columns([6.4, 2.0], vertical_alignment="center")
+        with warn_l:
+            st.markdown(
+                '<div class="cg-lock-warn-bar">'
+                f"⏱️ あと約 <strong>{sec_disp} 秒</strong> で自動ロックされます"
+                "（修正途中の内容は保護されます）"
+                "</div>",
+                unsafe_allow_html=True,
+            )
+        with warn_r:
+            if st.button("作業を続ける", key="extend_idle_session_btn"):
+                st.session_state["last_activity_ts"] = time.time()
+                st.rerun()
 
 
 def validate_active_session(
@@ -184,11 +236,16 @@ def validate_active_session(
         float(last_ts),
         app_settings.idle_timeout_minutes,
     ):
+        persist_active_detail_draft()
         logout_and_lock(
             logger,
             action="AUTO_LOCK",
             note=f"timeout_min={app_settings.idle_timeout_minutes}; trigger=request",
-            notice=f"一定時間（{app_settings.idle_timeout_minutes}分）操作がなかったため、自動的にロックしました。",
+            notice=(
+                f"一定時間（{app_settings.idle_timeout_minutes}分）操作がなかったため、自動的にロックしました。"
+                "作業途中のファイルや手動修正の内容は保護されているため、再ログイン後に続きから再開できます。"
+            ),
+            preselect_user_id=fresh_user.operator_id,
         )
         return None, True
 
@@ -197,7 +254,12 @@ def validate_active_session(
 
 
 def close_detail_dialog() -> None:
+    persist_active_detail_draft()
     st.session_state["active_detail_id"] = None
+
+
+def close_help_dialog() -> None:
+    st.session_state["show_help"] = False
 
 
 def close_settings_dialog() -> None:

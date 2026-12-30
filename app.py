@@ -43,6 +43,7 @@ from src.ui.workspace_views import (
     render_initial_screen,
     render_list_screen,
     render_top_bar,
+    show_help_dialog,
 )
 from src.ui_components import MINIMAL_CSS, render_app_footer, render_clock_anomaly_banner, resolve_page_icon
 
@@ -61,7 +62,8 @@ def main() -> None:
     ensure_data_dirs()
     init_session_defaults()
 
-    anonymizer = get_anonymizer()
+    with st.spinner("アプリを準備しています…（初回起動は十数秒かかることがあります）"):
+        anonymizer = get_anonymizer()
     run_daily_audit_maintenance(datetime.now(JST).date().isoformat())
     logger = get_logger()
     auth_store = get_auth_store()
@@ -97,10 +99,14 @@ def main() -> None:
     # 3. 初回セットアップ / 入口認証ゲート（時刻異常時も管理者ログイン・校正のため許可）
     if not auth_store.has_any_active_admin():
         render_initial_setup_screen(auth_store, logger)
+        if st.session_state.get("show_help"):
+            show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
     if current_user is None:
         render_login_screen(auth_store, logger)
+        if st.session_state.get("show_help"):
+            show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
 
@@ -113,6 +119,8 @@ def main() -> None:
             show_settings_dialog(
                 anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
             )
+        elif st.session_state.get("show_help"):
+            show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
 
@@ -166,6 +174,8 @@ def main() -> None:
         show_settings_dialog(
             anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
         )
+    elif st.session_state.get("show_help"):
+        show_help_dialog()
 
     st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
 

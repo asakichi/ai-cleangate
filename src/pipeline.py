@@ -71,6 +71,56 @@ def _mapping_path(item_id: str, paths: DataPaths) -> Path:
     return paths.mappings / f"{item_id}.mapping.json"
 
 
+def _draft_path(item_id: str, paths: DataPaths) -> Path:
+    return paths.processing / f"{item_id}.draft.json"
+
+
+def save_item_draft(
+    item_id: str,
+    draft_text: str,
+    operator_id: str,
+    *,
+    paths: DataPaths = DEFAULT_PATHS,
+) -> None:
+    """手動修正途中の未確定テキストを同一担当者向けに一時保護保存する."""
+    if not item_id or not operator_id.strip():
+        return
+    paths.ensure_dirs()
+    payload = {
+        "item_id": item_id,
+        "operator_id": operator_id.strip(),
+        "draft_text": draft_text,
+    }
+    write_utf8_lf(_draft_path(item_id, paths), json.dumps(payload, ensure_ascii=False))
+
+
+def load_item_draft(
+    item_id: str,
+    operator_id: str,
+    *,
+    paths: DataPaths = DEFAULT_PATHS,
+) -> str | None:
+    """同一担当者の未確定ドラフトが存在すれば返す（別担当者・破損時は None）."""
+    dp = _draft_path(item_id, paths)
+    if not dp.is_file():
+        return None
+    try:
+        data = json.loads(dp.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if str(data.get("operator_id", "")).strip() != operator_id.strip():
+        return None
+    draft_text = data.get("draft_text")
+    return str(draft_text) if isinstance(draft_text, str) else None
+
+
+def clear_item_draft(item_id: str, *, paths: DataPaths = DEFAULT_PATHS) -> None:
+    """対象アイテムの一時ドラフトを削除する."""
+    if not item_id:
+        return
+    _draft_path(item_id, paths).unlink(missing_ok=True)
+
+
 def _resolve_dictionary_sha256(
     local_dict_source: Path | LocalDictionary,
     fallback: str = "",
@@ -414,9 +464,10 @@ def approve_to_clean(
         bool(initial_sha) and compute_text_sha256(final_text) != initial_sha
     )
 
-    # 処理済みの一時データ・生データコピー・対照表を削除
+    # 処理済みの一時データ・生データコピー・対照表・下書きを削除
     _anonymized_path(item_id, paths).unlink(missing_ok=True)
     _mapping_path(item_id, paths).unlink(missing_ok=True)
+    _draft_path(item_id, paths).unlink(missing_ok=True)
     (paths.processing / meta["filename"]).unlink(missing_ok=True)
     meta_file.unlink(missing_ok=True)
 
@@ -493,6 +544,7 @@ def quarantine_item(
     )
     write_utf8_lf(paths.error / f"{item_id}_reason.txt", reason_body)
     _mapping_path(item_id, paths).unlink(missing_ok=True)
+    _draft_path(item_id, paths).unlink(missing_ok=True)
     meta_file.unlink(missing_ok=True)
 
     logger.log_event(
@@ -573,6 +625,7 @@ def save_item_review(
     ]
     meta["reviewed"] = True
     write_utf8_lf(meta_file, json.dumps(meta, ensure_ascii=False, indent=2))
+    _draft_path(item_id, paths).unlink(missing_ok=True)
     return warnings
 
 
@@ -697,6 +750,7 @@ def _prepare_and_cleanup_pending_item(
 
     _anonymized_path(item_id, paths).unlink(missing_ok=True)
     _mapping_path(item_id, paths).unlink(missing_ok=True)
+    _draft_path(item_id, paths).unlink(missing_ok=True)
     (paths.processing / orig_filename).unlink(missing_ok=True)
     _meta_path(item_id, paths).unlink(missing_ok=True)
     return warnings, dict_sha256, manual_edited, reviewed_tag
@@ -912,12 +966,15 @@ def discard_pending_items(
             if item_id:
                 _anonymized_path(item_id, paths).unlink(missing_ok=True)
                 _mapping_path(item_id, paths).unlink(missing_ok=True)
+                _draft_path(item_id, paths).unlink(missing_ok=True)
             if orig_filename:
                 (paths.processing / orig_filename).unlink(missing_ok=True)
             meta_file.unlink(missing_ok=True)
             count += 1
         except OSError:
             continue
+    for df in list(paths.processing.glob("*.draft.json")):
+        df.unlink(missing_ok=True)
     for mf in list(paths.mappings.glob("*.mapping.json")):
         mf.unlink(missing_ok=True)
     for rf in list_raw_files(paths):

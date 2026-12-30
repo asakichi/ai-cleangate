@@ -10,6 +10,7 @@ import inspect
 import io
 from pathlib import Path
 import tempfile
+import unicodedata
 import zipfile
 from typing import Any
 
@@ -20,7 +21,15 @@ from src.audit_log import AuditLogger, ClockAnomalyError
 from src.auth import AppSettings, AuthUser
 from src.bcp_backup import BcpInspectResult
 from src.clock_guard import ClockStatus
-from src.config import SUPPORTED_EXTENSIONS, find_usb_mounts
+from src.config import (
+    SUPPORTED_EXTENSIONS,
+    USB_AUDIT_EXPORT_DIRNAME,
+    USB_BACKUP_EXPORT_DIRNAME,
+    USB_DICT_EXPORT_DIRNAME,
+    USB_ERROR_DIRNAME,
+    USB_OUTPUT_DIRNAME,
+    find_usb_mounts,
+)
 from src.pipeline import ingest_uploaded_file, item_needs_attention, list_pending_reviews
 from src.ui_components import render_bcp_inspect_card
 
@@ -28,6 +37,162 @@ UPLOAD_TYPES = sorted(ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS)
 
 # 設定モーダル内の入力フィールド幅比率（ログイン画面 48% 幅と統一・中央配置）
 NARROW_FIELD_COLUMNS: tuple[float, float, float] = (2.6, 4.8, 2.6)
+
+# 地元辞書カテゴリの平易な日本語ラベル（DB 内部キーを一般ユーザーへ直接露出しない）
+DICT_CATEGORY_LABELS: dict[str, str] = {
+    "LOCAL_FACILITY": "施設名（病院・役所・駅など）",
+    "LOCAL_ORG": "団体・企業名",
+    "LOCAL_AREA": "地域名（市区町村・町名など）",
+}
+
+# 監査ログ操作種別の平易な日本語ラベル
+AUDIT_ACTION_LABELS: dict[str, str] = {
+    "ALL": "すべて表示",
+    "ANONYMIZE": "匿名化の実行",
+    "APPROVE_EXPORT": "USB へ保存",
+    "APPROVE_DOWNLOAD": "PC へダウンロード",
+    "QUARANTINE": "問題あり（隔離）",
+    "DISCARD": "作業をやり直し（破棄）",
+    "DICT_ADD": "辞書へ語句を追加",
+    "DICT_DELETE": "辞書から語句を除外",
+    "DICT_EXPORT": "辞書の USB 書き出し",
+    "DICT_IMPORT": "他拠点辞書の取込",
+    "DICT_PACK_IMPORT": "更新辞書パックの取込",
+    "LOGIN_OK": "ログイン",
+    "LOGIN_FAIL": "ログイン失敗",
+    "LOGOUT": "ログアウト",
+    "AUTO_LOCK": "無操作による自動ロック",
+    "USER_ADD": "ユーザーの追加",
+    "USER_DISABLE": "ユーザーの削除（無効化）",
+    "USER_PIN_RESET": "PIN の再設定",
+    "SETTINGS_UPDATE": "設定の変更",
+    "AUDIT_VERIFY": "記録の改ざんチェック",
+    "AUDIT_EXPORT": "操作記録の USB 出力",
+    "RETENTION_PRUNE": "保存期限切れ記録の自動整理",
+    "BACKUP_EXPORT": "バックアップの作成",
+    "BACKUP_RESTORE": "バックアップからの復元",
+    "TIME_CHECK": "時計の点検（ズレなし確認）",
+    "TIME_ADJUST": "時計の合わせ（校正）",
+    "CLOCK_ANOMALY": "時計の異常を検知",
+}
+
+AUDIT_COLUMN_LABELS: dict[str, str] = {
+    "id": "番号",
+    "timestamp": "日時",
+    "operator_id": "ユーザーID",
+    "operator_name": "担当者",
+    "action": "操作内容",
+    "status": "結果",
+    "filename": "ファイル名",
+    "manual_edited": "手動修正",
+    "recheck_warnings_count": "要確認数",
+    "input_sha256": "元データ識別値",
+    "output_sha256": "出力識別値",
+    "dictionary_sha256": "辞書識別値",
+    "note": "詳細メモ",
+}
+
+# AI 検出感度の直感的な 3 段階プリセット（内部は score_threshold：低いほど厳格）
+DETECTION_PRESETS: tuple[tuple[str, str, float], ...] = (
+    ("strict", "厳しめ（見落としを減らす・誤検出は増えやすい）", 0.30),
+    ("standard", "標準（おすすめ）", 0.50),
+    ("relaxed", "やや緩め（誤検出を減らす）", 0.70),
+)
+
+_USB_INPUT_EXCLUDED_DIRS: frozenset[str] = frozenset(
+    {
+        USB_OUTPUT_DIRNAME,
+        USB_ERROR_DIRNAME,
+        USB_AUDIT_EXPORT_DIRNAME,
+        USB_DICT_EXPORT_DIRNAME,
+        USB_BACKUP_EXPORT_DIRNAME,
+        "辞書_更新",
+        "UPDATE_DICT",
+        "UPDATE",
+        "04_CleanData",
+        "05_Error_Files",
+        "System Volume Information",
+        "$RECYCLE.BIN",
+    }
+)
+
+
+def normalize_pin_input(raw: str) -> str:
+    """全角数字や前後空白で入力された PIN を半角へ自動正規化する."""
+    return unicodedata.normalize("NFKC", str(raw or "")).strip()
+
+
+def normalize_id_input(raw: str) -> str:
+    """全角英数字や前後空白で入力されたユーザー ID を半角へ自動正規化する."""
+    return unicodedata.normalize("NFKC", str(raw or "")).strip()
+
+
+def format_dict_category_label(category: str) -> str:
+    """地元辞書の内部カテゴリキーを平易な日本語へ変換する."""
+    return DICT_CATEGORY_LABELS.get(category, category)
+
+
+def format_audit_action_label(action: str) -> str:
+    """監査ログの操作種別コードを平易な日本語へ変換する."""
+    return AUDIT_ACTION_LABELS.get(action, action)
+
+
+def threshold_to_preset_key(threshold: float) -> str:
+    """現在の score_threshold に最も近い 3 段階プリセットキーを返す."""
+    val = float(threshold)
+    best_key = "standard"
+    best_diff = 999.0
+    for key, _, target in DETECTION_PRESETS:
+        diff = abs(val - target)
+        if diff < best_diff:
+            best_diff = diff
+            best_key = key
+    return best_key
+
+
+def preset_key_to_threshold(preset_key: str) -> float:
+    """3 段階プリセットキーを内部の score_threshold へ変換する."""
+    for key, _, target in DETECTION_PRESETS:
+        if key == preset_key:
+            return target
+    return 0.50
+
+
+def discover_usb_input_files(
+    *,
+    usb_mounts: Sequence[Path] | None = None,
+    max_files: int = 200,
+) -> list[tuple[Path, Path]]:
+    """接続中 USB 内の対応ファイル一覧を (USBルート, ファイルパス) の組で安全に返す.
+
+    出力先・隔離・監査・バックアップ等の管理フォルダおよび隠し要素・シンボリックリンクは除外する。
+    """
+    mounts = list(find_usb_mounts(require_writable=False)) if usb_mounts is None else list(usb_mounts)
+    results: list[tuple[Path, Path]] = []
+
+    def _walk(usb_root: Path, directory: Path, depth: int) -> None:
+        if len(results) >= max_files or depth > 5:
+            return
+        try:
+            entries = sorted(directory.iterdir(), key=lambda p: (not p.is_file(), p.name.lower()))
+        except OSError:
+            return
+        for entry in entries:
+            if len(results) >= max_files:
+                return
+            if entry.name.startswith(".") or entry.is_symlink():
+                continue
+            if entry.is_dir():
+                if entry.name in _USB_INPUT_EXCLUDED_DIRS:
+                    continue
+                _walk(usb_root, entry, depth + 1)
+            elif entry.is_file() and entry.suffix.lower() in SUPPORTED_EXTENSIONS:
+                results.append((usb_root, entry))
+
+    for mount in mounts:
+        if mount.is_dir():
+            _walk(mount, mount, 0)
+    return results
 
 
 def container_align_kwargs(
@@ -224,7 +389,8 @@ def process_uploaded_files(
         return
 
     threshold = float(app_settings.score_threshold)
-    progress = st.progress(0.0, text="匿名化しています…")
+    total = len(uploaded_files)
+    progress = st.progress(0.0, text=f"匿名化しています…（0 / {total}件）")
     errors: list[str] = []
 
     for idx, uf in enumerate(uploaded_files):
@@ -244,7 +410,7 @@ def process_uploaded_files(
             return
         if not outcome.success:
             errors.append(f"{outcome.filename}（読み取り失敗：隔離済み）")
-        progress.progress((idx + 1) / len(uploaded_files))
+        progress.progress((idx + 1) / total, text=f"匿名化しています…（{idx + 1} / {total}件）")
 
     progress.empty()
     if errors:
@@ -253,4 +419,58 @@ def process_uploaded_files(
     st.session_state["show_add_uploader"] = False
     st.session_state.pop("completed_info", None)
     st.session_state.pop("pending_download", None)
+    st.session_state.pop("confirm_discard_all", None)
+    st.rerun()
+
+
+def process_usb_selected_files(
+    selected_paths: Sequence[Path],
+    anonymizer: JapaneseAnonymizer,
+    logger: AuditLogger,
+    current_user: AuthUser,
+    app_settings: AppSettings,
+) -> None:
+    """USB 一覧から選ばれたファイルを読み込んで即座に匿名化・自動チェックする."""
+    paths_list = [Path(p) for p in selected_paths]
+    if not paths_list:
+        return
+
+    threshold = float(app_settings.score_threshold)
+    total = len(paths_list)
+    progress = st.progress(0.0, text=f"USB から取り込んで匿名化しています…（0 / {total}件）")
+    errors: list[str] = []
+
+    for idx, fpath in enumerate(paths_list):
+        try:
+            payload = fpath.read_bytes()
+        except OSError:
+            errors.append(f"{fpath.name}（USB からの読み取りに失敗しました）")
+            progress.progress((idx + 1) / total, text=f"USB から取り込んで匿名化しています…（{idx + 1} / {total}件）")
+            continue
+        try:
+            outcome = ingest_uploaded_file(
+                fpath.name,
+                payload,
+                anonymizer,
+                logger,
+                score_threshold=threshold,
+                **operator_kwargs(current_user),
+            )
+        except ClockAnomalyError as exc:
+            progress.empty()
+            st.error(str(exc))
+            st.rerun()
+            return
+        if not outcome.success:
+            errors.append(f"{outcome.filename}（読み取り失敗：隔離済み）")
+        progress.progress((idx + 1) / total, text=f"USB から取り込んで匿名化しています…（{idx + 1} / {total}件）")
+
+    progress.empty()
+    if errors:
+        st.session_state["ingest_errors"] = errors
+    st.session_state["uploader_nonce"] += 1
+    st.session_state["show_add_uploader"] = False
+    st.session_state.pop("completed_info", None)
+    st.session_state.pop("pending_download", None)
+    st.session_state.pop("confirm_discard_all", None)
     st.rerun()

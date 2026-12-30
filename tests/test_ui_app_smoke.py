@@ -34,11 +34,17 @@ from src.config import AUDIT_DB_PATH, format_app_version
 
 at = AppTest.from_file(str(project_root / "app.py"), default_timeout=60)
 
+def _click_by_label(app_test: AppTest, label: str) -> None:
+    btn = next((b for b in app_test.button if b.label == label), None)
+    assert btn is not None, f"Button not found: {label} (available={[b.label for b in app_test.button]})"
+    btn.click()
+
 # 1. 初回起動：初回セットアップ画面が表示され例外がないこと
 at.run(timeout=60)
 assert not at.exception, f"Initial render failed: {at.exception}"
 assert at.session_state["auth_user"] is None
 assert len(at.text_input) >= 4
+assert at.button(key="open_help_btn") is not None
 expected_ver = format_app_version()
 assert any(expected_ver in m.value for m in at.markdown), f"Footer version missing: {expected_ver}"
 
@@ -47,7 +53,7 @@ at.text_input[0].input("admin01")
 at.text_input[1].input("管理 太郎")
 at.text_input[2].input("1234")
 at.text_input[3].input("1234")
-at.button[0].click()
+_click_by_label(at, "管理者を登録して開始する")
 at.run(timeout=60)
 assert not at.exception, f"Initial admin submit failed: {at.exception}"
 
@@ -97,19 +103,29 @@ assert at.text_input[0].label == "PIN（4〜6桁数字）"
 
 # 5. 誤 PIN でのログインは拒否され、エラー表示＋未ログイン維持されること
 at.text_input[0].input("9999")
-at.button[0].click()
+_click_by_label(at, "ログイン")
 at.run(timeout=60)
 assert not at.exception, f"Bad PIN submit failed: {at.exception}"
 assert at.session_state["auth_user"] is None
 assert len(at.error) >= 1
 
-# 6. 正 PIN で再ログイン成功し、メイン画面へ復帰すること
-at.text_input[0].input("1234")
-at.button[0].click()
+# 6. 全角数字 PIN でも正規化されて再ログイン成功し、メイン画面へ復帰すること
+at.text_input[0].input("１２３４")
+_click_by_label(at, "ログイン")
 at.run(timeout=60)
 assert not at.exception, f"Re-login failed: {at.exception}"
 re_user = at.session_state["auth_user"]
 assert re_user is not None and re_user.operator_id == "admin01"
+assert at.button(key="open_help_btn") is not None
+
+# 6.5 全画面共通「❓ 困ったとき」ヘルプダイアログが開けること
+at.button(key="open_help_btn").click()
+at.run(timeout=60)
+assert not at.exception, f"Help dialog failed: {at.exception}"
+assert at.session_state["show_help"] is True
+at.session_state["show_help"] = False
+at.run(timeout=60)
+assert not at.exception
 
 # 7. アカウント切替メニューに区切り線がなく、ログアウトが他ユーザーより下にあること＋他ユーザー選択で切替できること
 AuthStore(AUDIT_DB_PATH).add_user("emp001", "業務 花子", "operator", "5678", actor_id="admin01")
@@ -128,7 +144,7 @@ assert at.selectbox[0].value == "emp001"
 
 # 選択済みの emp001 のまま PIN のみ入力してログイン成功
 at.text_input[0].input("5678")
-at.button[0].click()
+_click_by_label(at, "ログイン")
 at.run(timeout=60)
 assert not at.exception, f"Operator login failed: {at.exception}"
 op_user = at.session_state["auth_user"]

@@ -178,12 +178,12 @@ def is_clock_helper_available(helper_path: Path = CLOCK_HELPER_PATH) -> tuple[bo
     if not path.is_file():
         return (
             False,
-            f"時刻校正ヘルパー（{path}）が未設置です。端末で sudo bash ~/ai-cleangate/scripts/setup-clock-helper.sh を実行してください。",
+            f"時刻合わせ機能の初期設定が完了していません。導入元の保守窓口へ連絡してください（保守情報：{path} 未設置）。",
         )
     if not os.access(path, os.X_OK):
         return (
             False,
-            f"時刻校正ヘルパー（{path}）に実行権限がありません。setup-clock-helper.sh を再実行してください。",
+            f"時刻合わせ機能の権限設定が完了していません。導入元の保守窓口へ連絡してください（保守情報：{path} 実行権限なし）。",
         )
     return True, f"時刻校正ヘルパー利用可能（{path}）"
 

@@ -17,6 +17,7 @@ ENTITY_STYLES: dict[str, tuple[str, str, str]] = {
     "JP_ADDRESS": ("#FFEDD5", "#9A3412", "住所"),
     "JP_MY_NUMBER": ("#FEE2E2", "#991B1B", "個人番号"),
     "JP_DATE": ("#E0F2FE", "#075985", "日付"),
+    "DATE_TIME": ("#E0F2FE", "#075985", "日時"),
     "LOCAL_FACILITY": ("#FEF9C3", "#854D0E", "施設"),
     "LOCAL_ORG": ("#ECFCCB", "#3F6212", "団体"),
     "LOCAL_AREA": ("#DCFCE7", "#166534", "地域"),
@@ -342,7 +343,8 @@ def render_network_warning_banner(reasons: tuple[str, ...] | list[str] = ()) -> 
     return (
         '<div class="cg-net-alert">'
         "⚠️ このパソコンは現在、外部と通信できる状態です。"
-        "個人情報を含むファイルを処理する前に、管理者へ通信遮断の確認を依頼してください。"
+        "個人情報を含むファイルを処理する前に、LANケーブルを抜くか Wi-Fi をオフにしてください"
+        "（判断に迷う場合は、管理者または導入元の保守窓口へ連絡してください）。"
         f"{detail_html}"
         "</div>"
     )
@@ -484,17 +486,21 @@ def render_file_row_label(
     conversion_summary: str = "",
     *,
     converted: bool = False,
+    show_conversion: bool = False,
 ) -> str:
-    """一覧画面の1行（状態バッジ＋ファイル名＋控えめな文字コード・改行変換表示）を描画する."""
+    """一覧画面の1行（状態バッジ＋ファイル名＋必要時のみ変換表示）を描画する."""
     wrap_cls = "cg-row-label cg-row-warn-bar" if status == "warn" else "cg-row-label"
-    conv_text = conversion_summary.strip() or "入力: UTF-8 / LF（変換なし）"
-    conv_cls = "cg-conv-note is-converted" if converted else "cg-conv-note"
+    conv_html = ""
+    if show_conversion:
+        conv_text = conversion_summary.strip() or "入力: UTF-8 / LF（変換なし）"
+        conv_cls = "cg-conv-note is-converted" if converted else "cg-conv-note"
+        conv_html = f'<div class="{conv_cls}">{html.escape(conv_text)}</div>'
     return (
         f'<div class="{wrap_cls}">'
         f"{render_status_badge(status)}"
         f'<span class="cg-row-filename">{html.escape(filename)}</span>'
         "</div>"
-        f'<div class="{conv_cls}">{html.escape(conv_text)}</div>'
+        f"{conv_html}"
     )
 
 
@@ -503,7 +509,7 @@ def render_drop_hero() -> str:
     return (
         '<div class="cg-drop-hero">'
         f'<div class="cg-drop-icon">{SVG_ICONS["upload"]}</div>'
-        '<div class="cg-drop-title">ファイルをここへドロップ</div>'
+        '<div class="cg-drop-title">ファイルをここへ入れるか、下のボタンで選択</div>'
         "</div>"
     )
 
@@ -514,11 +520,19 @@ def render_complete_card(
     deleted_src: int = 0,
     *,
     title: str = "保存しました",
+    show_usb_eject_hint: bool = False,
 ) -> str:
     """保存完了画面のメイン表示."""
     sub_html = (
         f'<div class="cg-done-sub">USB 内の元ファイル {deleted_src} 件を自動削除しました</div>'
         if deleted_src > 0
+        else ""
+    )
+    eject_html = (
+        '<div class="cg-done-eject">'
+        "💡 USB メモリを抜くときは、ファイル管理画面の取り出しアイコン（⏏️）を押してから安全に取り外してください。"
+        "</div>"
+        if show_usb_eject_hint
         else ""
     )
     return (
@@ -527,6 +541,7 @@ def render_complete_card(
         f'<div class="cg-done-title">{html.escape(title)}</div>'
         f'<div class="cg-done-dest">{html.escape(dest_label)}（{exported_count}件）</div>'
         f"{sub_html}"
+        f"{eject_html}"
         "</div>"
     )
 
@@ -571,8 +586,8 @@ def render_audit_verify_banner(
     if ok:
         return (
             f'<div class="cg-verdict-pass">{SVG_ICONS["check"]} '
-            f'<div><div>PASS：改ざん検知 0 件（全レコードの整合性を確認しました）</div>'
-            f'<div style="font-size:0.8rem;font-weight:600;margin-top:2px;">{meta}</div></div></div>'
+            f'<div><div>PASS：改ざん検知 0 件（記録はすべて正しく保護されています）</div>'
+            f'<div style="font-size:0.84rem;font-weight:600;margin-top:2px;">{meta}</div></div></div>'
         )
 
     ids_text = ", ".join(str(i) for i in tampered_ids[:20])
@@ -580,8 +595,8 @@ def render_audit_verify_banner(
         ids_text += f" …ほか {len(tampered_ids) - 20} 件"
     return (
         f'<div class="cg-verdict-danger">{SVG_ICONS["warn"]} '
-        f'<div><div>FAIL：改ざんまたはレコード欠損を検知しました（{len(tampered_ids)} 件 / 該当 ID: {html.escape(ids_text)}）</div>'
-        f'<div style="font-size:0.8rem;font-weight:600;margin-top:2px;">{meta}</div></div></div>'
+        f'<div><div>FAIL：改ざんまたは記録の欠損を検知しました（{len(tampered_ids)} 件 / 該当 ID: {html.escape(ids_text)}）</div>'
+        f'<div style="font-size:0.84rem;font-weight:600;margin-top:2px;">{meta}</div></div></div>'
     )
 
 
@@ -603,11 +618,11 @@ def render_clock_anomaly_banner(
     title = kind_titles.get(anomaly_kind, "⚠️ 端末の時刻異常を検知しました")
     if is_admin:
         if can_resolve_by_time_check:
-            action_hint = "管理者設定の「時刻点検・校正」から、現在時刻が正しければ「ズレなし確認」で解除、ズレていれば時刻校正を行ってください。"
+            action_hint = "管理者設定の「時刻点検・校正」から、スマホ等の時計と見比べて正しければ「ズレなし確認」で解除、ズレていれば時刻合わせを行ってください。"
         else:
-            action_hint = "管理者設定の「時刻点検・校正」から正しい現在時刻へ校正してください（ボタン電池切れの場合は電池交換も検討してください）。"
+            action_hint = "管理者設定の「時刻点検・校正」から正しい現在時刻へ合わせてください（頻繁にズレる場合は導入元の保守窓口へ電池交換を相談してください）。"
     else:
-        action_hint = "管理者へ連絡し、時刻の確認・校正が完了するまでお待ちください。"
+        action_hint = "管理者（または導入元の保守窓口）へ連絡し、時計の確認・調整が完了するまでお待ちください。"
 
     meta_parts = [f"現在の端末時刻: {html.escape(now_iso)}"]
     if reference_iso:

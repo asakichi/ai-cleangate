@@ -18,6 +18,7 @@ from src.bcp_backup import (
 from src.config import MIN_PASSPHRASE_LENGTH, USB_BACKUP_EXPORT_DIRNAME
 from src.ui.helpers import (
     NARROW_FIELD_COLUMNS,
+    normalize_pin_input,
     operator_kwargs,
     render_bcp_inspect_preview,
     select_target_usb,
@@ -52,7 +53,8 @@ def render_bcp_backup_tab(
     )
 
     # 1. バックアップ作成
-    st.markdown(f"**① まるごと暗号化バックアップを作成（USB / {USB_BACKUP_EXPORT_DIRNAME}）**")
+    st.markdown(f"**① 端末のデータをまるごと暗号化バックアップ（USB / {USB_BACKUP_EXPORT_DIRNAME}）**")
+    st.caption("パソコンの故障や買い替えに備えて、地元辞書・ユーザー情報・操作記録をまとめて USB へ控え保存します。")
     if clock_blocked:
         st.error("時刻異常を検知中のため、バックアップ作成は一時停止しています。")
 
@@ -64,15 +66,16 @@ def render_bcp_backup_tab(
             empty_caption="書き込み可能な USB メモリを接続すると暗号化バックアップを書き出せます。",
         )
 
-        with st.form("admin_bcp_export_form", clear_on_submit=True):
+        bcp_exp_nonce = int(st.session_state.get("bcp_exp_form_nonce", 0))
+        with st.form(f"admin_bcp_export_form_{bcp_exp_nonce}", clear_on_submit=False):
             bcp_pass1 = st.text_input(
-                f"バックアップ用パスフレーズ（{MIN_PASSPHRASE_LENGTH}文字以上）",
+                f"バックアップ用パスワード（{MIN_PASSPHRASE_LENGTH}文字以上・必須）",
                 type="password",
                 autocomplete="off",
             )
-            bcp_pass2 = st.text_input("パスフレーズ（確認）", type="password", autocomplete="off")
+            bcp_pass2 = st.text_input("パスワード（確認・必須）", type="password", autocomplete="off")
             bcp_pin = st.text_input(
-                "管理者 PIN 再認証（4〜6桁数字・必須）",
+                "管理者 PIN 再確認（4〜6桁数字・必須）",
                 type="password",
                 max_chars=6,
                 autocomplete="off",
@@ -85,7 +88,7 @@ def render_bcp_backup_tab(
 
         if bcp_exp_sub and target_usb is not None:
             if bcp_pass1 != bcp_pass2:
-                st.error("確認用パスフレーズが一致しません。")
+                st.error("確認用パスワードが一致しません。")
             else:
                 try:
                     res = create_bcp_backup(
@@ -93,14 +96,14 @@ def render_bcp_backup_tab(
                         logger,
                         auth_store,
                         passphrase=bcp_pass1,
-                        admin_pin=bcp_pin,
+                        admin_pin=normalize_pin_input(bcp_pin),
                         **operator_kwargs(current_user),
                     )
                     if res.ok:
+                        st.session_state["bcp_exp_form_nonce"] = bcp_exp_nonce + 1
                         st.session_state["settings_focus_bcp"] = True
                         st.session_state["bcp_flash_success"] = (
-                            f"{res.message}（監査ログ {res.audit_rows_count} 件・辞書 {res.dictionary_terms_count} 語・"
-                            f"SHA-256: {res.archive_sha256[:16]}…）"
+                            f"{res.message}（操作記録 {res.audit_rows_count} 件・辞書 {res.dictionary_terms_count} 語）"
                         )
                         st.rerun()
                     else:
@@ -110,47 +113,70 @@ def render_bcp_backup_tab(
 
     # 2. バックアップ検証・復元
     st.divider()
-    st.markdown("**② 暗号化バックアップの検証・復元（既存 DB を自動退避して適用）**")
+    st.markdown("**② 暗号化バックアップの確認・復元（現在のデータは自動退避されます）**")
     if clock_blocked:
-        st.error("時刻異常を検知中のため、バックアップ復元は一時停止しています（先に時刻点検・校正を完了してください）。")
+        st.error("時刻異常を検知中のため、バックアップ復元は一時停止しています（先に「時計の点検・合わせ」を完了してください）。")
     st.caption(
-        "※復元先端末に既存の保持ポリシー設定（config/plan_policy.json）がある場合は上書きせず保護します。"
+        "※復元先端末に既存の保持期間設定がある場合は上書きせず保護します。"
         "復元完了後は安全のため再ログイン画面へ戻ります。"
     )
 
     usb_backups = discover_usb_bcp_backups()
     if not usb_backups:
-        st.caption(f"USB（{USB_BACKUP_EXPORT_DIRNAME} 等）に .cgbackup ファイルが見つかりません。")
+        st.caption(f"USB（{USB_BACKUP_EXPORT_DIRNAME} 等）にバックアップファイル（.cgbackup）が見つかりません。")
         return
 
     _, rst_col, _ = st.columns(NARROW_FIELD_COLUMNS)
     with rst_col:
         picked_bcp = st.selectbox(
-            "復元対象バックアップ（.cgbackup）",
+            "復元するバックアップ（.cgbackup）",
             options=usb_backups,
             format_func=lambda p: f"{p.parent.name}/{p.name}",
             key="bcp_restore_file_select",
         )
+        if st.session_state.get("_verified_bcp_path") != str(picked_bcp):
+            st.session_state.pop("_verified_bcp_passphrase", None)
+            st.session_state.pop("_verified_bcp_path", None)
 
-        with st.form("admin_bcp_inspect_form", clear_on_submit=True):
-            chk_pass = st.text_input("復号パスフレーズ（事前検証用）", type="password", autocomplete="off")
-            if st.form_submit_button("① バックアップの整合性を事前検証（プレビュー）"):
+        with st.form("admin_bcp_inspect_form", clear_on_submit=False):
+            chk_pass = st.text_input("復号パスワード（事前確認用・必須）", type="password", autocomplete="off")
+            if st.form_submit_button("① バックアップの中身を事前確認する"):
                 insp = inspect_bcp_backup(picked_bcp, chk_pass)
                 st.session_state["bcp_inspect_result"] = insp
+                if insp.ok:
+                    st.session_state["_verified_bcp_passphrase"] = chk_pass
+                    st.session_state["_verified_bcp_path"] = str(picked_bcp)
+                else:
+                    st.session_state.pop("_verified_bcp_passphrase", None)
+                    st.session_state.pop("_verified_bcp_path", None)
 
         insp_cached: BcpInspectResult | None = st.session_state.get("bcp_inspect_result")
         render_bcp_inspect_preview(insp_cached, picked_bcp, compact_policy_notice=False)
 
-        with st.form("admin_bcp_restore_form", clear_on_submit=True):
-            rst_pass = st.text_input("復号パスフレーズ（復元実行用）", type="password", autocomplete="off")
+        verified_pw = (
+            st.session_state.get("_verified_bcp_passphrase", "")
+            if st.session_state.get("_verified_bcp_path") == str(picked_bcp)
+            else ""
+        )
+
+        with st.form("admin_bcp_restore_form", clear_on_submit=False):
+            if verified_pw:
+                st.caption("✓ ①で確認済みのパスワードをそのまま使用できます（再入力は不要です）。")
+                rst_pass_input = st.text_input(
+                    "復号パスワード（確認済みのため空欄で可）",
+                    type="password",
+                    autocomplete="off",
+                )
+            else:
+                rst_pass_input = st.text_input("復号パスワード（必須）", type="password", autocomplete="off")
             rst_pin = st.text_input(
-                "管理者 PIN 再認証（4〜6桁数字・必須）",
+                "管理者 PIN 再確認（4〜6桁数字・必須）",
                 type="password",
                 max_chars=6,
                 autocomplete="off",
             )
             rst_confirm = st.checkbox(
-                "現在のローカル DB を自動退避したうえで、このバックアップから復元することに同意します",
+                "現在のデータを自動退避したうえで、このバックアップから復元することに同意します",
                 value=False,
             )
             rst_sub = st.form_submit_button(
@@ -162,12 +188,13 @@ def render_bcp_backup_tab(
             if not rst_confirm:
                 st.error("復元実行の同意チェックを入れてください。")
             else:
+                effective_pw = rst_pass_input if rst_pass_input else verified_pw
                 try:
                     rst_res = restore_bcp_backup(
                         picked_bcp,
-                        rst_pass,
+                        effective_pw,
                         admin_operator_id=current_user.operator_id,
-                        admin_pin=rst_pin,
+                        admin_pin=normalize_pin_input(rst_pin),
                         is_initial_setup=False,
                         operator_role=current_user.role,
                     )

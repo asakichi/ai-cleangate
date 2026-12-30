@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from pathlib import Path
 from typing import Any
 
 import streamlit as st
@@ -20,18 +21,21 @@ from src.pipeline import (
     finalize_and_export_to_usb,
     item_needs_attention,
     list_error_files,
+    load_item_draft,
 )
 from src.ui.helpers import (
     UPLOAD_TYPES,
     build_download_payload,
     container_align_kwargs,
+    discover_usb_input_files,
     item_status,
     operator_kwargs,
     process_uploaded_files,
+    process_usb_selected_files,
     select_target_usb,
     sort_items,
 )
-from src.ui.session import logout_and_lock
+from src.ui.session import close_help_dialog, dialog_kwargs, logout_and_lock
 from src.ui_components import (
     render_clock_reminder_banner,
     render_complete_card,
@@ -43,17 +47,106 @@ from src.ui_components import (
 )
 
 
+@st.dialog("❓ かんたん使い方・困ったとき", **dialog_kwargs(close_help_dialog))
+def show_help_dialog() -> None:
+    """全画面共通の平易なヘルプ・トラブル対処ガイド（WCAG 2.2 3.2.6 準拠）."""
+    st.markdown("#### 基本の 3 ステップ")
+    st.markdown(
+        "1. **ファイルを入れる**：USB メモリを挿してファイルを選ぶか、枠へドラッグ＆ドロップします。\n"
+        "2. **要確認をチェック**：オレンジ色の「⚠️ 要確認」があるファイルだけ「確認・修正」を開き、赤枠に個人情報が残っていないか見比べます。\n"
+        "3. **USB に保存して終了**：青い「USB に保存」ボタンを押して完了です。終わったら「終了してログアウト」を押してください。"
+    )
+    st.divider()
+    with st.expander("USB メモリの挿し方・安全な抜き方"):
+        st.markdown(
+            "- **取り込むとき**：USB メモリをパソコンに挿すと、画面に「USB メモリ内のファイルから選ぶ」欄が出ます（出ない場合は「USB を再読み込み」を押してください）。\n"
+            "- **保存先**：USB メモリの中に自動で `安全化済み` フォルダが作られ、その中に保存されます。\n"
+            "- **抜くとき**：保存完了後、ファイル管理画面の取り出しアイコン（⏏️）を押してから USB メモリを抜いてください。"
+        )
+    with st.expander("赤く「外部通信が有効です」と出たとき"):
+        st.markdown(
+            "- このパソコンがインターネットや社内ネットワークにつながっている状態です。\n"
+            "- **対処方法**：LAN ケーブルが挿さっていれば抜くか、画面右上のメニューから **Wi-Fi をオフ** にしてください。\n"
+            "- 緑色の「● 外部通信 遮断中」に戻れば安全に作業できます。判断に迷う場合は導入元の保守窓口へ連絡してください。"
+        )
+    with st.expander("「要確認」が出たときの直し方"):
+        st.markdown(
+            "- 対象ファイルの「確認・修正」ボタンを押し、左（原文）と右（匿名化後）を見比べます。\n"
+            "- **個人情報が残っていたら**：右上の「手動修正」をオンにして、`[氏名]` や `〇〇` に書き換えるか削除してください（「まとめて `[マスク済]` に置き換える」ボタンも使えます）。\n"
+            "- **個人情報ではなかったら（誤検出）**：そのまま下部の確認チェックを入れて「✓ 確認OK（確定）」を押してください。"
+        )
+    with st.expander("画面が勝手にロックされた・時計のエラーが出たとき"):
+        st.markdown(
+            "- **自動ロック**：一定時間操作がないと安全のため自動でロックされます。作業途中のファイルや手動修正の内容は自動保護されているため、もう一度ログインすれば続きから再開できます。\n"
+            "- **時計の異常で止まったとき**：管理者アカウントでログインし、「⚙️ 設定」→「時計の点検・合わせ」からスマホ等の正確な時計に合わせて調整してください。解決しない場合は導入元の保守窓口へ連絡してください。"
+        )
+
+
+def _render_usb_direct_picker(
+    anonymizer: JapaneseAnonymizer,
+    logger: AuditLogger,
+    current_user: AuthUser,
+    app_settings: AppSettings,
+    *,
+    key_prefix: str,
+) -> None:
+    """接続中 USB 内の対応ファイルを画面上から直接選択して取り込む UI."""
+    usb_files = discover_usb_input_files()
+    usb_mounts = find_usb_mounts(require_writable=False)
+
+    if usb_files:
+        st.markdown("##### 💾 USB メモリ内のファイルから選んで取り込む（かんたん）")
+        st.caption("USB メモリを挿すだけで、対応ファイル（Word / Excel / PDF / テキスト）がここに表示されます。")
+        option_paths = [fpath for _, fpath in usb_files]
+        label_map: dict[Path, str] = {}
+        for root, fpath in usb_files:
+            try:
+                rel = fpath.relative_to(root).as_posix()
+            except ValueError:
+                rel = fpath.name
+            label_map[fpath] = f"{root.name} / {rel}"
+
+        picked = st.multiselect(
+            "取り込むファイルを選択（複数選択できます）",
+            options=option_paths,
+            format_func=lambda p: label_map.get(p, p.name),
+            placeholder="ここをクリックしてファイルを選ぶ…",
+            key=f"{key_prefix}_usb_file_pick_{st.session_state['uploader_nonce']}",
+        )
+        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+            if st.button(
+                f"選んだファイルを匿名化する（{len(picked)}件）" if picked else "選んだファイルを匿名化する",
+                type="primary",
+                disabled=not bool(picked),
+                key=f"{key_prefix}_usb_import_btn",
+            ):
+                process_usb_selected_files(picked, anonymizer, logger, current_user, app_settings)
+            if st.button("USB を再読み込み", key=f"{key_prefix}_usb_reload_btn"):
+                st.rerun()
+        st.markdown('<hr style="margin:16px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
+    elif usb_mounts:
+        st.caption("💾 接続中の USB メモリ内には、未処理の対応ファイルが見つかりませんでした（下の枠からも選択できます）。")
+        if st.button("USB を再読み込み", key=f"{key_prefix}_usb_empty_reload_btn"):
+            st.rerun()
+        st.markdown('<hr style="margin:12px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
+    else:
+        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+            st.caption("💾 USB メモリを挿すと、ここからファイル一覧を直接選べます。")
+            if st.button("USB を探す", key=f"{key_prefix}_usb_scan_btn"):
+                st.rerun()
+
+
 def render_top_bar(
     net_status: NetworkStatus,
     current_user: AuthUser | None,
     logger: AuditLogger,
     auth_store: AuthStore | None = None,
 ) -> None:
-    """極薄トップバー（1段目: ブランド＋通信状態 / 2段目: ログインユーザー＋アカウント切替・設定）を描画する."""
+    """極薄トップバー（1段目: ブランド＋通信状態 / 2段目: ログインユーザー＋アカウント切替・設定・ヘルプ）を描画する."""
     st.markdown(render_minimal_brand(is_isolated=net_status.is_isolated), unsafe_allow_html=True)
 
     if current_user is not None:
-        u_info, u_actions = st.columns([5.4, 4.6], vertical_alignment="center")
+        u_info, u_actions = st.columns([4.6, 5.4], vertical_alignment="center")
         with u_info:
             st.markdown(
                 f'<div class="cg-userbar-wrap">{render_operator_pill(current_user.display_name, current_user.role)}</div>',
@@ -109,10 +202,29 @@ def render_top_bar(
                     help="設定を開く",
                 ):
                     st.session_state["active_detail_id"] = None
+                    st.session_state["show_help"] = False
                     st.session_state["settings_focus_clock"] = False
                     st.session_state["settings_focus_bcp"] = False
                     st.session_state["show_settings"] = True
                     st.rerun()
+                if st.button(
+                    "❓ 困ったとき",
+                    key="open_help_btn",
+                    help="かんたん使い方・トラブル対処を開く",
+                ):
+                    st.session_state["active_detail_id"] = None
+                    st.session_state["show_settings"] = False
+                    st.session_state["show_help"] = True
+                    st.rerun()
+    else:
+        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
+            if st.button(
+                "❓ 困ったとき",
+                key="open_help_btn",
+                help="かんたん使い方・トラブル対処を開く",
+            ):
+                st.session_state["show_help"] = True
+                st.rerun()
 
     st.markdown('<hr class="cg-min-divider">', unsafe_allow_html=True)
 
@@ -168,16 +280,25 @@ def render_initial_screen(
     app_settings: AppSettings,
 ) -> None:
     with st.container(border=True):
+        _render_usb_direct_picker(
+            anonymizer,
+            logger,
+            current_user,
+            app_settings,
+            key_prefix="init",
+        )
         st.markdown(render_drop_hero(), unsafe_allow_html=True)
         uploaded = st.file_uploader(
-            "ファイルを選択",
+            "ファイルを選択（Browse files ボタンから選べます）",
             type=UPLOAD_TYPES,
             accept_multiple_files=True,
             key=f"dropzone_{st.session_state['uploader_nonce']}",
             label_visibility="collapsed",
         )
         st.markdown(
-            '<div class="cg-ext-hint">txt / csv / docx / xlsx / pdf</div>',
+            '<div class="cg-ext-hint">'
+            "対応ファイル：Word（.docx）・Excel（.xlsx）・PDF（.pdf）・テキスト（.txt / .csv）"
+            "</div>",
             unsafe_allow_html=True,
         )
         if uploaded:
@@ -193,12 +314,36 @@ def render_list_screen(
 ) -> None:
     ordered = sort_items(pending_items)
     warn_count = sum(1 for it in ordered if item_needs_attention(it))
+    done_count = sum(1 for it in ordered if item_status(it) == "done")
+    auto_count = len(ordered) - warn_count - done_count
 
     with st.container(border=True):
-        for idx, item in enumerate(ordered):
+        # 全体サマリーバー（大量投入時でも進捗を一目で把握）
+        st.markdown(
+            '<div class="cg-summary-bar">'
+            f"<span>処理待ち <strong>全 {len(ordered)} 件</strong></span>"
+            f'<span class="cg-sum-sep">｜</span>'
+            f'<span class="cg-sum-warn">⚠️ 要確認 {warn_count} 件</span>'
+            f'<span class="cg-sum-auto">✓ 自動チェック済 {auto_count} 件</span>'
+            f'<span class="cg-sum-done">✓ 確認済 {done_count} 件</span>'
+            "</div>",
+            unsafe_allow_html=True,
+        )
+
+        displayed = ordered
+        if len(ordered) >= 10 and warn_count > 0:
+            only_warn = st.toggle(
+                f"「⚠️ 要確認」のファイルだけを表示する（{warn_count}件）",
+                value=False,
+                key="list_only_warn_toggle",
+            )
+            if only_warn:
+                displayed = [it for it in ordered if item_needs_attention(it)]
+
+        for idx, item in enumerate(displayed):
             item_id = item["item_id"]
             status = item_status(item)
-            col_l, col_r = st.columns([6.8, 1.2], vertical_alignment="center")
+            col_l, col_r = st.columns([6.3, 1.7], vertical_alignment="center")
             with col_l:
                 conv_summary = str(item.get("conversion_summary") or "入力: UTF-8 / LF（変換なし）")
                 converted = bool(item.get("encoding_converted") or item.get("newline_converted"))
@@ -208,19 +353,30 @@ def render_list_screen(
                         status,
                         conv_summary,
                         converted=converted,
+                        show_conversion=False,
                     ),
                     unsafe_allow_html=True,
                 )
             with col_r:
                 with st.container(**container_align_kwargs(horizontal_alignment="right")):
-                    if st.button("詳細", key=f"detail_btn_{item_id}"):
-                        st.session_state[f"edit_{item_id}"] = item["anonymized_text"]
-                        st.session_state[f"toggle_edit_{item_id}"] = False
+                    btn_text = "確認・修正" if status == "warn" else "中身を見る"
+                    if st.button(btn_text, key=f"detail_btn_{item_id}"):
+                        saved_draft = load_item_draft(item_id, current_user.operator_id)
+                        if saved_draft is not None and saved_draft != item["anonymized_text"]:
+                            st.session_state[f"edit_{item_id}"] = saved_draft
+                            st.session_state[f"draft_restored_{item_id}"] = True
+                            st.session_state[f"toggle_edit_{item_id}"] = True
+                        else:
+                            st.session_state[f"edit_{item_id}"] = item["anonymized_text"]
+                            st.session_state[f"draft_restored_{item_id}"] = False
+                            st.session_state[f"toggle_edit_{item_id}"] = False
                         st.session_state[f"qmemo_{item_id}"] = ""
+                        st.session_state.pop(f"confirm_quarantine_{item_id}", None)
                         st.session_state["show_settings"] = False
+                        st.session_state["show_help"] = False
                         st.session_state["active_detail_id"] = item_id
                         st.rerun()
-            if idx < len(ordered) - 1:
+            if idx < len(displayed) - 1:
                 st.markdown('<hr style="margin:6px 0;border:none;border-top:1px solid #F1F5F9;">', unsafe_allow_html=True)
 
         st.markdown('<hr style="margin:14px 0 16px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
@@ -229,7 +385,7 @@ def render_list_screen(
 
         if warn_count > 0:
             st.markdown(
-                f'<div class="cg-guide-warn">⚠️ 要確認（{warn_count}件）の「詳細」を確認してください</div>',
+                f'<div class="cg-guide-warn">⚠️ 要確認（{warn_count}件）の「確認・修正」を開いて確認してください</div>',
                 unsafe_allow_html=True,
             )
             with st.container(**container_align_kwargs(horizontal_alignment="center")):
@@ -255,19 +411,21 @@ def render_list_screen(
                     key="save_to_usb_btn",
                 ):
                     try:
-                        summary = finalize_and_export_to_usb(
-                            target_usb,
-                            logger,
-                            local_dict_source=anonymizer.dictionary,
-                            delete_usb_source=bool(app_settings.delete_usb_source),
-                            **operator_kwargs(current_user),
-                        )
+                        with st.spinner("USB メモリへ保存しています…"):
+                            summary = finalize_and_export_to_usb(
+                                target_usb,
+                                logger,
+                                local_dict_source=anonymizer.dictionary,
+                                delete_usb_source=bool(app_settings.delete_usb_source),
+                                **operator_kwargs(current_user),
+                            )
                         usb_label = target_usb.name or "USB"
                         st.session_state["completed_info"] = {
                             "count": summary.exported_count,
                             "dest_label": f"USB（{usb_label}）/ {USB_OUTPUT_DIRNAME}",
                             "deleted_src": summary.deleted_source_count,
                         }
+                        st.session_state["confirm_discard_all"] = False
                         st.rerun()
                     except (OSError, ClockAnomalyError) as exc:
                         st.error(f"USB への保存に失敗しました: {exc}")
@@ -279,7 +437,9 @@ def render_list_screen(
             )
         else:
             st.markdown(
-                '<div class="cg-dest-note" style="margin-bottom:10px;">USB を接続してください</div>',
+                '<div class="cg-dest-note" style="margin-bottom:10px;">'
+                "USB メモリをパソコンに挿してから、下の「USB を再検出」ボタンを押してください。"
+                "</div>",
                 unsafe_allow_html=True,
             )
             with st.container(**container_align_kwargs(horizontal_alignment="center")):
@@ -290,16 +450,18 @@ def render_list_screen(
                     key="fallback_download_btn",
                 ):
                     try:
-                        files = finalize_and_collect_downloads(
-                            logger,
-                            local_dict_source=anonymizer.dictionary,
-                            **operator_kwargs(current_user),
-                        )
+                        with st.spinner("ダウンロード用のファイルを準備しています…"):
+                            files = finalize_and_collect_downloads(
+                                logger,
+                                local_dict_source=anonymizer.dictionary,
+                                **operator_kwargs(current_user),
+                            )
                     except ClockAnomalyError as exc:
                         st.error(str(exc))
                         st.rerun()
                         return
                     dl_name, dl_bytes, mime = build_download_payload(files)
+                    st.session_state["download_clicked"] = False
                     st.session_state["pending_download"] = {
                         "name": dl_name,
                         "bytes": dl_bytes,
@@ -312,22 +474,18 @@ def render_list_screen(
         with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
             if st.button("＋ ファイルを追加", key="toggle_add_more"):
                 st.session_state["show_add_uploader"] = not st.session_state.get("show_add_uploader", False)
-                st.rerun()
-            if st.button("やり直す", key="discard_all_btn"):
-                try:
-                    discard_pending_items(
-                        logger=logger,
-                        reason="operator_discard_all",
-                        **operator_kwargs(current_user),
-                    )
-                except ClockAnomalyError as exc:
-                    st.error(str(exc))
-                    st.rerun()
-                    return
-                st.session_state["show_add_uploader"] = False
+                st.session_state["confirm_discard_all"] = False
                 st.rerun()
 
         if st.session_state.get("show_add_uploader", False):
+            st.markdown('<hr style="margin:12px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
+            _render_usb_direct_picker(
+                anonymizer,
+                logger,
+                current_user,
+                app_settings,
+                key_prefix="addmore",
+            )
             more_files = st.file_uploader(
                 "追加するファイルを選択",
                 type=UPLOAD_TYPES,
@@ -338,6 +496,40 @@ def render_list_screen(
             if more_files:
                 process_uploaded_files(more_files, anonymizer, logger, current_user, app_settings)
 
+        # 破壊的操作「やり直す」は「＋ファイルを追加」から空間分離し、2段階確認を必須化（One-Way Door 保護）
+        st.markdown('<hr style="margin:18px 0 12px 0;border:none;border-top:1px dashed #E2E8F0;">', unsafe_allow_html=True)
+        if st.session_state.get("confirm_discard_all", False):
+            st.markdown(
+                '<div class="cg-confirm-box">'
+                f"<strong>⚠️ 本当にすべてやり直しますか？（対象：{len(ordered)} 件）</strong><br>"
+                "確認・手動修正した内容も含め、この一覧のファイルはすべて取り消されます（USB 内の元ファイルは消えません）。"
+                "</div>",
+                unsafe_allow_html=True,
+            )
+            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+                if st.button("やめる（一覧に戻る）", type="primary", key="cancel_discard_all_btn"):
+                    st.session_state["confirm_discard_all"] = False
+                    st.rerun()
+                if st.button("はい、すべて破棄してやり直す", key="execute_discard_all_btn"):
+                    try:
+                        discard_pending_items(
+                            logger=logger,
+                            reason="operator_discard_all",
+                            **operator_kwargs(current_user),
+                        )
+                    except ClockAnomalyError as exc:
+                        st.error(str(exc))
+                        st.rerun()
+                        return
+                    st.session_state["show_add_uploader"] = False
+                    st.session_state["confirm_discard_all"] = False
+                    st.rerun()
+        else:
+            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+                if st.button("最初からやり直す（すべて取り消し）", key="discard_all_btn"):
+                    st.session_state["confirm_discard_all"] = True
+                    st.rerun()
+
 
 def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
     with st.container(border=True):
@@ -346,6 +538,7 @@ def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
                 exported_count=int(info["count"]),
                 dest_label=str(info["dest_label"]),
                 deleted_src=int(info.get("deleted_src", 0)),
+                show_usb_eject_hint=True,
             ),
             unsafe_allow_html=True,
         )
@@ -381,6 +574,10 @@ def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
                     st.error(f"書き出しに失敗しました: {exc}")
 
 
+def _mark_download_clicked() -> None:
+    st.session_state["download_clicked"] = True
+
+
 def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -> None:
     with st.container(border=True):
         st.markdown(
@@ -399,12 +596,21 @@ def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -
                 mime=dl_info["mime"],
                 type="primary",
                 key="actual_download_btn",
+                on_click=_mark_download_clicked,
             )
+        if not st.session_state.get("download_clicked", False):
+            st.markdown(
+                '<div class="cg-guide-warn" style="margin-top:12px;">'
+                "⚠️ 先に上の青い「ファイルを保存する」ボタンを押して、パソコンに保存してください。"
+                "</div>",
+                unsafe_allow_html=True,
+            )
+        else:
+            st.success("保存ボタンを押しました。パソコンの「ダウンロード」フォルダに保存されているか確認してください。")
         st.write("")
         with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
             if st.button(
                 "終了してログアウト（次のユーザーへ）",
-                type="primary",
                 key="dl_logout_btn",
             ):
                 logout_and_lock(
@@ -415,4 +621,5 @@ def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -
                 )
             if st.button("続けて別のファイルを処理する", key="next_after_dl_btn"):
                 st.session_state.pop("pending_download", None)
+                st.session_state["download_clicked"] = False
                 st.rerun()

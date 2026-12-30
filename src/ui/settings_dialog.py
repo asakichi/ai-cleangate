@@ -34,19 +34,21 @@ def show_settings_dialog(
         focus_clock = bool(st.session_state.get("settings_focus_clock")) or (not clock_status.ok)
         focus_bcp = bool(st.session_state.get("settings_focus_bcp")) and (not focus_clock)
         if focus_clock:
-            tab_clock, tab_dict, tab_users, tab_opt, tab_log, tab_bcp = st.tabs(
-                ["時刻点検・校正", "地元辞書", "ユーザー管理", "詳細オプション", "監査ログ", "BCP バックアップ"]
-            )
+            st.info("👉 下の「時計の点検・合わせ」タブを開いて操作してください。")
         elif focus_bcp:
-            tab_bcp, tab_dict, tab_users, tab_opt, tab_log, tab_clock = st.tabs(
-                ["BCP バックアップ", "地元辞書", "ユーザー管理", "詳細オプション", "監査ログ", "時刻点検・校正"]
-            )
-        else:
-            tab_dict, tab_users, tab_opt, tab_log, tab_clock, tab_bcp = st.tabs(
-                ["地元辞書", "ユーザー管理", "詳細オプション", "監査ログ", "時刻点検・校正", "BCP バックアップ"]
-            )
-        with tab_clock:
-            render_clock_settings_tab(clock_guard, clock_status, auth_store, current_user)
+            st.info("👉 下の「バックアップと復元」タブを開いて確認してください。")
+
+        # 空間記憶を守るため、タブの並び順は常に固定する
+        tab_dict, tab_users, tab_opt, tab_log, tab_clock, tab_bcp = st.tabs(
+            [
+                "地元辞書",
+                "ユーザー管理",
+                "詳細オプション",
+                "操作の記録（監査ログ）",
+                "時計の点検・合わせ",
+                "バックアップと復元",
+            ]
+        )
         with tab_dict:
             render_dictionary_settings_tab(
                 anonymizer,
@@ -68,6 +70,8 @@ def show_settings_dialog(
             )
         with tab_log:
             render_audit_log_tab(logger, current_user)
+        with tab_clock:
+            render_clock_settings_tab(clock_guard, clock_status, auth_store, current_user)
         with tab_bcp:
             render_bcp_backup_tab(
                 logger,

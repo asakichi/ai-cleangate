@@ -25,6 +25,8 @@ from src.pipeline import (
     enable_dictionary_term_with_audit,
 )
 from src.ui.helpers import (
+    format_dict_category_label,
+    normalize_pin_input,
     operator_kwargs,
     render_chips,
     sanitize_uploaded_filename,
@@ -54,11 +56,11 @@ def _render_dict_export_section(
         exp_scope = st.selectbox(
             "出力対象",
             options=["user_custom", "all_active"],
-            format_func=lambda s: "お客様育成辞書のみ（user_custom）" if s == "user_custom" else "有効な全辞書（マスタ＋育成）",
+            format_func=lambda s: "この端末で追加した語句のみ" if s == "user_custom" else "有効なすべての語句（初期登録＋追加分）",
             key="dict_exp_scope",
         )
         exp_encrypt = st.toggle(
-            "パスフレーズで暗号化アーカイブ（.cgdict）として出力する",
+            "パスワードで暗号化して書き出す（.cgdict 形式）",
             value=False,
             key="dict_exp_encrypt_toggle",
         )
@@ -68,38 +70,39 @@ def _render_dict_export_section(
             empty_caption="書き込み可能な USB メモリを接続してください。",
         )
 
-        with st.form("admin_dict_export_form", clear_on_submit=True):
+        exp_nonce = int(st.session_state.get("dict_exp_form_nonce", 0))
+        with st.form(f"admin_dict_export_form_{exp_nonce}", clear_on_submit=False):
             exp_pass1 = ""
             exp_pass2 = ""
             if exp_encrypt:
                 ep1, ep2 = st.columns(2)
                 with ep1:
                     exp_pass1 = st.text_input(
-                        f"暗号化パスフレーズ（{MIN_PASSPHRASE_LENGTH}文字以上）",
+                        f"暗号化パスワード（{MIN_PASSPHRASE_LENGTH}文字以上・必須）",
                         type="password",
                         autocomplete="off",
                     )
                 with ep2:
-                    exp_pass2 = st.text_input("暗号化パスフレーズ（確認）", type="password", autocomplete="off")
+                    exp_pass2 = st.text_input("暗号化パスワード（確認・必須）", type="password", autocomplete="off")
             consent_ok = st.checkbox(
                 "組織承認済みの暗号化 USB を使用し、機密情報の取り扱いに同意します",
                 value=False,
             )
             reauth_pin = st.text_input(
-                "管理者 PIN 再認証（4〜6桁数字・必須）",
+                "管理者 PIN 再確認（4〜6桁数字・必須）",
                 type="password",
                 max_chars=6,
                 autocomplete="off",
             )
             exp_submitted = st.form_submit_button(
-                f"USB（{USB_DICT_EXPORT_DIRNAME}）へエクスポート",
+                f"USB（{USB_DICT_EXPORT_DIRNAME}）へ書き出す",
                 type="primary",
                 disabled=clock_blocked or (target_usb is None),
             )
 
         if exp_submitted and target_usb is not None:
             if exp_encrypt and exp_pass1 != exp_pass2:
-                st.error("確認用の暗号化パスフレーズが一致しません。")
+                st.error("確認用の暗号化パスワードが一致しません。")
             else:
                 try:
                     exp_res = export_dictionary_to_usb(
@@ -109,12 +112,13 @@ def _render_dict_export_section(
                         auth_store,
                         scope=exp_scope,
                         consent_confirmed=consent_ok,
-                        admin_pin=reauth_pin,
+                        admin_pin=normalize_pin_input(reauth_pin),
                         encrypt=exp_encrypt,
                         passphrase=exp_pass1,
                         **operator_kwargs(current_user),
                     )
                     if exp_res.ok:
+                        st.session_state["dict_exp_form_nonce"] = exp_nonce + 1
                         st.session_state["dict_flash_success"] = exp_res.message
                         st.rerun()
                     else:
@@ -311,19 +315,26 @@ def render_dictionary_settings_tab(
         st.error("時刻異常を検知中のため、辞書の追加・削除・出力・取込は一時停止しています。")
 
     categories = anonymizer.dictionary.categories
-    for cat, terms in categories.items():
-        st.markdown(f"**{html.escape(cat)}**（{len(terms)}件）")
-        render_chips(terms, icon="🏷️")
+    st.caption("ここへ登録した地元の施設名・団体名・地域名は、自動的に隠されるようになります。")
 
-    st.divider()
-    with st.form("add_dict_term_modal", clear_on_submit=True):
-        st.markdown("**語句を追加**")
+    add_nonce = int(st.session_state.get("dict_add_form_nonce", 0))
+    with st.form(f"add_dict_term_modal_{add_nonce}", clear_on_submit=False):
+        st.markdown("**語句を追加する**")
         cat_options = list(categories.keys()) or ["LOCAL_FACILITY", "LOCAL_ORG", "LOCAL_AREA"]
-        c1, c2 = st.columns([1, 2])
+        c1, c2 = st.columns([1.2, 1.8])
         with c1:
-            new_cat = st.selectbox("カテゴリ", options=cat_options, key="dict_add_cat")
+            new_cat = st.selectbox(
+                "種類（必須）",
+                options=cat_options,
+                format_func=format_dict_category_label,
+                key=f"dict_add_cat_{add_nonce}",
+            )
         with c2:
-            new_term = st.text_input("追加する固有名詞", placeholder="例：〇〇小学校", key="dict_add_term")
+            new_term = st.text_input(
+                "隠したい固有名詞（必須）",
+                placeholder="例：〇〇小学校 / △△クリニック",
+                key=f"dict_add_term_{add_nonce}",
+            )
         if st.form_submit_button(
             "辞書に追加",
             type="primary",
@@ -341,20 +352,44 @@ def render_dictionary_settings_tab(
                 st.error(str(exc))
                 return
             if added:
+                st.session_state["dict_add_form_nonce"] = add_nonce + 1
                 st.session_state["dict_flash_success"] = f"追加しました：{new_term.strip()}"
                 st.rerun()
             else:
-                st.warning("空文字、またはすでに登録済みの語句です。")
+                st.warning("空欄、またはすでに登録されている語句です。")
+
+    st.divider()
+    total_terms = sum(len(terms) for terms in categories.values())
+    st.markdown(f"**登録済みの語句一覧（全 {total_terms} 件）**")
+    search_kw = st.text_input(
+        "登録済み語句を検索",
+        placeholder="例：市役所 / 駅（空欄ですべて表示）",
+        key="dict_search_kw",
+    ).strip()
+    for cat, terms in categories.items():
+        filtered = [t for t in terms if (not search_kw) or (search_kw.lower() in t.lower())]
+        cat_label = format_dict_category_label(cat)
+        expanded_default = bool(search_kw) or (len(filtered) <= 15)
+        with st.expander(f"{cat_label}（{len(filtered)}件）", expanded=expanded_default):
+            if filtered:
+                render_chips(filtered, icon="🏷️")
+            else:
+                st.caption("該当する語句はありません。")
 
     non_empty_cats = [cat for cat, terms in categories.items() if terms]
     if non_empty_cats:
         st.divider()
-        st.markdown("**語句を削除（無効化）**")
-        del_cat = st.selectbox("削除対象カテゴリ", options=non_empty_cats, key="dict_del_cat")
+        st.markdown("**語句を辞書から除外する（あとで元に戻せます）**")
+        del_cat = st.selectbox(
+            "除外する種類",
+            options=non_empty_cats,
+            format_func=format_dict_category_label,
+            key="dict_del_cat",
+        )
         del_terms = categories.get(del_cat, [])
-        del_term = st.selectbox("削除する語句", options=del_terms, key="dict_del_term")
+        del_term = st.selectbox("除外する語句", options=del_terms, key="dict_del_term")
         if st.button(
-            "選択した語句を辞書から削除",
+            "選択した語句を辞書から除外する",
             key="dict_del_btn",
             disabled=clock_blocked,
         ):
@@ -370,26 +405,26 @@ def render_dictionary_settings_tab(
                 st.error(str(exc))
                 return
             if disabled:
-                st.session_state["dict_flash_success"] = "選択した語句を削除（無効化）しました。"
+                st.session_state["dict_flash_success"] = f"「{del_term}」を辞書から除外しました（下の折りたたみからいつでも元に戻せます）。"
                 st.rerun()
             else:
-                st.warning("対象の語句はすでに削除されています。")
+                st.warning("対象の語句はすでに除外されています。")
 
     # 無効化済み語句の再有効化（誤検出除外の見直し用）
     inactive_terms = [
         row for row in anonymizer.dictionary.list_terms(include_inactive=True) if int(row.get("is_active", 1)) == 0
     ]
     if inactive_terms:
-        with st.expander(f"無効化済みの語句を確認・再有効化（{len(inactive_terms)}件）"):
+        with st.expander(f"除外済みの語句を確認・元に戻す（{len(inactive_terms)}件）"):
             inact_options = [(str(r["category"]), str(r["term"])) for r in inactive_terms]
             picked_inact = st.selectbox(
-                "再有効化する語句",
+                "元に戻す語句",
                 options=inact_options,
-                format_func=lambda pair: f"[{pair[0]}] {pair[1]}",
+                format_func=lambda pair: f"[{format_dict_category_label(pair[0])}] {pair[1]}",
                 key="dict_reenable_select",
             )
             if st.button(
-                "選択した語句を再有効化",
+                "選択した語句を元に戻す（再有効化）",
                 key="dict_reenable_btn",
                 disabled=clock_blocked,
             ):
@@ -405,13 +440,13 @@ def render_dictionary_settings_tab(
                     st.error(str(exc))
                     return
                 if enabled:
-                    st.session_state["dict_flash_success"] = f"再有効化しました：{picked_inact[1]}"
+                    st.session_state["dict_flash_success"] = f"元に戻しました：{picked_inact[1]}"
                     st.rerun()
 
     # 管理者専用：育成辞書の持ち出し・更新辞書 USB 安全マージ・他拠点辞書マージ（§8.4）
     if auth_store is not None and has_permission(current_user.role, "manage_dictionary_transfer"):
         st.divider()
-        st.markdown("**管理者専用：育成辞書のエクスポート・安全マージ取込**")
+        st.markdown("**管理者専用：辞書の USB 書き出し・取り込み**")
         _render_dict_export_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)
         _render_dict_pack_import_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)
         _render_dict_custom_import_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)

@@ -16,7 +16,12 @@ from src.clock_guard import (
     requires_adjust_reason,
 )
 from src.common import JST
-from src.ui.helpers import NARROW_FIELD_COLUMNS, operator_kwargs, resolve_safe_clock_input_date
+from src.ui.helpers import (
+    NARROW_FIELD_COLUMNS,
+    normalize_pin_input,
+    operator_kwargs,
+    resolve_safe_clock_input_date,
+)
 from src.ui_components import render_clock_status_card
 
 
@@ -75,9 +80,9 @@ def render_clock_settings_tab(
                     height=96,
                 )
                 btn_label = (
-                    "✓ 現在時刻が正確であることを確認し、ブロックを解除（TIME_CHECK）"
+                    "✓ 現在時刻が正確であることを確認し、ブロックを解除する"
                     if clock_status.can_resolve_by_time_check
-                    else "✓ ズレなし確認を記録する（TIME_CHECK）"
+                    else "✓ ズレなし確認を記録する"
                 )
                 if st.form_submit_button(btn_label, type="primary"):
                     try:
@@ -97,12 +102,12 @@ def render_clock_settings_tab(
             "下の「② オフライン時刻校正」から正しい現在時刻を設定してください。"
         )
 
-    # 2. オフライン時刻校正（TIME_ADJUST：管理者 PIN 再認証必須・大幅変更時は理由必須）
+    # 2. オフライン時刻校正（管理者 PIN 再確認必須・大幅変更時は理由必須）
     st.divider()
-    st.markdown("**② オフライン時刻校正（TIME_ADJUST）**")
+    st.markdown("**② 時計を正しい時刻に合わせる（オフライン時刻校正）**")
     st.caption(
         "スマートフォン等の正確な時計に合わせて日時を入力してください。"
-        "実行には管理者 PIN の再認証が必要であり、変更前後時刻・差分秒数・実施者が監査ログへ記録されます。"
+        "実行には管理者 PIN の再確認が必要であり、変更前後の時刻・実施者が操作記録に残ります。"
     )
 
     now_jst = datetime.now(JST)
@@ -147,20 +152,21 @@ def render_clock_settings_tab(
 
     _, adj_col, _ = st.columns(NARROW_FIELD_COLUMNS)
     with adj_col:
-        with st.form("admin_time_adjust_form", clear_on_submit=True):
+        adj_nonce = int(st.session_state.get("clock_adj_form_nonce", 0))
+        with st.form(f"admin_time_adjust_form_{adj_nonce}", clear_on_submit=False):
             reason_label = "変更理由（必須）" if need_reason else "変更理由（任意）"
             adj_reason = st.text_input(
                 reason_label,
-                placeholder="例：月次点検で2分進みを補正 / CMOS電池交換後の時刻復旧",
+                placeholder="例：月次点検で2分進みを補正 / 電池交換後の時刻復旧",
             )
             admin_pin = st.text_input(
-                "管理者 PIN 再認証（4〜6桁数字・必須）",
+                "管理者 PIN 再確認（4〜6桁数字・必須）",
                 type="password",
                 max_chars=6,
                 autocomplete="off",
             )
             submitted = st.form_submit_button(
-                "🕒 時刻を校正して監査ログに記録する",
+                "🕒 時刻を合わせて記録する",
                 type="primary" if not clock_status.ok else "secondary",
                 disabled=not helper_ok,
             )
@@ -170,7 +176,7 @@ def render_clock_settings_tab(
         if submitted:
             res = clock_guard.adjust_system_clock(
                 target_dt=target_dt,
-                admin_pin=admin_pin,
+                admin_pin=normalize_pin_input(admin_pin),
                 auth_store=auth_store,
                 reason=adj_reason,
                 **operator_kwargs(current_user),
@@ -178,6 +184,7 @@ def render_clock_settings_tab(
             if res.ok:
                 # OS 時刻変更直後のタイムスタンプ急変による意図しない自動ロックを防止
                 st.session_state["last_activity_ts"] = time.time()
+                st.session_state["clock_adj_form_nonce"] = adj_nonce + 1
                 for clock_key in ("clock_adj_date", "clock_adj_hour", "clock_adj_min", "clock_adj_sec"):
                     st.session_state.pop(clock_key, None)
                 st.session_state["settings_focus_clock"] = True

@@ -28,13 +28,27 @@ if ! curl -s -o /dev/null "$URL"; then
     --browser.gatherUsageStats false \
     >"$LOG_FILE" 2>&1 &
 
-  # 起動待ち（最大 20 秒）
-  for _ in $(seq 1 40); do
-    if curl -s -o /dev/null "$URL"; then
-      break
-    fi
-    sleep 0.5
-  done
+  # 起動待ち（最大 20 秒・待機中の多重クリック防止のため進捗表示）
+  if command -v zenity >/dev/null 2>&1; then
+    (
+      for _ in $(seq 1 40); do
+        if curl -s -o /dev/null "$URL"; then
+          break
+        fi
+        sleep 0.5
+      done
+    ) | zenity --progress \
+      --title="AI CleanGate" \
+      --text="AI CleanGate を起動しています。しばらくお待ちください…" \
+      --pulsate --auto-close --no-cancel --width=360 2>/dev/null || true
+  else
+    for _ in $(seq 1 40); do
+      if curl -s -o /dev/null "$URL"; then
+        break
+      fi
+      sleep 0.5
+    done
+  fi
 fi
 
 # Firefox でローカル専用ウィンドウを開く
