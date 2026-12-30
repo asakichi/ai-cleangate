@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger, ClockAnomalyError
@@ -29,6 +30,7 @@ from src.ui.helpers import (
     container_align_kwargs,
     discover_usb_input_files,
     item_status,
+    multiselect_no_filter_kwargs,
     operator_kwargs,
     process_uploaded_files,
     process_usb_selected_files,
@@ -82,6 +84,98 @@ def show_help_dialog() -> None:
         )
 
 
+def _inject_multiselect_outside_cancel_guard() -> None:
+    """プルダウン外クリック時にドロップダウンを閉じて非アクティブ化（初期状態復帰）する完全オフライン補助."""
+    components.html(
+        """
+        <script>
+        (function () {
+          try {
+            var frame = window.frameElement;
+            if (frame) {
+              var holder = frame.closest('[data-testid="stElementContainer"]') || frame.parentElement;
+              if (holder) {
+                holder.style.height = "0px";
+                holder.style.margin = "0px";
+                holder.style.padding = "0px";
+                holder.style.overflow = "hidden";
+                holder.style.position = "absolute";
+                holder.style.pointerEvents = "none";
+              }
+            }
+            var parentWin = window.parent;
+            var doc = parentWin && parentWin.document;
+            if (!doc || parentWin.__cgMultiselectOutsideGuardInstalled) return;
+            parentWin.__cgMultiselectOutsideGuardInstalled = true;
+
+            doc.addEventListener(
+              "pointerdown",
+              function (ev) {
+                var target = ev.target;
+                if (!target || typeof target.closest !== "function") return;
+                if (
+                  target.closest('[data-testid="stMultiSelect"]') ||
+                  target.closest('[data-baseweb="popover"]') ||
+                  target.closest('[data-baseweb="menu"]') ||
+                  target.closest('[role="listbox"]')
+                ) {
+                  return;
+                }
+
+                var widgets = doc.querySelectorAll('[data-testid="stMultiSelect"]');
+                widgets.forEach(function (widget) {
+                  var active = doc.activeElement;
+                  var hasFocus = Boolean(active && widget.contains(active));
+                  var expanded = widget.querySelector('[aria-expanded="true"]');
+                  if (!hasFocus && !expanded) return;
+
+                  var inputs = widget.querySelectorAll('input, [role="combobox"]');
+                  var escEv = new KeyboardEvent("keydown", {
+                    key: "Escape",
+                    code: "Escape",
+                    keyCode: 27,
+                    which: 27,
+                    bubbles: true,
+                    cancelable: true
+                  });
+                  (expanded || inputs[0] || widget).dispatchEvent(escEv);
+                  doc.dispatchEvent(escEv);
+
+                  inputs.forEach(function (el) {
+                    if (el.tagName === "INPUT" && el.value) {
+                      var setter = Object.getOwnPropertyDescriptor(
+                        parentWin.HTMLInputElement.prototype,
+                        "value"
+                      );
+                      if (setter && setter.set) {
+                        setter.set.call(el, "");
+                      } else {
+                        el.value = "";
+                      }
+                      el.dispatchEvent(new Event("input", { bubbles: true }));
+                    }
+                    if (typeof el.blur === "function") {
+                      el.blur();
+                    }
+                  });
+                  if (active && widget.contains(active) && typeof active.blur === "function") {
+                    active.blur();
+                  }
+                });
+              },
+              true
+            );
+          } catch (_err) {
+            /* ignore */
+          }
+        })();
+        </script>
+        """,
+        height=0,
+        scrolling=False,
+    )
+
+
 def _render_usb_direct_picker(
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
@@ -95,8 +189,18 @@ def _render_usb_direct_picker(
     usb_mounts = find_usb_mounts(require_writable=False)
 
     if usb_files:
-        st.markdown("##### 💾 USB メモリ内のファイルから選んで取り込む（かんたん）")
-        st.caption("USB メモリを挿すだけで、対応ファイル（Word / Excel / PDF / テキスト）がここに表示されます。")
+        head_l, head_r = st.columns([6.8, 3.2], vertical_alignment="center")
+        with head_l:
+            st.markdown("##### 💾 USB メモリ内のファイルから選んで取り込む（かんたん）")
+        with head_r:
+            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
+                if st.button("🔄 USB を再読み込み", key=f"{key_prefix}_usb_reload_btn"):
+                    st.rerun()
+
+        st.caption(
+            "USB メモリを挿すだけで、対応ファイル（Word / Excel / PDF / テキスト）がここに表示されます。"
+            "選択をやめるときは枠の外をクリックしてください。"
+        )
         option_paths = [fpath for _, fpath in usb_files]
         label_map: dict[Path, str] = {}
         for root, fpath in usb_files:
@@ -112,7 +216,10 @@ def _render_usb_direct_picker(
             format_func=lambda p: label_map.get(p, p.name),
             placeholder="ここをクリックしてファイルを選ぶ…",
             key=f"{key_prefix}_usb_file_pick_{st.session_state['uploader_nonce']}",
+            **multiselect_no_filter_kwargs(),
         )
+        _inject_multiselect_outside_cancel_guard()
+
         with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
             if st.button(
                 f"選んだファイルを匿名化する（{len(picked)}件）" if picked else "選んだファイルを匿名化する",
@@ -121,19 +228,24 @@ def _render_usb_direct_picker(
                 key=f"{key_prefix}_usb_import_btn",
             ):
                 process_usb_selected_files(picked, anonymizer, logger, current_user, app_settings)
-            if st.button("USB を再読み込み", key=f"{key_prefix}_usb_reload_btn"):
-                st.rerun()
         st.markdown('<hr style="margin:16px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
     elif usb_mounts:
-        st.caption("💾 接続中の USB メモリ内には、未処理の対応ファイルが見つかりませんでした（下の枠からも選択できます）。")
-        if st.button("USB を再読み込み", key=f"{key_prefix}_usb_empty_reload_btn"):
-            st.rerun()
+        empty_l, empty_r = st.columns([6.8, 3.2], vertical_alignment="center")
+        with empty_l:
+            st.caption("💾 接続中の USB メモリ内には、未処理の対応ファイルが見つかりませんでした（下の枠からも選択できます）。")
+        with empty_r:
+            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
+                if st.button("🔄 USB を再読み込み", key=f"{key_prefix}_usb_empty_reload_btn"):
+                    st.rerun()
         st.markdown('<hr style="margin:12px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
     else:
-        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+        scan_l, scan_r = st.columns([6.8, 3.2], vertical_alignment="center")
+        with scan_l:
             st.caption("💾 USB メモリを挿すと、ここからファイル一覧を直接選べます。")
-            if st.button("USB を探す", key=f"{key_prefix}_usb_scan_btn"):
-                st.rerun()
+        with scan_r:
+            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
+                if st.button("🔄 USB を探す", key=f"{key_prefix}_usb_scan_btn"):
+                    st.rerun()
 
 
 def render_top_bar(

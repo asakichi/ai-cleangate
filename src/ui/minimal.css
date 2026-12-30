@@ -902,7 +902,8 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
 [data-testid="stTextInput"] [data-baseweb="input"],
 [data-testid="stDateInput"] [data-baseweb="input"],
 [data-testid="stNumberInputContainer"],
-[data-testid="stSelectbox"] [data-baseweb="select"] > div {
+[data-testid="stSelectbox"] [data-baseweb="select"] > div,
+[data-testid="stMultiSelect"] [data-baseweb="select"] > div {
     background-color: var(--cg-surface) !important;
     border: 1px solid var(--cg-border-strong) !important;
     border-radius: var(--cg-radius-md) !important;
@@ -911,9 +912,18 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
 [data-testid="stTextInput"] [data-baseweb="input"]:focus-within,
 [data-testid="stDateInput"] [data-baseweb="input"]:focus-within,
 [data-testid="stNumberInputContainer"]:focus-within,
-[data-testid="stSelectbox"] [data-baseweb="select"] > div:focus-within {
+[data-testid="stSelectbox"] [data-baseweb="select"] > div:focus-within,
+[data-testid="stMultiSelect"] [data-baseweb="select"] > div:focus-within {
     border-color: var(--cg-primary) !important;
     box-shadow: 0 0 0 3px var(--cg-primary-ring) !important;
+}
+[data-testid="stMultiSelect"] [data-baseweb="select"] {
+    cursor: pointer;
+}
+iframe[height="0"] {
+    display: block;
+    height: 0 !important;
+    border: 0 !important;
 }
 textarea {
     font-size: 0.94rem !important;

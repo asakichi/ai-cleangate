@@ -498,8 +498,28 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     assert "prefers-contrast" in MINIMAL_CSS
     assert "cg-confirm-box" in MINIMAL_CSS
     assert "cg-lock-warn-bar" in MINIMAL_CSS
+    assert '[data-testid="stMultiSelect"]' in MINIMAL_CSS
+    assert 'iframe[height="0"]' in MINIMAL_CSS
+
+    # 9. USB プルダウンの文字入力無効化ヘルパーおよびボタン配置順（再読み込みボタンがプルダウンより上）
+    from src.ui.helpers import multiselect_no_filter_kwargs
+
+    assert multiselect_no_filter_kwargs() == {"filter_mode": None}
+    orig_ms = ui_helpers_mod.st.multiselect
+    try:
+        ui_helpers_mod.st.multiselect = lambda label, options=(): []  # type: ignore[assignment]
+        assert multiselect_no_filter_kwargs() == {}
+    finally:
+        ui_helpers_mod.st.multiselect = orig_ms  # type: ignore[assignment]
 
     root = Path(__file__).resolve().parent.parent
+    ws_src = (root / "src" / "ui" / "workspace_views.py").read_text(encoding="utf-8")
+    reload_pos = ws_src.index("_usb_reload_btn")
+    multiselect_pos = ws_src.index("st.multiselect(")
+    import_pos = ws_src.index("_usb_import_btn")
+    assert reload_pos < multiselect_pos < import_pos
+    assert "_inject_multiselect_outside_cancel_guard()" in ws_src
+
     launch_sh = root / "scripts" / "launch-cleangate-ui.sh"
     if launch_sh.is_file():
         raw_sh = launch_sh.read_bytes()

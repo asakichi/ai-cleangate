@@ -16,6 +16,7 @@ import sys
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 _APPTEST_DRIVER = r"""
+import os
 from pathlib import Path
 import sys
 
@@ -65,6 +66,21 @@ assert at.button(key="header_logout_btn").label == "ログアウト"
 assert at.button(key="open_settings_btn") is not None
 assert at.button(key="open_settings_btn").label == "⚙️ 設定"
 assert any(expected_ver in m.value for m in at.markdown), f"Main footer version missing: {expected_ver}"
+
+# 2.5 USB メモリ内ファイル検出時の直接選択 UI（再読み込みボタンがプルダウンより前・匿名化ボタンが後で初期無効）
+usb_root = Path(os.environ["CLEANGATE_USB_ROOT"])
+(usb_root / "sample_usb.txt").write_text("テスト本文です。\n", encoding="utf-8")
+at.run(timeout=60)
+assert not at.exception, f"USB picker render failed: {at.exception}"
+assert at.button(key="init_usb_reload_btn") is not None
+assert at.button(key="init_usb_import_btn") is not None
+assert at.button(key="init_usb_import_btn").disabled is True
+assert len(at.multiselect) >= 1
+usb_btn_keys = [b.key for b in at.button]
+assert usb_btn_keys.index("init_usb_reload_btn") < usb_btn_keys.index("init_usb_import_btn")
+(usb_root / "sample_usb.txt").unlink()
+at.run(timeout=60)
+assert not at.exception
 
 # 3. 設定ダイアログを開いて 6 タブが例外なく描画され、時刻点検メモ（text_area）と時・分・秒数値入力が動作すること
 at.button(key="open_settings_btn").click()

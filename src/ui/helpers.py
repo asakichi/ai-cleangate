@@ -213,6 +213,14 @@ def container_align_kwargs(
     return kwargs
 
 
+def multiselect_no_filter_kwargs() -> dict[str, Any]:
+    """Streamlit バージョン差を吸収しつつ st.multiselect の文字検索無効化引数を返す."""
+    params = inspect.signature(st.multiselect).parameters
+    if "filter_mode" in params:
+        return {"filter_mode": None}
+    return {}
+
+
 def operator_kwargs(user: AuthUser) -> dict[str, str]:
     """AuthUser を各サービス呼び出し用の operator_* キーワード引数辞書へ変換する."""
     return user.to_context().as_kwargs()
