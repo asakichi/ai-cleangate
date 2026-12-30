@@ -272,4 +272,8 @@ if [ "$FIREFOX_POLICY_UPDATED" -eq 1 ]; then
 fi
 
 echo ""
+echo "[参考] 起動鍵 USB・自動ログイン設定は端末管理者が手動で管理します："
+echo "       sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh status"
+echo "       sudo bash ~/ai-cleangate/scripts/setup-kiosk-autologin.sh status \"\$USER\""
+echo ""
 echo "サイドバーの「AI CleanGate」アイコンをクリックして起動してください。"

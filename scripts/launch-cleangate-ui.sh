@@ -3,6 +3,11 @@
 
 set -u
 
+if [ "${1:-}" = "--autostart" ]; then
+  # ログイン直後の GNOME / Wayland セッション初期化完了を待ってから起動する
+  sleep 3
+fi
+
 APP_DIR="${CLEANGATE_APP_DIR:-$HOME/ai-cleangate}"
 VENV_STREAMLIT="$APP_DIR/.venv/bin/streamlit"
 URL="http://127.0.0.1:8501"
