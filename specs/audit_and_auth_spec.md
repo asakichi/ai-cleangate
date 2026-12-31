@@ -1,8 +1,8 @@
 # AI CleanGate 認証・監査・オフライン時刻防衛 設計仕様書
 
-- **文書版数**: v1.3（起動鍵 USB 自動復号・OS 自動ログイン・UI 保護改修・ドラフト退避・WCAG 2.2 AA 対応反映版）
+- **文書版数**: v1.4（USB 入力一本化・独立状態バッジ・標準 8 カテゴリ・カスタムカテゴリ対応版）
 - **作成日**: 2026-12-24（最終改訂：2026-12-31）
-- **ステータス**: **実装・実機検証済み（Version 1.08 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・育成辞書 2DB ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`）・起動鍵 USB ＆ OS 自動ログイン（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh) / [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）まで実装・ユニットテストおよび評価機実機検証済み。
+- **ステータス**: **実装・実機検証済み（Version 1.17 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・育成辞書 2DB ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`）・起動鍵 USB ＆ OS 自動ログイン（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh) / [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）まで実装・ユニットテストおよび評価機実機検証済み。
 - **関連文書**: [commercial_spec.md](commercial_spec.md) / [database_spec.md](database_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [setup_step1_record.md](../docs/setup_step1_record.md)
 - **想定適合水準**: 個人情報保護法ガイドライン、厚生労働省「医療情報システムの安全管理に関するガイドライン 第6.0版」、金融機関（FISC 安全対策基準）、自治体・行政受託案件および士業法人の内部監査・外部監査要件。
 
@@ -42,9 +42,12 @@
   - 初回起動時（有効な管理者が 0 名の場合）のみ「初回セットアップ（管理者登録 / バックアップ復元）」画面を表示し、管理者 ID・氏名・初期 PIN を設定する（ハードコードされた固定パスワードを残さない）。代替機移行時は同画面の「バックアップから復元」タブから `.cgbackup` で復元可能。
 
 ### 2.2 自動ロックと連続作業の両立
-- **完了画面の導線**: USB 保存完了画面（およびダウンロード準備完了画面）に以下の 2 ボタンを並置する。
+- **完了画面の導線**: USB 保存完了画面に以下の 2 ボタンを並置する（※オフライン専用端末としての運用徹底のため、PC 直接ダウンロード画面は廃止し USB 未接続時は再接続して保存する。過去の `APPROVE_DOWNLOAD` 監査ログ表示互換のみ維持）。
   1. **「終了してログアウト（次のユーザーへ）」**（主ボタン・推奨）➔ 即座にログアウト（`LOGOUT` 記録）し、入口ログイン画面へ戻る。
   2. **「続けて別のファイルを処理する」** ➔ 同一ユーザーのまま連続処理可能。
+- **処理待ち一覧の状態表示・並び順・重複ファイル名保護（実装済み）**:
+  - 投入ファイルは USB フォルダ絞り込み・一括選択・番号範囲選択・個別チェックに対応し、異なるサブフォルダ内の同名・同一ハッシュファイルでも一意な `item_id`（`_allocate_item_id`）および `proc_filename` を採番して衝突を防止する。
+  - 「自動チェック済」と人間による「確認済」の件数を独立軸で集計し（`summarize_pending_counts`）、行ごとに 2 系統の状態バッジを表示する。確認済へ切り替えても投入時の要確認有無・ファイル名昇順による行順は変動しない（`sort_items`）。
 - **トップバー構成・アカウント切替・ヘルプ・フッター表記（実装済み）**:
   - 2 段トップバーを採用（1 段目：公式ロゴ＋外部通信状態バッジ＋全画面共通「❓ 困ったとき」ヘルプダイアログ［ログイン前／ログイン後とも利用可能、WCAG 2.2 3.2.6 準拠］、2 段目：ログイン中の氏名・ロールバッジ＋「アカウント切替」ポップオーバー［他有効ユーザーへの切替／ログアウト］＋「⚙️ 設定」ボタン）。
   - 全画面最下部フッターに `AI CleanGate Version X.YY (Build YYYYMMDDNN)`（`src/config.py:format_app_version()` 経由）を常時表示する。
@@ -75,7 +78,7 @@
 | オフライン時刻確認・時刻校正 | ❌ | ✅ | 自動記録 |
 | **監査ログの手動削除・編集・初期化** | **❌ 不可** | **❌ 不可** | **UI／アプリから完全禁止** |
 
-> **設定モーダルの権限制御（実装済み）**: 管理者は全 6 タブ（`地元辞書` / `ユーザー管理` / `詳細オプション` / `監査ログ` / `時刻点検・校正` / `BCP バックアップ`、空間記憶保護のため並び順を完全固定）を利用可能。AI 検出感度は 3 段階プリセット（「標準（おすすめ）」「厳しめ」「やや緩め」＋上級者向け数値調整）を提供する。一般ユーザーはタブ非表示とし、地元辞書の日常編集（閲覧・追加・無効化・再有効化）および管理者との権限比較表のみ表示する。
+> **設定モーダルの権限制御（実装済み）**: 管理者は全 6 タブ（`地元辞書` / `ユーザー管理` / `詳細オプション` / `監査ログ` / `時刻点検・校正` / `BCP バックアップ`、空間記憶保護のため並び順を完全固定）を利用可能。AI 検出感度は 3 段階プリセット（「標準（おすすめ）」「厳しめ」「やや緩め」＋上級者向け数値調整）を提供する。一般ユーザーはタブ非表示とし、簡潔な案内と「管理者へ切替（ログアウト）」ボタン、および地元辞書の日常編集（閲覧・追加・無効化・再有効化）のみ表示する（画面簡素化のため役割比較表の展開 UI は廃止）。
 
 ### 3.1 ユーザー削除時の内部処理（論理無効化）
 - 管理者が設定画面からユーザーを「削除」した場合、過去の監査ログとの整合性・追跡性を保つため DB レコードは物理削除せず **`is_active = 0`（論理無効化）** とする。
@@ -229,6 +232,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 - `DATA/`（永続 DB 領域 `DATA/db/audit.db`・`DATA/db/dictionary.db`、および旧 `DATA/02_Processing/audit_log.db` を含む）
 - `config/local_dictionary.json`（初期シード兼用・既存優先で保持）
 - `config/plan_policy.json`（納品時のプラン保持ポリシー設定。既存優先で保持）
+- `config/.custom_dict_categories`（カスタム辞書カテゴリ管理の隠し機能フラグ。既定は新規配置なし・契約端末の既存設定は保持し、`--with-custom-categories` / `--without-custom-categories` で明示制御）
 
 ---
 
@@ -254,7 +258,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 DATA/
 └── db/                      # 【永続管理領域】オフライン更新時も厳格保護
     ├── audit.db             # 追記専用：users / auth_terminal_state / app_settings / audit_logs / audit_meta
-    ├── dictionary.db        # 育成対応：dictionary_terms / dictionary_packs（source区分・論理無効化）
+    ├── dictionary.db        # 育成対応：dictionary_terms / dictionary_packs / dictionary_categories（source区分・論理無効化）
     └── _pre_restore_backups/# BCP 復元前の既存 DB 自動退避領域
 ```
 
@@ -264,7 +268,7 @@ DATA/
 ```sql
 CREATE TABLE IF NOT EXISTS dictionary_terms (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    category TEXT NOT NULL,                -- 初期シード既定: "LOCAL_FACILITY", "LOCAL_ORG", "LOCAL_AREA"（任意カテゴリ追加可）
+    category TEXT NOT NULL,                -- 標準8カテゴリ（LOCAL_FACILITY/LOCAL_ORG/LOCAL_AREA/PERSON/LOCAL_PRODUCT/LOCAL_PROJECT/LOCAL_DEPT/LOCAL_OTHER）＋カスタムカテゴリ
     term TEXT NOT NULL,                    -- 前後空白除去済みの語句
     source TEXT NOT NULL CHECK (source IN ('vendor_master', 'option_pack', 'user_custom')),
     pack_id TEXT NOT NULL DEFAULT '',      -- 取込元パックID（user_custom の場合は空文字）
@@ -296,6 +300,7 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
 );
 ```
 
+- **カスタム辞書カテゴリ（隠し機能フラグ・管理者向け）**: `config/.custom_dict_categories` が存在し JSON 内の `"allow_custom_dictionary_categories"` が厳密に `true` の場合のみ、`dictionary_categories` テーブルへのカテゴリ追加・無効化・再有効化 UI を管理者向けに表示する（既定上限 `12`、最大 `50`）。辞書エクスポート／インポート（`.json` / `.cgdict`）時は `category_metadata` としてカテゴリ定義も引き継がれる。
 - **既存 JSON からの自動初期マイグレーション**: 初回起動時に `DATA/db/dictionary.db` が未作成で `config/local_dictionary.json` が存在する場合、全語句を `source = 'vendor_master'`・`pack_id = 'initial_seed'`・`is_active = 1`・`added_by = 'SYSTEM'` として自動登録する（元の `config/local_dictionary.json` は削除せず初期シード兼フォールバックとして保持）。
 - **検索・検出パフォーマンス方針（実装済み）**: 数千件規模（辞書カスタマイズオプション複数導入時）でも高速検出を維持するため、アプリ起動時および辞書変更・取込時に有効語句（`is_active = 1`）をカテゴリ別 Trie 最適化正規表現（`build_trie_regex`）へ事前コンパイル展開する構成とし、大量辞書ベンチマークスクリプト（[scripts/benchmark_dictionary.py](../scripts/benchmark_dictionary.py)）を整備済み。
 

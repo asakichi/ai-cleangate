@@ -1,8 +1,8 @@
 # AI CleanGate データベース仕様書（SQLite）
 
-- **文書版数**: v1.1（Phase 3 モジュール分割・UI 用語整合版）
-- **作成日**: 2026-12-25（最終改訂：2026-12-28）
-- **ステータス**: **実装準拠（SSOT）** — 現行実装コード（Version 1.03・SQLite 2DB 分離・全 7 テーブル・4 インデックス）に基づくデータベース構造の単一仕様書
+- **文書版数**: v1.2（標準 8 カテゴリ・カスタム辞書カテゴリ隠しフラグ対応版）
+- **作成日**: 2026-12-25（最終改訂：2026-12-31）
+- **ステータス**: **実装準拠（SSOT）** — 現行実装コード（Version 1.17・SQLite 2DB 分離・全 8 テーブル・4 インデックス）に基づくデータベース構造の単一仕様書
 - **文字コード / 改行**: UTF-8（BOM なし） / LF
 - **関連文書**: [audit_and_auth_spec.md](audit_and_auth_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [commercial_spec.md](commercial_spec.md)
 - **対応ソースコード**:
@@ -33,7 +33,7 @@ DATA/                                   # 既定: {PROJECT_ROOT}/DATA（環境�
 │   └── audit_log.db                    # 【旧MVP互換】存在時は起動時に DATA/db/audit.db へ自動コピー移行
 └── db/                                 # 【永続DB領域】オフライン更新（cleangate-install.sh）でも保護
     ├── audit.db                        # DB1: 担当者マスタ・端末ロック・設定・追記専用監査ログ・メタデータ（5テーブル）
-    ├── dictionary.db                   # DB2: マスタ＋オプション＋お客様育成辞書・取込履歴（2テーブル）
+    ├── dictionary.db                   # DB2: マスタ＋オプション＋お客様育成辞書・取込履歴・カスタムカテゴリ（3テーブル）
     └── _pre_restore_backups/           # BCP復元直前の既存ローカルDB自動退避領域
         └── pre_restore_YYYYMMDD_HHMMSS/
             ├── audit.db                # 退避済みスナップショット（DELETEジャーナル確定）
@@ -44,6 +44,7 @@ DATA/                                   # 既定: {PROJECT_ROOT}/DATA（環境�
 **SQLite 外の関連設定ファイル（参考）**:
 - `config/plan_policy.json`: 監査ログ保持期間（標準プラン `1825` 日／直販プラン `7` 日）。納品時固定・UI 変更不可。
 - `config/local_dictionary.json`: 初期地元辞書シード（初回起動時に `dictionary.db` へ自動登録。以後も初期シード兼後方互換フォールバックとして保持）。
+- `config/.custom_dict_categories`: カスタム辞書カテゴリ管理 UI の隠し機能フラグ（JSON 形式：`{"allow_custom_dictionary_categories": true, "max_categories": 12}`）。ファイル存在かつ `allow_custom_dictionary_categories === true` の二重条件で有効化（上限既定 `12`・最大 `50`）。環境変数 `CLEANGATE_CUSTOM_CATEGORIES_FLAG_PATH` でパス上書き可。通常インストール時は新規配置されず、`cleangate-install.sh --with-custom-categories` / `--without-custom-categories` で明示制御する。
 
 ### 1.2 接続パラメータ・PRAGMA・トランザクション・共通規約
 
@@ -69,6 +70,7 @@ DATA/                                   # 既定: {PROJECT_ROOT}/DATA（環境�
 | `DATA/db/audit.db` | `audit_meta` | メタ KVS | `key` | なし | `src/audit_log.py` |
 | `DATA/db/dictionary.db` | `dictionary_terms` | 辞書マスタ／育成 | `id` (`AUTOINCREMENT`) | `idx_dict_active_cat`, `idx_dict_source` | `src/dictionary.py` |
 | `DATA/db/dictionary.db` | `dictionary_packs` | 取込履歴 | `pack_id` | なし | `src/dictionary.py` |
+| `DATA/db/dictionary.db` | `dictionary_categories` | カスタムカテゴリ定義 | `category_key` | なし | `src/dictionary.py` |
 
 > **参照整合性に関する注記**: 物理的な `FOREIGN KEY` 制約は定義していない。システム自動操作（`operator_id = 'SYSTEM'`）、未登録 ID での認証失敗記録、および DB 分離（`audit.db` ⇔ `dictionary.db`）を許容するため、テーブル間・DB 間の関連はアプリケーション層での**論理参照**として管理する。また、`CREATE TRIGGER` / `CREATE VIEW` は使用していない。
 
@@ -153,11 +155,25 @@ erDiagram
         INTEGER skipped_count
     }
 
+    dictionary_categories {
+        TEXT category_key PK
+        TEXT display_label
+        TEXT short_label
+        TEXT bg_color
+        TEXT fg_color
+        INTEGER is_active
+        TEXT created_by
+        TEXT created_at
+        TEXT updated_at
+    }
+
     users ||--o{ audit_logs : "logical operator_id (or SYSTEM)"
     users ||--o{ app_settings : "logical updated_by (or SYSTEM)"
     users ||--o{ dictionary_terms : "logical added_by (cross-DB)"
     users ||--o{ dictionary_packs : "logical imported_by (cross-DB)"
+    users ||--o{ dictionary_categories : "logical created_by (cross-DB)"
     dictionary_packs ||--o{ dictionary_terms : "logical pack_id (blank for user_custom)"
+    dictionary_categories ||--o{ dictionary_terms : "logical category (for custom categories)"
 ```
 
 ---
@@ -426,7 +442,7 @@ CREATE TABLE IF NOT EXISTS audit_meta (
 
 ---
 
-## 3. `DATA/db/dictionary.db` テーブル仕様（2 テーブル・2 インデックス）
+## 3. `DATA/db/dictionary.db` テーブル仕様（3 テーブル・2 インデックス）
 
 ### 3.1 `dictionary_terms`（マスタ＋オプション＋お客様育成辞書）
 
@@ -457,7 +473,7 @@ CREATE INDEX IF NOT EXISTS idx_dict_source ON dictionary_terms(source);
 | No | カラム名 | 型 | NULL | 既定値 | 制約 | 説明・値仕様 |
 | :-: | :--- | :--- | :---: | :--- | :--- | :--- |
 | 1 | `id` | `INTEGER` | 不可 | 自動採番 | `PRIMARY KEY AUTOINCREMENT` | 内部サロゲートキー |
-| 2 | `category` | `TEXT` | 不可 | — | `UNIQUE(category, term)` | カテゴリコード（前後空白除去済み）。初期シードは `LOCAL_FACILITY`（施設）／`LOCAL_ORG`（団体）／`LOCAL_AREA`（地域） |
+| 2 | `category` | `TEXT` | 不可 | — | `UNIQUE(category, term)` | カテゴリコード（前後空白除去済み）。標準 8 カテゴリ：`LOCAL_FACILITY`（施設名）／`LOCAL_ORG`（団体・企業名）／`LOCAL_AREA`（地域名）／`PERSON`（人名）／`LOCAL_PRODUCT`（商品名・サービス名）／`LOCAL_PROJECT`（プロジェクト・案件名）／`LOCAL_DEPT`（部署・チーム名）／`LOCAL_OTHER`（その他）。加えて、隠しフラグ有効時は `dictionary_categories` に登録したカスタムカテゴリ（`CUSTOM_CAT_XX` 等）も利用可能 |
 | 3 | `term` | `TEXT` | 不可 | — | `UNIQUE(category, term)` | 登録語句（前後空白除去済み） |
 | 4 | `source` | `TEXT` | 不可 | — | `CHECK (source IN ('vendor_master', 'option_pack', 'user_custom'))` | 出自区分。<br>・`vendor_master`：初期シード／月額更新辞書マスタ<br>・`option_pack`：買い切りオプション辞書<br>・`user_custom`：現場追加・他拠点カスタム取込語句 |
 | 5 | `pack_id` | `TEXT` | 不可 | `''` | — | 取込元パック ID（`dictionary_packs.pack_id` への論理参照）。`user_custom` は空文字 `''` |
@@ -527,6 +543,45 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
 
 ---
 
+### 3.3 `dictionary_categories`（カスタム辞書カテゴリ定義）
+
+契約端末向けに隠し機能フラグ（`config/.custom_dict_categories`）が有効な場合のみ管理者 UI から追加・無効化・再有効化できるカスタム辞書カテゴリのメタデータ定義テーブル。実装元：[src/dictionary.py](../src/dictionary.py)。
+
+#### DDL
+```sql
+CREATE TABLE IF NOT EXISTS dictionary_categories (
+    category_key TEXT PRIMARY KEY,
+    display_label TEXT NOT NULL,
+    short_label TEXT NOT NULL,
+    bg_color TEXT NOT NULL,
+    fg_color TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+```
+
+#### カラム定義
+
+| No | カラム名 | 型 | NULL | 既定値 | 制約 | 説明・値仕様 |
+| :-: | :--- | :--- | :---: | :--- | :--- | :--- |
+| 1 | `category_key` | `TEXT` | 不可 | — | `PRIMARY KEY` | 自動採番等のカテゴリ識別キー（例：`CUSTOM_CAT_01`） |
+| 2 | `display_label` | `TEXT` | 不可 | — | — | 設定画面・プルダウン等で表示するカテゴリ名称 |
+| 3 | `short_label` | `TEXT` | 不可 | — | — | 検出ハイライトチップ等で表示する短縮ラベル |
+| 4 | `bg_color` | `TEXT` | 不可 | — | — | ハイライト表示用背景色コード |
+| 5 | `fg_color` | `TEXT` | 不可 | — | — | ハイライト表示用文字色コード |
+| 6 | `is_active` | `INTEGER` | 不可 | `1` | — | 有効フラグ。`1`＝有効、`0`＝論理無効化 |
+| 7 | `created_by` | `TEXT` | 不可 | — | — | 作成者の `operator_id`（他拠点取込時は取込実行者等） |
+| 8 | `created_at` | `TEXT` | 不可 | — | — | 作成日時（ISO 8601 JST） |
+| 9 | `updated_at` | `TEXT` | 不可 | — | — | 最終更新日時（ISO 8601 JST） |
+
+#### 運用・連携ルール
+- 辞書エクスポート／インポート（`.json` / `.cgdict`）では、`payload["category_metadata"]` を通じてカスタムカテゴリ定義も引き継がれる（[src/dict_transfer.py](../src/dict_transfer.py)）。
+- 隠しフラグ（`config/.custom_dict_categories`）が無効な端末でも、既存の DB テーブル・定義済みカスタムカテゴリ語句のデータ保全を妨げない。
+
+---
+
 ## 4. マイグレーション・保持ローテーション・バックアップ／復元・保護仕様
 
 ### 4.1 初期化および自動マイグレーション
@@ -570,3 +625,4 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
 - `DATA/`（`DATA/db/audit.db`, `DATA/db/dictionary.db`, `DATA/db/_pre_restore_backups/`, 旧 `DATA/02_Processing/audit_log.db` を含む）
 - `config/local_dictionary.json`（既存優先でスキップ）
 - `config/plan_policy.json`（既存優先でスキップ）
+- `config/.custom_dict_categories`（既定は新規配置なし・契約端末の既存設定は保持。`--with-custom-categories` で配置／`--without-custom-categories` で削除）

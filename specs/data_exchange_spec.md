@@ -109,12 +109,17 @@ Ubuntu 内のローカル作業ディレクトリ（例：`~/ai-cleangate/DATA/`
      ```bash
      bash ~/ai-cleangate/cleangate-install.sh
      ```
+   * **主なオプション（詳細は `--help` で表示）**：
+     * `--with-custom-categories`：カスタム辞書カテゴリ機能を有効化してインストール（`config/.custom_dict_categories` を配置）
+     * `--without-custom-categories`：カスタム辞書カテゴリ機能を無効化（既存の `config/.custom_dict_categories` を削除）
+     * `-h`, `--help`：オプション一覧と実行例を表示して終了
+     * 既定（オプションなし）では `config/.custom_dict_categories` を新規配置せず、すでに配置済みの契約端末では既存設定を保持する。完了サマリーには `custom-categories` の適用状態を表示する。
    * **初回導入・旧方式からの初回移行**：
      ```bash
      # Ubuntu 26.04 実機では /run/media/$USER/ 配下にマウントされる（環境により /media/$USER/）
      bash /run/media/$USER/<USB名>/UPDATE/cleangate-install.sh
      ```
-   * 実行内容：SHA-256 自動検証 ➔ `.venv/`・`DATA/`・既存 `config/local_dictionary.json`・既存 `config/plan_policy.json` を保護しつつ `src/`・`scripts/`・`tests/`・`assets/` をクリーン同期 ➔ `RELEASE_INFO.txt` のローカル控え配置（オフライン時刻防衛下限用）➔ 権限・改行コード整備・Dock 同期 ➔ Streamlit 停止 ➔ `.venv` 必須 Python パッケージ（`cryptography` 等）チェック ➔ `pytest` 実行 ➔ システム側設定 3 種（タッチパッド恒久対策／時刻校正ヘルパー／Firefox ポリシー）の差分・未適用検知および対話実行案内 ➔ 任意導入の起動鍵 USB（`cleangate-bootkey.sh`）・OS 自動ログイン（`setup-kiosk-autologin.sh`）参考案内表示。
+   * 実行内容：SHA-256 自動検証 ➔ `.venv/`・`DATA/`・既存 `config/local_dictionary.json`・既存 `config/plan_policy.json`・既存 `config/.custom_dict_categories` を保護しつつ `src/`・`scripts/`・`tests/`・`assets/` をクリーン同期 ➔ `RELEASE_INFO.txt` のローカル控え配置（オフライン時刻防衛下限用）➔ 権限・改行コード整備・Dock 同期 ➔ Streamlit 停止 ➔ `.venv` 必須 Python パッケージ（`cryptography` 等）チェック ➔ `pytest` 実行 ➔ システム側設定 3 種（タッチパッド恒久対策／時刻校正ヘルパー／Firefox ポリシー）の差分・未適用検知および対話実行案内 ➔ 完了サマリー（`custom-categories` 状態含む）および任意導入の起動鍵 USB（`cleangate-bootkey.sh`）・OS 自動ログイン（`setup-kiosk-autologin.sh`）参考案内表示。
 
 ### 手法 B：コードフォルダの直接コピー（簡易・緊急時）
 

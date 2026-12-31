@@ -124,7 +124,7 @@ python3 -m venv .venv
 
 ### 8.2 Windows 開発機での配布 USB 作成
 ```powershell
-# 変更コミット済み状態で実行（PowerShell 7.x 優先・5.1 フォールバック、44項目標準ホワイトリスト出力／-WithBenchmarks 指定時 49項目）
+# 変更コミット済み状態で実行（PowerShell 7.x 優先・5.1 フォールバック、46項目標準ホワイトリスト出力／-WithBenchmarks 指定時 51項目）
 .\cleangate-bundle.bat
 ```
 USB の `UPDATE/` 配下へ `cleangate-release.tar.gz`・`.sha256`・`cleangate-install.sh`・`RELEASE_INFO.txt` が生成される。
@@ -134,9 +134,13 @@ USB の `UPDATE/` 配下へ `cleangate-release.tar.gz`・`.sha256`・`cleangate-
 # 初回導入（環境により /media/$USER/）
 bash /run/media/$USER/<USB名>/UPDATE/cleangate-install.sh
 
-# 2回目以降の通常更新（.venv / DATA / 既存 local_dictionary.json / plan_policy.json は自動保護）
+# 2回目以降の通常更新（.venv / DATA / 既存 local_dictionary.json / plan_policy.json / .custom_dict_categories は自動保護）
 bash ~/ai-cleangate/cleangate-install.sh
+
+# オプション確認（custom-categories の有効化 --with-custom-categories / 無効化 --without-custom-categories 等）
+bash ~/ai-cleangate/cleangate-install.sh --help
 ```
+> 既定（オプションなし）では `config/.custom_dict_categories` を新規配置しません（配置済みの契約端末では既存設定を保持）。有効化・無効化を切り替える場合のみ `--with-custom-categories` / `--without-custom-categories` を指定し、完了時に表示される `custom-categories` の適用状態を確認してください。
 `cleangate-install.sh` は SHA-256 検証 ➔ コード・スクリプト・テスト・`assets/` 同期 ➔ `RELEASE_INFO.txt` ローカル配置 ➔ デスクトップショートカット再同期（`install-desktop-shortcuts.sh`）➔ `.venv` 依存パッケージチェック ➔ `pytest -v` 実行 ➔ システム側設定 3 種（未適用・更新時に対話案内）を順に実施する：
 1. タッチパッド恒久対策：`sudo bash ~/ai-cleangate/scripts/fix-touchpad-permanently.sh`（対象機種時）
 2. オフライン時刻校正ヘルパー：`sudo bash ~/ai-cleangate/scripts/setup-clock-helper.sh "$USER"`（`/usr/local/sbin/cleangate-set-time` ＋ `/etc/sudoers.d/cleangate-time`）
