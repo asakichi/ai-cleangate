@@ -500,8 +500,9 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     assert "cg-lock-warn-bar" in MINIMAL_CSS
     assert ".cg-usb-sel-summary" in MINIMAL_CSS
     assert ".cg-usb-limit-warn" in MINIMAL_CSS
+    assert ".cg-usb-empty-card" in MINIMAL_CSS
 
-    # 9. USB 一括選択（フォルダ再帰選択・番号範囲選択・上限超過検知・UI配置順）を検証
+    # 9. USB 一括選択（フォルダ絞り込み連動・再帰選択・番号範囲選択・上限超過検知・タブ統合配置）を検証
     from src.ui.helpers import (
         USB_ALL_FOLDERS_KEY,
         USB_PICKER_MAX_FILES,
@@ -509,6 +510,7 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
         build_usb_folder_options,
         build_usb_picker_rows,
         discover_usb_input_files_with_limit,
+        filter_usb_files_by_folder,
     )
 
     assert USB_PICKER_MAX_FILES == 1000
@@ -534,10 +536,17 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     opt_by_label = {label: paths for _, label, paths in folder_opts}
     assert folder_opts[0][0] == USB_ALL_FOLDERS_KEY
     assert len(folder_opts[0][2]) == 121
-    assert any("日報（配下すべて：105件）" in lbl and len(ps) == 105 for lbl, ps in opt_by_label.items())
-    assert any("日報/12月（配下すべて：105件）" in lbl and len(ps) == 105 for lbl, ps in opt_by_label.items())
-    assert any("相談記録（配下すべて：15件）" in lbl and len(ps) == 15 for lbl, ps in opt_by_label.items())
+    assert any("日報（105件）" in lbl and len(ps) == 105 for lbl, ps in opt_by_label.items())
+    assert any("日報/12月（105件）" in lbl and len(ps) == 105 for lbl, ps in opt_by_label.items())
+    assert any("相談記録（15件）" in lbl and len(ps) == 15 for lbl, ps in opt_by_label.items())
     assert any("(直下のみ)（1件）" in lbl and len(ps) == 1 for lbl, ps in opt_by_label.items())
+
+    # フォルダ絞り込みがサブフォルダ配下を含めて正確に機能すること
+    nippo_key = next(k for k, lbl, _ in folder_opts if "日報（105件）" in lbl)
+    soudan_key = next(k for k, lbl, _ in folder_opts if "相談記録（15件）" in lbl)
+    assert len(filter_usb_files_by_folder(bulk_files, folder_opts, USB_ALL_FOLDERS_KEY)) == 121
+    assert len(filter_usb_files_by_folder(bulk_files, folder_opts, nippo_key)) == 105
+    assert len(filter_usb_files_by_folder(bulk_files, folder_opts, soudan_key)) == 15
 
     ordered_paths = [p for _, p in bulk_files]
     sel_100 = apply_usb_range_selection(ordered_paths, set(), 1, 100, select=True)
@@ -562,11 +571,13 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     root = Path(__file__).resolve().parent.parent
     ws_src = (root / "src" / "ui" / "workspace_views.py").read_text(encoding="utf-8")
     reload_pos = ws_src.index("_usb_reload_btn")
-    folder_btn_pos = ws_src.index("_usb_select_folder_btn")
+    select_vis_pos = ws_src.index("_usb_select_visible_btn")
+    clear_vis_pos = ws_src.index("_usb_clear_visible_btn")
     table_pos = ws_src.index("st.data_editor(")
     import_pos = ws_src.index("_usb_import_btn")
-    assert reload_pos < folder_btn_pos < table_pos < import_pos
+    assert reload_pos < select_vis_pos < clear_vis_pos < table_pos < import_pos
     assert "_usb_range_select_btn" in ws_src
+    assert 'st.tabs(["💾 USB メモリから選ぶ", "💻 ドラッグ＆ドロップ / PC から選ぶ"])' in ws_src
 
     launch_sh = root / "scripts" / "launch-cleangate-ui.sh"
     if launch_sh.is_file():

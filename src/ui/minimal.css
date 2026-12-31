@@ -983,6 +983,30 @@ textarea {
     color: var(--cg-primary-hover);
     font-weight: 800;
 }
+.cg-usb-sel-summary-left {
+    text-align: left;
+    margin: 4px 0;
+}
+.cg-usb-empty-card {
+    background: var(--cg-surface-subtle);
+    border: 1.5px dashed var(--cg-border-strong);
+    border-radius: var(--cg-radius-lg);
+    padding: 26px 20px;
+    text-align: center;
+    margin: 8px 0 16px 0;
+}
+.cg-usb-empty-title {
+    font-size: 1.06rem;
+    font-weight: 800;
+    color: var(--cg-ink);
+    margin-bottom: 8px;
+}
+.cg-usb-empty-sub {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--cg-ink-muted);
+    line-height: 1.65;
+}
 .cg-usb-limit-warn {
     background: var(--cg-warn-bg);
     border: 1px solid var(--cg-warn-border);

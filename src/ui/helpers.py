@@ -279,10 +279,28 @@ def build_usb_folder_options(
         else:
             label_prefix = f"{root.name} / " if multi_root else ""
             key = f"dir::{root}::{rel_key}"
-            label = f"📁 {label_prefix}{rel_key}（配下すべて：{len(paths)}件）"
+            label = f"📁 {label_prefix}{rel_key}（{len(paths)}件）"
         options.append((key, label, paths))
 
     return options
+
+
+def filter_usb_files_by_folder(
+    usb_files: Sequence[tuple[Path, Path]],
+    folder_options: Sequence[tuple[str, str, list[Path]]],
+    chosen_folder_key: str,
+) -> list[tuple[Path, Path]]:
+    """選択中のフォルダキーに一致する (USBルート, ファイルパス) のみに絞り込む."""
+    if chosen_folder_key == USB_ALL_FOLDERS_KEY:
+        return list(usb_files)
+    allowed_strs: set[str] | None = None
+    for key, _, paths in folder_options:
+        if key == chosen_folder_key:
+            allowed_strs = {str(p) for p in paths}
+            break
+    if allowed_strs is None:
+        return list(usb_files)
+    return [(root, fpath) for root, fpath in usb_files if str(fpath) in allowed_strs]
 
 
 def apply_usb_range_selection(

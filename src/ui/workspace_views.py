@@ -26,6 +26,7 @@ from src.pipeline import (
 )
 from src.ui.helpers import (
     UPLOAD_TYPES,
+    USB_ALL_FOLDERS_KEY,
     USB_PICKER_MAX_FILES,
     apply_usb_range_selection,
     build_download_payload,
@@ -33,6 +34,7 @@ from src.ui.helpers import (
     build_usb_picker_rows,
     container_align_kwargs,
     discover_usb_input_files_with_limit,
+    filter_usb_files_by_folder,
     item_status,
     operator_kwargs,
     process_uploaded_files,
@@ -64,7 +66,7 @@ def show_help_dialog() -> None:
     st.divider()
     with st.expander("USB メモリの挿し方・安全な抜き方"):
         st.markdown(
-            "- **取り込むとき**：USB メモリをパソコンに挿すと、画面に「USB メモリ内のファイルから選ぶ」欄が出ます（出ない場合は「USB を再読み込み」を押してください）。\n"
+            "- **取り込むとき**：USB メモリをパソコンに挿すと、「💾 USB メモリから選ぶ」タブにファイル一覧が表示されます（出ない場合は「USB を探す」または「USB を再読み込み」を押してください）。\n"
             "- **保存先**：USB メモリの中に自動で `安全化済み` フォルダが作られ、その中に保存されます。\n"
             "- **抜くとき**：保存完了後、ファイル管理画面の取り出しアイコン（⏏️）を押してから USB メモリを抜いてください。"
         )
@@ -95,16 +97,16 @@ def _render_usb_direct_picker(
     *,
     key_prefix: str,
 ) -> None:
-    """接続中 USB 内の対応ファイルをフォルダ一括・番号範囲・個別チェックで選択して取り込む UI."""
+    """接続中 USB 内の対応ファイルをフォルダ絞り込み・一括選択・番号範囲・個別チェックで取り込む UI."""
     usb_files, is_truncated = discover_usb_input_files_with_limit()
     usb_mounts = find_usb_mounts(require_writable=False)
 
     if usb_files:
         sel_key = f"{key_prefix}_usb_selected_paths"
         editor_nonce_key = f"{key_prefix}_usb_editor_nonce"
-        option_paths = [fpath for _, fpath in usb_files]
-        valid_path_strs = {str(p) for p in option_paths}
-        total_files = len(option_paths)
+        all_option_paths = [fpath for _, fpath in usb_files]
+        valid_path_strs = {str(p) for p in all_option_paths}
+        total_files = len(all_option_paths)
 
         st.session_state.setdefault(editor_nonce_key, 0)
         raw_selected = st.session_state.get(sel_key)
@@ -117,7 +119,10 @@ def _render_usb_direct_picker(
 
         head_l, head_r = st.columns([6.8, 3.2], vertical_alignment="center")
         with head_l:
-            st.markdown("##### 💾 USB メモリ内のファイルから選んで取り込む（かんたん）")
+            st.caption(
+                "フォルダを選んで表示を絞り込み、右のボタンまたはチェック欄でファイルを選択してください"
+                "（Word / Excel / PDF / テキスト対応）。"
+            )
         with head_r:
             with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
                 if st.button("🔄 USB を再読み込み", key=f"{key_prefix}_usb_reload_btn"):
@@ -125,65 +130,62 @@ def _render_usb_direct_picker(
                     st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
                     st.rerun()
 
-        st.caption(
-            "フォルダ指定や「すべて選択」、または一覧のチェック欄で複数ファイルをまとめて選べます"
-            "（対応ファイル：Word / Excel / PDF / テキスト）。"
-        )
-
-        # 1. フォルダ一括選択バー（常時表示）
+        # 1. 表示フォルダ絞り込み ＋ プルダウンすぐ右に隣接した一括選択／解除ボタン
         folder_options = build_usb_folder_options(usb_files)
         folder_keys = [opt[0] for opt in folder_options]
         folder_label_map = {opt[0]: opt[1] for opt in folder_options}
-        folder_paths_map = {opt[0]: opt[2] for opt in folder_options}
 
         folder_select_key = f"{key_prefix}_usb_folder_select"
         if st.session_state.get(folder_select_key) not in folder_label_map:
             st.session_state[folder_select_key] = folder_keys[0]
 
-        f_col, f_btn_col = st.columns([6.4, 3.6], vertical_alignment="bottom")
+        f_col, f_btn_col = st.columns([4.5, 5.5], vertical_alignment="bottom")
         with f_col:
             chosen_folder_key = st.selectbox(
-                "フォルダでまとめて選ぶ（サブフォルダ配下も含みます）",
+                "表示するフォルダ（サブフォルダ配下も含みます）",
                 options=folder_keys,
                 format_func=lambda k: folder_label_map.get(k, k),
                 key=folder_select_key,
             )
+
+        visible_files = filter_usb_files_by_folder(usb_files, folder_options, chosen_folder_key)
+        visible_paths = [fpath for _, fpath in visible_files]
+        visible_path_strs = {str(p) for p in visible_paths}
+        visible_count = len(visible_paths)
+        is_all_folders = chosen_folder_key == USB_ALL_FOLDERS_KEY
+        select_visible_label = (
+            f"すべて選択（{visible_count}件）"
+            if is_all_folders
+            else f"このフォルダをすべて選択（{visible_count}件）"
+        )
+
         with f_btn_col:
-            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
-                if st.button("フォルダ配下を選択", key=f"{key_prefix}_usb_select_folder_btn"):
-                    for fpath in folder_paths_map.get(chosen_folder_key, []):
-                        selected_set.add(str(fpath))
-                    st.session_state[sel_key] = selected_set
+            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="left")):
+                if st.button(select_visible_label, key=f"{key_prefix}_usb_select_visible_btn"):
+                    st.session_state[sel_key] = selected_set | visible_path_strs
+                    st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
+                    st.rerun()
+                if st.button("解除", key=f"{key_prefix}_usb_clear_visible_btn"):
+                    st.session_state[sel_key] = selected_set - visible_path_strs
                     st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
                     st.rerun()
 
-        # 2. 全選択 / 全解除バー（常時表示）
-        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
-            if st.button(f"すべて選択（{total_files}件）", key=f"{key_prefix}_usb_select_all_btn"):
-                st.session_state[sel_key] = set(valid_path_strs)
-                st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
-                st.rerun()
-            if st.button("すべて解除", key=f"{key_prefix}_usb_clear_all_btn"):
-                st.session_state[sel_key] = set()
-                st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
-                st.rerun()
-
-        # 3. 番号の範囲選択（折りたたみ：2件以上のとき表示）
-        if total_files >= 2:
+        # 2. 番号の範囲選択（折りたたみ：表示中が 2 件以上のとき表示）
+        if visible_count >= 2:
             with st.expander("🔢 番号の範囲でまとめて選ぶ（例：1番〜100番）", expanded=False):
                 start_key = f"{key_prefix}_usb_range_start"
                 end_key = f"{key_prefix}_usb_range_end"
                 cur_start = int(st.session_state.get(start_key, 1))
-                cur_end = int(st.session_state.get(end_key, min(100, total_files)))
-                st.session_state[start_key] = max(1, min(cur_start, total_files))
-                st.session_state[end_key] = max(1, min(cur_end, total_files))
+                cur_end = int(st.session_state.get(end_key, min(100, visible_count)))
+                st.session_state[start_key] = max(1, min(cur_start, visible_count))
+                st.session_state[end_key] = max(1, min(cur_end, visible_count))
 
                 r1, r2, r3 = st.columns([2.2, 2.2, 5.6], vertical_alignment="bottom")
                 with r1:
                     range_start = st.number_input(
                         "開始番号",
                         min_value=1,
-                        max_value=total_files,
+                        max_value=visible_count,
                         step=1,
                         key=start_key,
                     )
@@ -191,15 +193,15 @@ def _render_usb_direct_picker(
                     range_end = st.number_input(
                         "終了番号",
                         min_value=1,
-                        max_value=total_files,
+                        max_value=visible_count,
                         step=1,
                         key=end_key,
                     )
                 with r3:
-                    with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
+                    with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="left")):
                         if st.button("この範囲を選択", key=f"{key_prefix}_usb_range_select_btn"):
                             st.session_state[sel_key] = apply_usb_range_selection(
-                                option_paths,
+                                visible_paths,
                                 selected_set,
                                 int(range_start),
                                 int(range_end),
@@ -209,7 +211,7 @@ def _render_usb_direct_picker(
                             st.rerun()
                         if st.button("この範囲を解除", key=f"{key_prefix}_usb_range_deselect_btn"):
                             st.session_state[sel_key] = apply_usb_range_selection(
-                                option_paths,
+                                visible_paths,
                                 selected_set,
                                 int(range_start),
                                 int(range_end),
@@ -218,11 +220,15 @@ def _render_usb_direct_picker(
                             st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
                             st.rerun()
 
-        # 4. チェックボックス付きファイル一覧テーブル（個別微調整可・高さ固定スクロール）
-        rows = build_usb_picker_rows(usb_files, selected_set)
+        # 3. チェックボックス付きファイル一覧テーブル（表示中フォルダのみ描画・個別微調整可）
+        rows = build_usb_picker_rows(visible_files, selected_set)
         df = pd.DataFrame(rows)
         table_height = min(320, max(110, 38 + len(rows) * 35))
-        table_key = f"{key_prefix}_usb_table_{st.session_state['uploader_nonce']}_{st.session_state[editor_nonce_key]}"
+        folder_idx = folder_keys.index(chosen_folder_key)
+        table_key = (
+            f"{key_prefix}_usb_table_{st.session_state['uploader_nonce']}"
+            f"_{st.session_state[editor_nonce_key]}_{folder_idx}"
+        )
         edited_df = st.data_editor(
             df,
             hide_index=True,
@@ -239,14 +245,45 @@ def _render_usb_direct_picker(
         )
 
         checked_flags = edited_df["選択"].tolist() if "選択" in edited_df else []
-        picked = [option_paths[i] for i, flag in enumerate(checked_flags) if i < total_files and bool(flag)]
-        st.session_state[sel_key] = {str(p) for p in picked}
+        visible_checked_strs = {
+            str(visible_paths[i])
+            for i, flag in enumerate(checked_flags)
+            if i < visible_count and bool(flag)
+        }
+        updated_selected = (selected_set - visible_path_strs) | visible_checked_strs
+        st.session_state[sel_key] = updated_selected
 
-        # 5. 選択件数サマリー ＆ 上限超過注意表示
-        st.markdown(
-            f'<div class="cg-usb-sel-summary">選択中：<strong>{len(picked)} 件</strong> ／ 全 {total_files} 件</div>',
-            unsafe_allow_html=True,
-        )
+        picked = [p for p in all_option_paths if str(p) in updated_selected]
+        visible_selected_count = len(visible_checked_strs)
+        other_selected_count = len(picked) - visible_selected_count
+
+        # 4. 選択件数サマリー（他フォルダ選択があるときのみ全解除ボタンを段階表示）
+        if other_selected_count > 0:
+            sum_l, sum_r = st.columns([6.8, 3.2], vertical_alignment="center")
+            with sum_l:
+                st.markdown(
+                    '<div class="cg-usb-sel-summary cg-usb-sel-summary-left">'
+                    f"選択中：<strong>合計 {len(picked)} 件</strong>"
+                    f"（表示中 {visible_selected_count} 件 ＋ 他フォルダ {other_selected_count} 件）"
+                    "</div>",
+                    unsafe_allow_html=True,
+                )
+            with sum_r:
+                with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
+                    if st.button(
+                        f"すべての選択を解除（{len(picked)}件）",
+                        key=f"{key_prefix}_usb_clear_all_folders_btn",
+                    ):
+                        st.session_state[sel_key] = set()
+                        st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
+                        st.rerun()
+        else:
+            scope_note = f"全 {total_files} 件" if is_all_folders else f"表示中 {visible_count} 件"
+            st.markdown(
+                f'<div class="cg-usb-sel-summary">選択中：<strong>{len(picked)} 件</strong> ／ {scope_note}</div>',
+                unsafe_allow_html=True,
+            )
+
         if is_truncated:
             st.markdown(
                 '<div class="cg-usb-limit-warn">'
@@ -264,24 +301,73 @@ def _render_usb_direct_picker(
                 key=f"{key_prefix}_usb_import_btn",
             ):
                 process_usb_selected_files(picked, anonymizer, logger, current_user, app_settings)
-        st.markdown('<hr style="margin:16px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
     elif usb_mounts:
-        empty_l, empty_r = st.columns([6.8, 3.2], vertical_alignment="center")
-        with empty_l:
-            st.caption("💾 接続中の USB メモリ内には、未処理の対応ファイルが見つかりませんでした（下の枠からも選択できます）。")
-        with empty_r:
-            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
-                if st.button("🔄 USB を再読み込み", key=f"{key_prefix}_usb_empty_reload_btn"):
-                    st.rerun()
-        st.markdown('<hr style="margin:12px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="cg-usb-empty-card">'
+            '<div class="cg-usb-empty-title">💾 接続中の USB メモリ内には、未処理の対応ファイルが見つかりませんでした</div>'
+            '<div class="cg-usb-empty-sub">'
+            "対応ファイル（Word / Excel / PDF / テキスト）を入れて「USB を再読み込み」を押すか、"
+            "パソコン内のファイルを使う場合は上の「💻 ドラッグ＆ドロップ / PC から選ぶ」タブへ切り替えてください。"
+            "</div>"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+            if st.button("🔄 USB を再読み込み", key=f"{key_prefix}_usb_empty_reload_btn"):
+                st.rerun()
     else:
-        scan_l, scan_r = st.columns([6.8, 3.2], vertical_alignment="center")
-        with scan_l:
-            st.caption("💾 USB メモリを挿すと、ここからファイル一覧を直接選べます。")
-        with scan_r:
-            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
-                if st.button("🔄 USB を探す", key=f"{key_prefix}_usb_scan_btn"):
-                    st.rerun()
+        st.markdown(
+            '<div class="cg-usb-empty-card">'
+            '<div class="cg-usb-empty-title">💾 USB メモリをパソコンに挿してください</div>'
+            '<div class="cg-usb-empty-sub">'
+            "USB メモリを挿してから下の「USB を探す」を押すと、フォルダごと・複数ファイルをまとめて選べます。<br>"
+            "パソコン内のファイルを使う場合は、上の「💻 ドラッグ＆ドロップ / PC から選ぶ」タブへ切り替えてください。"
+            "</div>"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+            if st.button("🔄 USB を探す", type="primary", key=f"{key_prefix}_usb_scan_btn"):
+                st.rerun()
+
+
+def _render_file_input_area(
+    anonymizer: JapaneseAnonymizer,
+    logger: AuditLogger,
+    current_user: AuthUser,
+    app_settings: AppSettings,
+    *,
+    key_prefix: str,
+    show_drop_hero: bool = True,
+) -> None:
+    """1画面1入口のファイル取り込みタブ（USB メモリから選ぶ ／ ドラッグ＆ドロップ・PC から選ぶ）."""
+    tab_usb, tab_pc = st.tabs(["💾 USB メモリから選ぶ", "💻 ドラッグ＆ドロップ / PC から選ぶ"])
+    with tab_usb:
+        _render_usb_direct_picker(
+            anonymizer,
+            logger,
+            current_user,
+            app_settings,
+            key_prefix=key_prefix,
+        )
+    with tab_pc:
+        if show_drop_hero:
+            st.markdown(render_drop_hero(), unsafe_allow_html=True)
+        uploaded = st.file_uploader(
+            "ファイルを選択（Browse files ボタンから選べます）",
+            type=UPLOAD_TYPES,
+            accept_multiple_files=True,
+            key=f"{key_prefix}_dropzone_{st.session_state['uploader_nonce']}",
+            label_visibility="collapsed",
+        )
+        st.markdown(
+            '<div class="cg-ext-hint">'
+            "対応ファイル：Word（.docx）・Excel（.xlsx）・PDF（.pdf）・テキスト（.txt / .csv）"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        if uploaded:
+            process_uploaded_files(uploaded, anonymizer, logger, current_user, app_settings)
 
 
 def render_top_bar(
@@ -428,29 +514,14 @@ def render_initial_screen(
     app_settings: AppSettings,
 ) -> None:
     with st.container(border=True):
-        _render_usb_direct_picker(
+        _render_file_input_area(
             anonymizer,
             logger,
             current_user,
             app_settings,
             key_prefix="init",
+            show_drop_hero=True,
         )
-        st.markdown(render_drop_hero(), unsafe_allow_html=True)
-        uploaded = st.file_uploader(
-            "ファイルを選択（Browse files ボタンから選べます）",
-            type=UPLOAD_TYPES,
-            accept_multiple_files=True,
-            key=f"dropzone_{st.session_state['uploader_nonce']}",
-            label_visibility="collapsed",
-        )
-        st.markdown(
-            '<div class="cg-ext-hint">'
-            "対応ファイル：Word（.docx）・Excel（.xlsx）・PDF（.pdf）・テキスト（.txt / .csv）"
-            "</div>",
-            unsafe_allow_html=True,
-        )
-        if uploaded:
-            process_uploaded_files(uploaded, anonymizer, logger, current_user, app_settings)
 
 
 def render_list_screen(
@@ -627,22 +698,14 @@ def render_list_screen(
 
         if st.session_state.get("show_add_uploader", False):
             st.markdown('<hr style="margin:12px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
-            _render_usb_direct_picker(
+            _render_file_input_area(
                 anonymizer,
                 logger,
                 current_user,
                 app_settings,
                 key_prefix="addmore",
+                show_drop_hero=False,
             )
-            more_files = st.file_uploader(
-                "追加するファイルを選択",
-                type=UPLOAD_TYPES,
-                accept_multiple_files=True,
-                key=f"add_more_{st.session_state['uploader_nonce']}",
-                label_visibility="collapsed",
-            )
-            if more_files:
-                process_uploaded_files(more_files, anonymizer, logger, current_user, app_settings)
 
         # 破壊的操作「やり直す」は「＋ファイルを追加」から空間分離し、2段階確認を必須化（One-Way Door 保護）
         st.markdown('<hr style="margin:18px 0 12px 0;border:none;border-top:1px dashed #E2E8F0;">', unsafe_allow_html=True)

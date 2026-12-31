@@ -67,7 +67,7 @@ assert at.button(key="open_settings_btn") is not None
 assert at.button(key="open_settings_btn").label == "⚙️ 設定"
 assert any(expected_ver in m.value for m in at.markdown), f"Main footer version missing: {expected_ver}"
 
-# 2.5 USB メモリ内ファイル検出時の直接選択 UI（フォルダ一括選択・範囲選択・全選択/解除・匿名化ボタン連動）
+# 2.5 USB メモリ内ファイル検出時のタブ統合 UI（フォルダ絞り込み・直右隣接ボタン・複数フォルダ横断選択・番号範囲選択）
 usb_root = Path(os.environ["CLEANGATE_USB_ROOT"])
 (usb_root / "相談記録").mkdir(parents=True, exist_ok=True)
 (usb_root / "日報").mkdir(parents=True, exist_ok=True)
@@ -76,37 +76,53 @@ usb_root = Path(os.environ["CLEANGATE_USB_ROOT"])
 (usb_root / "日報" / "day_01.txt").write_text("テスト本文3です。\n", encoding="utf-8")
 at.run(timeout=60)
 assert not at.exception, f"USB picker render failed: {at.exception}"
+assert len(at.tabs) >= 2
 assert at.button(key="init_usb_reload_btn") is not None
-assert at.button(key="init_usb_select_folder_btn") is not None
-assert at.button(key="init_usb_select_all_btn") is not None
-assert at.button(key="init_usb_clear_all_btn") is not None
+assert at.button(key="init_usb_select_visible_btn") is not None
+assert at.button(key="init_usb_select_visible_btn").label == "すべて選択（3件）"
+assert at.button(key="init_usb_clear_visible_btn") is not None
 assert at.button(key="init_usb_range_select_btn") is not None
 assert at.button(key="init_usb_import_btn") is not None
 assert at.button(key="init_usb_import_btn").disabled is True
 usb_btn_keys = [b.key for b in at.button]
-assert usb_btn_keys.index("init_usb_reload_btn") < usb_btn_keys.index("init_usb_select_folder_btn") < usb_btn_keys.index("init_usb_import_btn")
+assert usb_btn_keys.index("init_usb_reload_btn") < usb_btn_keys.index("init_usb_select_visible_btn") < usb_btn_keys.index("init_usb_import_btn")
 
-# 「フォルダ配下を選択」で「相談記録」配下の 2 件を一括選択 → 匿名化ボタンが有効化されること
+# フォルダを「相談記録」へ絞り込むとボタン文言が「このフォルダをすべて選択（2件）」へ切り替わり、押下で 2 件選択されること
 folder_sb = at.selectbox(key="init_usb_folder_select")
 soudan_key = next(opt for opt in folder_sb.options if "相談記録" in str(opt))
+nippo_key = next(opt for opt in folder_sb.options if "日報" in str(opt))
 folder_sb.select(soudan_key)
-at.button(key="init_usb_select_folder_btn").click()
+at.run(timeout=60)
+assert not at.exception
+assert at.button(key="init_usb_select_visible_btn").label == "このフォルダをすべて選択（2件）"
+
+at.button(key="init_usb_select_visible_btn").click()
 at.run(timeout=60)
 assert not at.exception, f"USB folder bulk select failed: {at.exception}"
 assert at.button(key="init_usb_import_btn").disabled is False
 assert "2件" in at.button(key="init_usb_import_btn").label
 
-# 「すべて選択」→ 3件、「すべて解除」→ 再び無効化、番号範囲 1〜2 選択 → 2件
-at.button(key="init_usb_select_all_btn").click()
+# 「日報」へ切り替えて追加選択しても「相談記録」の 2 件が保持され合計 3 件になり、全解除ボタンが段階表示されること
+at.selectbox(key="init_usb_folder_select").select(nippo_key)
+at.run(timeout=60)
+assert not at.exception
+assert at.button(key="init_usb_select_visible_btn").label == "このフォルダをすべて選択（1件）"
+assert at.button(key="init_usb_clear_all_folders_btn") is not None
+at.button(key="init_usb_select_visible_btn").click()
 at.run(timeout=60)
 assert not at.exception
 assert "3件" in at.button(key="init_usb_import_btn").label
 
-at.button(key="init_usb_clear_all_btn").click()
+# 「すべての選択を解除（3件）」で全フォルダの選択が解除されて再び無効化されること
+at.button(key="init_usb_clear_all_folders_btn").click()
 at.run(timeout=60)
 assert not at.exception
 assert at.button(key="init_usb_import_btn").disabled is True
 
+# 「すべてのフォルダ」に戻し、番号範囲 1〜2 を選択 → 2 件選択されること
+at.selectbox(key="init_usb_folder_select").select("__ALL__")
+at.run(timeout=60)
+assert not at.exception
 at.number_input(key="init_usb_range_start").set_value(1)
 at.number_input(key="init_usb_range_end").set_value(2)
 at.button(key="init_usb_range_select_btn").click()
