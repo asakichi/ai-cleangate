@@ -7,6 +7,7 @@ import time
 from typing import Any, Sequence
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger, ClockAnomalyError
@@ -19,9 +20,15 @@ from src.ui.helpers import (
     find_pending_item,
     item_status,
     operator_kwargs,
-    render_chips,
 )
 from src.ui.session import close_detail_dialog, dialog_kwargs
+from src.ui.warning_jump import (
+    build_warning_jump_script,
+    build_warning_jump_targets,
+    normalize_jump_item_id,
+    render_warning_jump_bar,
+    render_warning_jump_chips,
+)
 from src.ui_components import (
     SVG_ICONS,
     render_highlighted_anonymized,
@@ -140,6 +147,18 @@ def render_detail_pane(
         st.session_state["last_activity_ts"] = time.time()
         save_item_draft(item_id, str(st.session_state.get(edit_key, "")), current_user.operator_id)
 
+    current_text = str(st.session_state.get(edit_key, item["anonymized_text"]))
+    current_warnings = recheck_anonymized_text(current_text, anonymizer.dictionary)
+    jump_targets = build_warning_jump_targets(
+        item["original_text"],
+        item.get("matches", []),
+        current_text,
+        current_warnings,
+    )
+
+    if jump_targets:
+        st.markdown(render_warning_jump_bar(item_id, jump_targets), unsafe_allow_html=True)
+
     left_col, right_col = st.columns(2)
     with left_col:
         st.markdown("**原文（色付き箇所が自動で隠された部分）**")
@@ -148,6 +167,8 @@ def render_detail_pane(
                 item["original_text"],
                 item.get("matches", []),
                 extra_entity_styles=custom_entity_styles,
+                jump_targets=jump_targets if jump_targets else None,
+                pane_item_id=item_id,
             ),
             unsafe_allow_html=True,
         )
@@ -168,6 +189,10 @@ def render_detail_pane(
                 "💡 残っている個人情報を `[氏名]`・`[電話]`・`〇〇` に書き換えるか削除してください。"
                 "修正内容は自動保存されます。"
             )
+            st.markdown(
+                f'<div class="cg-anon-editor-scope" data-cg-item-id="{html.escape(normalize_jump_item_id(item_id), quote=True)}"></div>',
+                unsafe_allow_html=True,
+            )
             edited_text = st.text_area(
                 "匿名化後テキスト",
                 height=330,
@@ -175,39 +200,62 @@ def render_detail_pane(
                 label_visibility="collapsed",
                 on_change=_on_edit_text_change,
             )
-            current_warnings = recheck_anonymized_text(edited_text, anonymizer.dictionary)
+            if edited_text != current_text:
+                current_warnings = recheck_anonymized_text(edited_text, anonymizer.dictionary)
+                jump_targets = build_warning_jump_targets(
+                    item["original_text"],
+                    item.get("matches", []),
+                    edited_text,
+                    current_warnings,
+                )
         else:
-            edited_text = st.session_state[edit_key]
-            current_warnings = recheck_anonymized_text(edited_text, anonymizer.dictionary)
+            edited_text = current_text
             st.markdown(
-                render_highlighted_anonymized(edited_text, current_warnings),
+                render_highlighted_anonymized(
+                    edited_text,
+                    current_warnings,
+                    jump_targets=jump_targets,
+                    pane_item_id=item_id,
+                ),
                 unsafe_allow_html=True,
             )
 
-    if current_warnings:
+    if jump_targets:
+        warn_count = len(jump_targets)
         guide_suffix = (
-            "下の「まとめて置き換え」か上の欄で直接書き換えてください"
+            "下の「まとめて置き換え」か上の欄で直接書き換えてください（項目クリックで左右同時に移動します）"
             if edit_mode
-            else "右上の「手動修正」をオンにして書き換えできます"
+            else "右上の「手動修正」をオンにして書き換えできます（項目クリックで左右同時に移動します）"
         )
         st.markdown(
             f'<div class="cg-verdict-warn">{SVG_ICONS["warn"]} '
-            f"<span>残存疑い {len(current_warnings)} 件 — {guide_suffix}</span></div>",
+            f"<span>残存疑い {warn_count} 件 — {guide_suffix}</span></div>",
             unsafe_allow_html=True,
         )
-        render_chips([w.matched_text for w in current_warnings[:20]], icon="⚠️", css_class="cg-warn-chip")
-        if len(current_warnings) > 20:
-            st.caption(f"…ほか {len(current_warnings) - 20} 件")
+        st.markdown(render_warning_jump_chips(item_id, jump_targets), unsafe_allow_html=True)
+        if warn_count > 20:
+            st.caption(f"…ほか {warn_count - 20} 件（上の「次の箇所 ▶」で全件へ移動できます）")
+
+        components.html(
+            build_warning_jump_script(
+                item_id,
+                jump_targets,
+                edit_mode=edit_mode,
+                auto_jump_first=True,
+            ),
+            height=0,
+            scrolling=False,
+        )
 
         if edit_mode:
             with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="left")):
                 if st.button(
-                    f"残存疑い {len(current_warnings)} 件をまとめて [マスク済] に置き換える",
+                    f"残存疑い {warn_count} 件をまとめて [マスク済] に置き換える",
                     key=f"bulk_mask_btn_{item_id}",
                 ):
                     new_text = edited_text
-                    for w in sorted(current_warnings, key=lambda x: x.start, reverse=True):
-                        new_text = new_text[: w.start] + "[マスク済]" + new_text[w.end :]
+                    for t in sorted(jump_targets, key=lambda x: x.anon_start, reverse=True):
+                        new_text = new_text[: t.anon_start] + "[マスク済]" + new_text[t.anon_end :]
                     st.session_state[edit_key] = new_text
                     st.session_state["last_activity_ts"] = time.time()
                     save_item_draft(item_id, new_text, current_user.operator_id)
@@ -225,9 +273,9 @@ def render_detail_pane(
 
     # 残存疑いが 1 件以上残っている場合は誤確定防止の確認チェックを必須化（ポカヨケ）
     warn_ack_ok = True
-    if current_warnings:
+    if jump_targets:
         warn_ack_ok = st.checkbox(
-            f"上記の赤枠（{len(current_warnings)}件）を確認し、個人情報ではない（誤検出である）ことを確認しました",
+            f"上記の赤枠（{len(jump_targets)}件）を確認し、個人情報ではない（誤検出である）ことを確認しました",
             value=False,
             key=f"confirm_warn_ok_{item_id}",
         )

@@ -775,3 +775,221 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
         assert not raw_sh.startswith(b"\xef\xbb\xbf"), "launch-cleangate-ui.sh must not have UTF-8 BOM"
         assert b"\r\n" not in raw_sh, "launch-cleangate-ui.sh must use LF line endings"
         assert "zenity --progress" in raw_sh.decode("utf-8")
+
+
+def test_warning_jump_mapping_html_and_script_safety(tmp_path: Path) -> None:
+    """要確認ジャンプの2段階原文位置マッピング・重複排除・非交差HTML・空行保護・XSS安全性を検証."""
+    from html.parser import HTMLParser
+    from src.anonymizer import JapaneseAnonymizer
+    from src.rechecker import RecheckWarning, recheck_anonymized_text
+    from src.ui.warning_jump import (
+        build_warning_jump_script,
+        build_warning_jump_targets,
+        deduplicate_warnings,
+        render_warning_jump_bar,
+        render_warning_jump_chips,
+    )
+    from src.ui_components import render_highlighted_anonymized, render_highlighted_original
+
+    class _TagStackValidator(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[str] = []
+            self.errors: list[str] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            self.stack.append(tag)
+
+        def handle_endtag(self, tag: str) -> None:
+            if not self.stack or self.stack[-1] != tag:
+                self.errors.append(f"Unexpected </{tag}> (stack={self.stack})")
+            else:
+                self.stack.pop()
+
+    # 1. 未編集長文（複数置換＋空行＋同名語句3回出現）：各要確認が対応する原文位置へ1文字精度で一致すること
+    original = (
+        "相談日: 2026年12月10日\n"
+        "電話: 090-1111-2222 / メール: test@example.jp\n\n"
+        "1件目: 担当者様へ初回の連絡を実施した。\n\n"
+        "住所: 〒665-0035 兵庫県宝塚市逆瀬川1-2-3\n"
+        "2件目: 担当者様と進捗を確認した。\n\n"
+        "3件目: 担当者様へ最終報告を送付した。"
+    )
+    anon = JapaneseAnonymizer(tmp_path / "dict_jump_test.db", use_presidio=False, seed_json_path=None)
+    res = anon.anonymize(original)
+    matches_dicts = [
+        {"start": m.start, "end": m.end, "entity_type": m.entity_type, "text": m.text}
+        for m in res.matches
+    ]
+    warnings = recheck_anonymized_text(res.anonymized_text, anon.dictionary)
+    targets = build_warning_jump_targets(original, matches_dicts, res.anonymized_text, warnings)
+    assert len(targets) == 3
+
+    expected_orig_positions: list[int] = []
+    pos = 0
+    while True:
+        found = original.find("担当者様", pos)
+        if found == -1:
+            break
+        expected_orig_positions.append(found)
+        pos = found + 1
+    assert len(expected_orig_positions) == 3
+
+    for idx, t in enumerate(targets):
+        assert t.index == idx
+        assert t.matched_text == "担当者様"
+        assert res.anonymized_text[t.anon_start : t.anon_end] == "担当者様"
+        assert t.orig_start == expected_orig_positions[idx]
+        assert original[t.orig_start : t.orig_end] == "担当者様"
+
+    # 2. 手動修正で1件目を書き換えた後も、残り2件が原文の2回目・3回目に正確に写像されること
+    edited_after_fix = res.anonymized_text.replace("1件目: 担当者様", "1件目: [氏名]", 1)
+    warnings_after = recheck_anonymized_text(edited_after_fix, anon.dictionary)
+    targets_after = build_warning_jump_targets(original, matches_dicts, edited_after_fix, warnings_after)
+    assert len(targets_after) == 2
+    assert targets_after[0].orig_start == expected_orig_positions[1]
+    assert original[targets_after[0].orig_start : targets_after[0].orig_end] == "担当者様"
+    assert targets_after[1].orig_start == expected_orig_positions[2]
+    assert original[targets_after[1].orig_start : targets_after[1].orig_end] == "担当者様"
+
+    # 3. 手動追記で原文に存在しない要確認語句を挿入した場合、原文側に挿入点ピンが出力されること
+    inserted_text = res.anonymized_text.replace("実施した。", "実施した（追記: 090-9999-8888）。", 1)
+    warnings_ins = recheck_anonymized_text(inserted_text, anon.dictionary)
+    targets_ins = build_warning_jump_targets(original, matches_dicts, inserted_text, warnings_ins)
+    phone_target = next(t for t in targets_ins if t.matched_text == "090-9999-8888")
+    assert phone_target.orig_start == phone_target.orig_end
+    assert 0 < phone_target.orig_start < len(original)
+    orig_ins_html = render_highlighted_original(
+        original, matches_dicts, jump_targets=targets_ins, pane_item_id="item_ins"
+    )
+    assert f'class="cg-orig-jump-pin" data-cg-orig-warn-idx="{phone_target.index}"' in orig_ins_html
+
+    # 4. 重複スパンの排除（長いスパン優先・重なり統合）
+    dup_text = "山田太郎様へ連絡"
+    dup_warnings = [
+        RecheckWarning("R1", "山田太郎様", 0, 5, "長い警告"),
+        RecheckWarning("R2", "太郎様", 2, 5, "重なる短い警告"),
+        RecheckWarning("R3", "山田", 0, 2, "同開始の短い警告"),
+    ]
+    deduped = deduplicate_warnings(dup_text, dup_warnings)
+    assert len(deduped) == 1
+    assert deduped[0][:3] == (0, 5, "R1")
+
+    # 5. 原文の既存ハイライトとジャンプ対象が部分重複してもHTMLタグ非交差・空行分断なしであること
+    overlap_orig = "連絡先:\n\n山田太郎様 090-1234-5678"
+    p_start = overlap_orig.index("山田太郎")
+    p_end = p_start + len("山田太郎")
+    overlap_matches = [{"start": p_start, "end": p_end, "entity_type": "PERSON", "text": "山田太郎"}]
+    overlap_anon = "連絡先:\n\n[PERSON_001]様 090-1234-5678"
+    w_start = overlap_anon.index("[PERSON_001]様")
+    w_end = w_start + len("[PERSON_001]様")
+    overlap_targets = build_warning_jump_targets(
+        overlap_orig,
+        overlap_matches,
+        overlap_anon,
+        [RecheckWarning("R_MIX", "[PERSON_001]様", w_start, w_end, "タグ跨ぎ警告")],
+    )
+    assert len(overlap_targets) == 1
+    assert overlap_orig[overlap_targets[0].orig_start : overlap_targets[0].orig_end] == "山田太郎様"
+    orig_html = render_highlighted_original(
+        overlap_orig,
+        overlap_matches,
+        jump_targets=overlap_targets,
+        pane_item_id="item_overlap",
+    )
+    anon_html = render_highlighted_anonymized(
+        overlap_anon,
+        [],
+        jump_targets=overlap_targets,
+        pane_item_id="item_overlap",
+    )
+    assert "\n\n" not in orig_html
+    assert "\n\n" not in anon_html
+    assert "&#10;&#10;" in orig_html
+    assert 'data-cg-pane="original"' in orig_html
+    assert 'data-cg-pane="anonymized"' in anon_html
+    assert 'data-cg-orig-warn-idx="0"' in orig_html
+    assert 'data-cg-anon-warn-idx="0"' in anon_html
+    assert orig_html.count("cg-hl-tag") == 1  # 分割されてもラベルタグが重複しないこと
+
+    for rendered in (orig_html, anon_html):
+        parser = _TagStackValidator()
+        parser.feed(rendered)
+        assert parser.errors == [] and parser.stack == [], f"Invalid HTML nesting: {parser.errors}, {parser.stack}"
+
+    # 6. ジャンプバー（0件非表示・1件単一ボタン・複数件前後ボタン）・チップ上限・XSS安全性
+    assert render_warning_jump_bar("it0", []) == ""
+    assert render_warning_jump_chips("it0", []) == ""
+
+    bar_single = render_warning_jump_bar("it1", [targets[0]])
+    assert 'data-cg-jump-action="goto"' in bar_single
+    assert "要確認箇所へ移動" in bar_single
+
+    bar_multi = render_warning_jump_bar("it2", targets)
+    assert 'data-cg-jump-action="prev"' in bar_multi
+    assert 'data-cg-jump-action="next"' in bar_multi
+    assert "1 / 3" in bar_multi
+
+    many_targets = [
+        build_warning_jump_targets("担当者様", [], "担当者様", [RecheckWarning("R", "担当者様", 0, 4, "m")])[0]
+        for _ in range(25)
+    ]
+    from dataclasses import replace
+
+    many_targets = [replace(t, index=i) for i, t in enumerate(many_targets)]
+    chips_html = render_warning_jump_chips("it_many", many_targets, max_visible=20)
+    assert chips_html.count("cg-warn-chip-btn") == 20
+    assert 'data-cg-jump-idx="0"' in chips_html
+    assert 'data-cg-jump-idx="19"' in chips_html
+    assert 'data-cg-jump-idx="20"' not in chips_html
+
+    # 改行を含む警告語句（REMAINING_POSTAL / REMAINING_12DIGITS 等）でも単一行 HTML が保たれること
+    nl_text = "郵便: 〒\n123-4567 / 番号: 1234\n5678\n9012"
+    nl_warnings = recheck_anonymized_text(nl_text, anon.dictionary)
+    nl_targets = build_warning_jump_targets(nl_text, [], nl_text, nl_warnings)
+    assert len(nl_targets) >= 2
+    nl_bar = render_warning_jump_bar("it_nl", nl_targets)
+    nl_chips = render_warning_jump_chips("it_nl", nl_targets)
+    assert "\n" not in nl_bar and "\r" not in nl_bar
+    assert "\n" not in nl_chips and "\r" not in nl_chips
+
+    # 先頭半角/全角スペースや改行を含む item_id でも、バー・チップ・左右ペイン・JS の itemId が完全一致すること
+    import json
+    import re
+    from src.ui.warning_jump import normalize_jump_item_id
+
+    for tricky_id in (" 相談記録_145977d2", "\u3000相談記録_145977d2", "line1\nline2_id"):
+        expected_id = normalize_jump_item_id(tricky_id)
+        assert "\n" not in expected_id and "\r" not in expected_id
+        t_bar = render_warning_jump_bar(tricky_id, nl_targets)
+        t_chips = render_warning_jump_chips(tricky_id, nl_targets)
+        t_orig = render_highlighted_original(nl_text, [], jump_targets=nl_targets, pane_item_id=tricky_id)
+        t_anon = render_highlighted_anonymized(nl_text, nl_warnings, jump_targets=nl_targets, pane_item_id=tricky_id)
+        t_script = build_warning_jump_script(tricky_id, nl_targets, edit_mode=False)
+        for frag in (t_bar, t_chips, t_orig, t_anon):
+            assert f'data-cg-item-id="{expected_id}"' in frag
+            assert "\n" not in frag and "\r" not in frag
+        m_cfg = re.search(r"var cfg = (\{.*?\});", t_script)
+        assert m_cfg is not None
+        assert json.loads(m_cfg.group(1))["itemId"] == expected_id
+
+    # XSS インジェクション耐性（語句・item_id・</script> 破壊試行）
+    evil_text = "</script><img src=x onerror=alert(1)>様"
+    evil_targets = build_warning_jump_targets(
+        evil_text,
+        [],
+        evil_text,
+        [RecheckWarning("EVIL", evil_text, 0, len(evil_text), "</script><b>msg</b>")],
+    )
+    evil_bar = render_warning_jump_bar('id" onclick="alert(1)', evil_targets)
+    evil_chips = render_warning_jump_chips('id" onclick="alert(1)', evil_targets)
+    evil_script = build_warning_jump_script('id"</script>', evil_targets, edit_mode=False)
+    assert "<img" not in evil_bar and "<img" not in evil_chips
+    assert "&lt;/script&gt;" in evil_bar
+    assert "</script><img" not in evil_script
+    assert "<\\/script>" in evil_script
+    assert "http://" not in evil_script and "https://" not in evil_script
+
+    # CSS トークン存在検証
+    for selector in (".cg-jump-bar", ".cg-warn-chip-btn", ".cg-orig-warn-target", ".is-jump-active"):
+        assert selector in MINIMAL_CSS

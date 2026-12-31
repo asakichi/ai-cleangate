@@ -132,7 +132,10 @@ assert not at.exception
 assert "2件" in at.button(key="init_usb_import_btn").label
 
 # 2.6 2 ペイン確認画面の一気通貫検証（要確認 2 件＋自動チェック済 2 件を USB から取り込み）
-(usb_root / "相談記録" / "warn_01.txt").write_text("担当者様へ連絡しました。\n", encoding="utf-8")
+(usb_root / "相談記録" / "warn_01.txt").write_text(
+    "冒頭テスト\n\n担当者様へ連絡しました。\n\n別件で事務員様とも確認しました。\n",
+    encoding="utf-8",
+)
 (usb_root / "相談記録" / "warn_02.txt").write_text("保護者様と面談しました。\n", encoding="utf-8")
 at.button(key="init_usb_reload_btn").click()
 at.run(timeout=60)
@@ -150,6 +153,30 @@ assert first_id is not None and "warn_01" in str(first_id)
 assert at.radio(key="pane_file_radio") is not None
 assert at.radio(key="pane_file_radio").value == first_id
 assert not any(b.label == "中身を見る" for b in at.button)
+
+# 要確認ジャンプ UI（上部ナビバー・左右対応属性・クリック可能チップ）が描画されていること
+md_joined = "\n".join(m.value for m in at.markdown)
+assert 'data-cg-jump-bar="1"' in md_joined
+assert "1 / 2" in md_joined
+assert 'data-cg-pane="original"' in md_joined
+assert 'data-cg-pane="anonymized"' in md_joined
+assert 'data-cg-orig-warn-idx="0"' in md_joined
+assert 'data-cg-orig-warn-idx="1"' in md_joined
+assert 'data-cg-anon-warn-idx="0"' in md_joined
+assert 'data-cg-anon-warn-idx="1"' in md_joined
+assert 'data-cg-jump-chips="1"' in md_joined
+
+# 手動修正トグル ON 中も例外なく描画され、ジャンプバーと原文側対応属性・編集スコープが維持されること
+at.toggle(key=f"toggle_edit_{first_id}").set_value(True)
+at.run(timeout=60)
+assert not at.exception, f"Edit mode with warning jump failed: {at.exception}"
+md_edit_joined = "\n".join(m.value for m in at.markdown)
+assert 'data-cg-jump-bar="1"' in md_edit_joined
+assert 'class="cg-anon-editor-scope"' in md_edit_joined
+assert 'data-cg-orig-warn-idx="0"' in md_edit_joined
+at.toggle(key=f"toggle_edit_{first_id}").set_value(False)
+at.run(timeout=60)
+assert not at.exception
 
 # 残存疑いチェック前は 2 つの確認OKボタンがいずれも無効化されていること
 assert at.button(key=f"ok_next_unreviewed_{first_id}").disabled is True
@@ -181,6 +208,7 @@ at.run(timeout=60)
 assert not at.exception, f"Confirm-to-next-unreviewed failed: {at.exception}"
 third_id = at.session_state["active_detail_id"]
 assert third_id is not None and third_id not in {first_id, second_id}
+assert 'data-cg-jump-bar="1"' not in "\n".join(m.value for m in at.markdown)
 assert at.button(key="save_to_usb_btn") is not None
 assert at.button(key="save_to_usb_btn").disabled is False
 

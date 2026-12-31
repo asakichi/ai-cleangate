@@ -7,7 +7,9 @@ from functools import lru_cache
 import html
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Sequence
+
+from src.ui.warning_jump import deduplicate_warnings, normalize_jump_item_id
 
 # エンティティ種別ごとのハイライト配色（背景色・文字色・表示ラベル）
 ENTITY_STYLES: dict[str, tuple[str, str, str]] = {
@@ -153,88 +155,210 @@ def render_stepper(
     return "".join(parts)
 
 
+def _escape_preview_text(text: str) -> str:
+    """プレビュー枠内テキストを HTML エスケープし、空行による Markdown ブロック分断を防ぐ."""
+    return html.escape(text).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "&#10;")
+
+
+def _preview_box_open_tag(pane: str = "", pane_item_id: str = "") -> str:
+    attrs = ['class="cg-preview-box"']
+    if pane:
+        attrs.append(f'data-cg-pane="{html.escape(pane, quote=True)}"')
+    if pane_item_id:
+        attrs.append(f'data-cg-item-id="{html.escape(normalize_jump_item_id(pane_item_id), quote=True)}"')
+    return f"<div {' '.join(attrs)}>"
+
+
 def render_highlighted_original(
     text: str,
     matches: list[dict[str, Any]],
     *,
     extra_entity_styles: dict[str, tuple[str, str, str]] | None = None,
+    jump_targets: Sequence[Any] | None = None,
+    pane_item_id: str = "",
 ) -> str:
-    """原文の検出箇所をカテゴリ別の色付きハイライト HTML に変換する（XSS 安全）."""
+    """原文の検出箇所をカテゴリ別の色付きハイライト HTML に変換する（XSS 安全・ジャンプ対応）."""
+    open_tag = _preview_box_open_tag("original" if (jump_targets is not None or pane_item_id) else "", pane_item_id)
     if not text:
-        return '<div class="cg-preview-box">(空)</div>'
+        return f"{open_tag}(空)</div>"
 
-    ordered = sorted(matches, key=lambda m: int(m.get("start", 0)))
-    chunks: list[str] = []
-    cursor = 0
     text_len = len(text)
-
+    ordered = sorted(matches, key=lambda m: (int(m.get("start", 0)), -int(m.get("end", 0))))
+    match_spans: list[tuple[int, int, str, str, str]] = []
+    cursor = 0
     for m in ordered:
         start = max(0, min(text_len, int(m.get("start", 0))))
         end = max(start, min(text_len, int(m.get("end", start))))
         if start < cursor or end <= start:
             continue
-
-        if start > cursor:
-            chunks.append(html.escape(text[cursor:start]))
-
         ent = str(m.get("entity_type", "PII"))
         style = ENTITY_STYLES.get(ent)
         if style is None and extra_entity_styles:
             style = extra_entity_styles.get(ent)
         bg, fg, label = style if style is not None else ("#E2E8F0", "#1E293B", ent)
-        snippet = html.escape(text[start:end])
-        chunks.append(
-            f'<mark class="cg-hl" style="background:{bg};color:{fg};">'
-            f'{snippet}<span class="cg-hl-tag">{html.escape(label)}</span></mark>'
-        )
+        match_spans.append((start, end, bg, fg, label))
         cursor = end
 
-    if cursor < text_len:
-        chunks.append(html.escape(text[cursor:]))
+    # ジャンプ対象スパン（区間）と挿入点ピン（幅0）を収集
+    target_spans: list[tuple[int, int, int]] = []
+    pin_points: dict[int, list[int]] = {}
+    if jump_targets:
+        for t in jump_targets:
+            t_idx = int(getattr(t, "index", 0))
+            os_pos = max(0, min(text_len, int(getattr(t, "orig_start", 0))))
+            oe_pos = max(os_pos, min(text_len, int(getattr(t, "orig_end", os_pos))))
+            if oe_pos > os_pos:
+                target_spans.append((os_pos, oe_pos, t_idx))
+            else:
+                pin_points.setdefault(os_pos, []).append(t_idx)
 
-    return f'<div class="cg-preview-box">{"".join(chunks)}</div>'
+    # 単純ケース（ジャンプ対象なし）は高速パス
+    if not target_spans and not pin_points:
+        chunks: list[str] = []
+        cursor = 0
+        for start, end, bg, fg, label in match_spans:
+            if start > cursor:
+                chunks.append(_escape_preview_text(text[cursor:start]))
+            snippet = _escape_preview_text(text[start:end])
+            chunks.append(
+                f'<mark class="cg-hl" style="background:{bg};color:{fg};">'
+                f'{snippet}<span class="cg-hl-tag">{html.escape(label)}</span></mark>'
+            )
+            cursor = end
+        if cursor < text_len:
+            chunks.append(_escape_preview_text(text[cursor:]))
+        return f'{open_tag}{"".join(chunks)}</div>'
+
+    # 境界点分割により、既存マスクハイライトとジャンプ対象が重なっても HTML タグ非交差を保証する
+    boundaries: set[int] = {0, text_len}
+    for start, end, _, _, _ in match_spans:
+        boundaries.add(start)
+        boundaries.add(end)
+    for ts, te, _ in target_spans:
+        boundaries.add(ts)
+        boundaries.add(te)
+    for pin_pos in pin_points:
+        boundaries.add(pin_pos)
+    sorted_bounds = sorted(boundaries)
+
+    chunks = []
+    for i in range(len(sorted_bounds) - 1):
+        seg_s = sorted_bounds[i]
+        seg_e = sorted_bounds[i + 1]
+
+        for pin_idx in pin_points.get(seg_s, ()):
+            chunks.append(
+                f'<span class="cg-orig-jump-pin" data-cg-orig-warn-idx="{pin_idx}"></span>'
+            )
+
+        if seg_e <= seg_s:
+            continue
+
+        active_match: tuple[int, int, str, str, str] | None = None
+        for ms in match_spans:
+            if ms[0] <= seg_s and seg_e <= ms[1]:
+                active_match = ms
+                break
+
+        hit_target_indices = [t_idx for ts, te, t_idx in target_spans if ts <= seg_s and seg_e <= te]
+        snippet = _escape_preview_text(text[seg_s:seg_e])
+
+        if active_match is not None:
+            _, m_end, bg, fg, label = active_match
+            tag_html = f'<span class="cg-hl-tag">{html.escape(label)}</span>' if seg_e == m_end else ""
+            if hit_target_indices:
+                primary_idx = hit_target_indices[0]
+                extra_pins = "".join(
+                    f'<span class="cg-orig-jump-pin" data-cg-orig-warn-idx="{extra_i}"></span>'
+                    for extra_i in hit_target_indices[1:]
+                )
+                chunks.append(
+                    f"{extra_pins}"
+                    f'<mark class="cg-hl cg-orig-warn-target" data-cg-orig-warn-idx="{primary_idx}" '
+                    f'title="クリックすると右の匿名化後もこの位置に合わせます" '
+                    f'style="background:{bg};color:{fg};">{snippet}{tag_html}</mark>'
+                )
+            else:
+                chunks.append(
+                    f'<mark class="cg-hl" style="background:{bg};color:{fg};">{snippet}{tag_html}</mark>'
+                )
+        elif hit_target_indices:
+            primary_idx = hit_target_indices[0]
+            extra_pins = "".join(
+                f'<span class="cg-orig-jump-pin" data-cg-orig-warn-idx="{extra_i}"></span>'
+                for extra_i in hit_target_indices[1:]
+            )
+            chunks.append(
+                f"{extra_pins}"
+                f'<mark class="cg-orig-warn-target" data-cg-orig-warn-idx="{primary_idx}" '
+                f'title="クリックすると右の匿名化後もこの位置に合わせます">{snippet}</mark>'
+            )
+        else:
+            chunks.append(snippet)
+
+    for pin_idx in pin_points.get(text_len, ()):
+        chunks.append(
+            f'<span class="cg-orig-jump-pin" data-cg-orig-warn-idx="{pin_idx}"></span>'
+        )
+
+    return f'{open_tag}{"".join(chunks)}</div>'
 
 
 _MASK_TAG_RE = re.compile(r"\[[A-Z0-9_]+_\d{3}\]")
 
 
-def render_highlighted_anonymized(text: str, warnings: list[Any]) -> str:
-    """匿名化後テキストのマスク済みタグを緑系、残存疑い箇所を赤色で強調表示する（XSS 安全）."""
+def render_highlighted_anonymized(
+    text: str,
+    warnings: list[Any],
+    *,
+    jump_targets: Sequence[Any] | None = None,
+    pane_item_id: str = "",
+) -> str:
+    """匿名化後テキストのマスク済みタグを緑系、残存疑い箇所を赤色で強調表示する（XSS 安全・ジャンプ対応）."""
+    open_tag = _preview_box_open_tag("anonymized" if (jump_targets is not None or pane_item_id) else "", pane_item_id)
     if not text:
-        return '<div class="cg-preview-box">(空)</div>'
+        return f"{open_tag}(空)</div>"
 
-    # 警告スパンを重複排除して整列（赤強調を最優先）
-    spans: list[tuple[int, int, str, str]] = []
-    for w in sorted(warnings, key=lambda x: (int(getattr(x, "start", 0)), -int(getattr(x, "end", 0)))):
-        s = max(0, min(len(text), int(getattr(w, "start", 0))))
-        e = max(s, min(len(text), int(getattr(w, "end", s))))
-        if e <= s:
-            continue
-        if spans and s < spans[-1][1]:
-            continue
-        spans.append((s, e, "danger", str(getattr(w, "rule_name", "WARN"))))
+    # 警告スパンを重複排除して整列（赤強調を最優先・jump_targets があれば単一正本として共有）
+    spans: list[tuple[int, int, str, str, int | None]] = []
+    if jump_targets is not None:
+        text_len = len(text)
+        for t in jump_targets:
+            s = max(0, min(text_len, int(getattr(t, "anon_start", 0))))
+            e = max(s, min(text_len, int(getattr(t, "anon_end", s))))
+            if e <= s:
+                continue
+            if spans and s < spans[-1][1]:
+                continue
+            spans.append((s, e, "danger", str(getattr(t, "rule_name", "WARN")), int(getattr(t, "index", len(spans)))))
+    else:
+        for idx, (s, e, rule_name, _, _) in enumerate(deduplicate_warnings(text, warnings)):
+            spans.append((s, e, "danger", rule_name, idx))
 
     # マスク済みタグ [XXX_001] は警告スパンと重ならない部分のみ緑バッジ化
     all_spans = list(spans)
     for m in _MASK_TAG_RE.finditer(text):
         s, e = m.start(), m.end()
-        if any(not (e <= ws or s >= we) for ws, we, _, _ in spans):
+        if any(not (e <= ws or s >= we) for ws, we, _, _, _ in spans):
             continue
-        all_spans.append((s, e, "masked", ""))
+        all_spans.append((s, e, "masked", "", None))
 
     all_spans.sort(key=lambda x: x[0])
 
     chunks: list[str] = []
     cursor = 0
-    for s, e, kind, label in all_spans:
+    for s, e, kind, label, warn_idx in all_spans:
         if s < cursor:
             continue
         if s > cursor:
-            chunks.append(html.escape(text[cursor:s]))
-        snippet = html.escape(text[s:e])
+            chunks.append(_escape_preview_text(text[cursor:s]))
+        snippet = _escape_preview_text(text[s:e])
         if kind == "danger":
+            idx_attr = f' data-cg-anon-warn-idx="{warn_idx}"' if warn_idx is not None else ""
+            click_cls = " cg-hl-danger-clickable" if warn_idx is not None else ""
+            click_title = ' title="クリックすると左の原文もこの位置に合わせます"' if warn_idx is not None else ""
             chunks.append(
-                f'<mark class="cg-hl-danger">⚠️ {snippet}'
+                f'<mark class="cg-hl-danger{click_cls}"{idx_attr}{click_title}>⚠️ {snippet}'
                 f'<span class="cg-hl-tag">要確認</span></mark>'
             )
         else:
@@ -242,9 +366,9 @@ def render_highlighted_anonymized(text: str, warnings: list[Any]) -> str:
         cursor = e
 
     if cursor < len(text):
-        chunks.append(html.escape(text[cursor:]))
+        chunks.append(_escape_preview_text(text[cursor:]))
 
-    return f'<div class="cg-preview-box">{"".join(chunks)}</div>'
+    return f'{open_tag}{"".join(chunks)}</div>'
 
 
 def render_legend_chips(
