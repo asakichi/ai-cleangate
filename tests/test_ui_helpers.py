@@ -951,11 +951,28 @@ def test_warning_jump_mapping_html_and_script_safety(tmp_path: Path) -> None:
     assert 'data-cg-jump-idx="19"' in chips_html
     assert 'data-cg-jump-idx="20"' not in chips_html
 
-    # 改行を含む警告語句（REMAINING_POSTAL / REMAINING_12DIGITS 等）でも単一行 HTML が保たれること
+    # 改行を含む警告語句（複数行スパン警告等）でも単一行 HTML が保たれること
     nl_text = "郵便: 〒\n123-4567 / 番号: 1234\n5678\n9012"
-    nl_warnings = recheck_anonymized_text(nl_text, anon.dictionary)
+    nl_p_start = nl_text.index("〒\n123-4567")
+    nl_m_start = nl_text.index("1234\n5678\n9012")
+    nl_warnings = [
+        RecheckWarning(
+            "R_NL_POSTAL",
+            "〒\n123-4567",
+            nl_p_start,
+            nl_p_start + len("〒\n123-4567"),
+            "改行を含む警告1",
+        ),
+        RecheckWarning(
+            "R_NL_12DIGITS",
+            "1234\n5678\n9012",
+            nl_m_start,
+            nl_m_start + len("1234\n5678\n9012"),
+            "改行を含む警告2",
+        ),
+    ]
     nl_targets = build_warning_jump_targets(nl_text, [], nl_text, nl_warnings)
-    assert len(nl_targets) >= 2
+    assert len(nl_targets) == 2
     nl_bar = render_warning_jump_bar("it_nl", nl_targets)
     nl_chips = render_warning_jump_chips("it_nl", nl_targets)
     assert "\n" not in nl_bar and "\r" not in nl_bar

@@ -16,6 +16,18 @@ from src.config import find_usb_mounts
 
 JST = timezone(timedelta(hours=9))
 
+# 日本語文書・Word・PDF で混入しやすいハイフン／ダッシュ類（〜・～ の波ダッシュは対象外）
+HYPHEN_CHAR_CLASS = r"[-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u30fc\uff0d]"
+
+# 日本の 47 都道府県名パターン（SSOT：.{2,3}県 による直前数字・空白の誤取り込みを防止）
+JP_PREFECTURE_PATTERN = (
+    r"(?:北海道|東京都|(?:京都|大阪)府|"
+    r"(?:青森|岩手|宮城|秋田|山形|福島|茨城|栃木|群馬|埼玉|千葉|神奈川|"
+    r"新潟|富山|石川|福井|山梨|長野|岐阜|静岡|愛知|三重|滋賀|兵庫|奈良|"
+    r"和歌山|鳥取|島根|岡山|広島|山口|徳島|香川|愛媛|高知|福岡|佐賀|長崎|"
+    r"熊本|大分|宮崎|鹿児島|沖縄)県)"
+)
+
 
 @dataclass(frozen=True)
 class OperatorContext:

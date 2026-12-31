@@ -6,7 +6,13 @@ import json
 import os
 from pathlib import Path
 
-from src.anonymizer import JapaneseAnonymizer
+from src.anonymizer import (
+    JapaneseAnonymizer,
+    SpanMatch,
+    _extract_doc_person_stems,
+    _propagate_doc_persons,
+    _resolve_overlaps,
+)
 from src.audit_log import AuditLogger
 from src.auth import AuthStore
 from src.config import LOCAL_DICT_PATH, USB_ERROR_DIRNAME, USB_OUTPUT_DIRNAME, DataPaths, find_usb_mounts
@@ -803,3 +809,312 @@ def test_recheck_exclusions_exact_match_admin_audit_and_pending_sync(tmp_path: P
         assert "同様" not in joined
         assert "一様" not in joined
         assert "exclusions_sha256=" in str(row["note"])
+
+
+def test_resolve_overlaps_prevents_domino_eviction_and_preserves_structured_pii() -> None:
+    """Presidio の誤結合スパンによる連鎖押し出し（DAY-021.txt / CSV 再現）が起きないことを検証."""
+    # 1. DAY-021.txt 3行目再現: JP_PHONE(13) <- DATE_TIME(19) <- EMAIL_ADDRESS(21)
+    day021_spans = [
+        SpanMatch(96, 104, "JP_POSTAL_CODE", 0.85, "090-1721", "regex"),
+        SpanMatch(96, 109, "JP_PHONE", 0.90, "090-1721-4680", "regex"),
+        SpanMatch(100, 119, "DATE_TIME", 0.85, "1721-4680 / member.", "presidio"),
+        SpanMatch(112, 133, "EMAIL_ADDRESS", 0.95, "member.021@example.jp", "regex"),
+        SpanMatch(119, 133, "ORGANIZATION", 0.85, "021@example.jp", "presidio"),
+    ]
+    resolved_day = _resolve_overlaps(day021_spans)
+    assert [(m.entity_type, m.text) for m in resolved_day] == [
+        ("JP_PHONE", "090-1721-4680"),
+        ("EMAIL_ADDRESS", "member.021@example.jp"),
+    ]
+
+    # 2. 短いメール隣接時でも DATE_TIME(18) が JP_PHONE(13) / EMAIL(6) を切断しないこと
+    short_email_spans = [
+        SpanMatch(0, 13, "JP_PHONE", 0.90, "090-1721-4680", "regex"),
+        SpanMatch(4, 22, "DATE_TIME", 0.85, "1721-4680 / a@b.jp", "presidio"),
+        SpanMatch(16, 22, "EMAIL_ADDRESS", 0.95, "a@b.jp", "regex"),
+    ]
+    resolved_short = _resolve_overlaps(short_email_spans)
+    assert [(m.entity_type, m.text) for m in resolved_short] == [
+        ("JP_PHONE", "090-1721-4680"),
+        ("EMAIL_ADDRESS", "a@b.jp"),
+    ]
+
+    # 3. dummy_daily_reports_50.csv 再現: 同長スパン衝突でも電話が消えないこと
+    csv_spans = [
+        SpanMatch(82, 94, "JP_PHONE", 0.90, "0798-26-5638", "regex"),
+        SpanMatch(82, 110, "DATE_TIME", 0.85, "0798-26-5638 / daily.client.", "presidio"),
+        SpanMatch(97, 125, "EMAIL_ADDRESS", 0.95, "daily.client.032@example.org", "regex"),
+    ]
+    resolved_csv = _resolve_overlaps(csv_spans)
+    assert [(m.entity_type, m.text) for m in resolved_csv] == [
+        ("JP_PHONE", "0798-26-5638"),
+        ("EMAIL_ADDRESS", "daily.client.032@example.org"),
+    ]
+
+    # 4. 非定型スパン同士（地元辞書の短い語句 vs Presidio の長い人名）では長い方が優先されること
+    name_spans = [
+        SpanMatch(0, 2, "LOCAL_AREA", 0.95, "宝塚", "local_dict"),
+        SpanMatch(0, 4, "PERSON", 0.85, "宝塚太郎", "presidio"),
+    ]
+    resolved_name = _resolve_overlaps(name_spans)
+    assert [(m.entity_type, m.text) for m in resolved_name] == [("PERSON", "宝塚太郎")]
+
+    # 5. 実エンジン（Presidio有効時含む）で DAY-021.txt 再現行・スラッシュ隣接住所・同梱サンプルを検証
+    eng = JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=True)
+    day_line = "氏名: 池田さくら（社員番号: EMP-2021 / 連絡先: 090-1721-4680 / member.021@example.jp）"
+    res_line = eng.anonymize(day_line)
+    assert "090-1721-4680" not in res_line.anonymized_text
+    assert "member.021@example.jp" not in res_line.anonymized_text
+    assert "[JP_PHONE_001]" in res_line.anonymized_text
+    assert "[EMAIL_ADDRESS_001]" in res_line.anonymized_text
+
+    slash_addr = eng.anonymize("兵庫県宝塚市逆瀬川1-2-3/090-1721-4680")
+    assert slash_addr.anonymized_text == "[JP_ADDRESS_001]/[JP_PHONE_001]"
+
+    # 5.5 スペースなし郵便番号＋2文字県名住所でも数字の誤取り込み・住所脱落が起きないこと
+    for tight_addr in (
+        "〒460-0008愛知県名古屋市中区栄1-2-3",
+        "〒665-0035兵庫県宝塚市逆瀬川1-2-3",
+    ):
+        for active_eng in (eng, JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=False)):
+            tight_res = active_eng.anonymize(tight_addr)
+            assert "460-0008" not in tight_res.anonymized_text
+            assert "665-0035" not in tight_res.anonymized_text
+            assert "愛知県" not in tight_res.anonymized_text
+            assert "兵庫県" not in tight_res.anonymized_text
+            assert recheck_anonymized_text(tight_res.anonymized_text, active_eng.dictionary) == []
+
+    # 6. 3桁-4桁地番を含む住所が裸の JP_POSTAL_CODE に負けて都道府県・市区町村が露出しないこと
+    addr_3_4_cases = [
+        ("住所: 東京都新宿区西新宿100-1234", "東京都新宿区"),
+        ("住所: 大阪府大阪市北区梅田105-0001", "大阪府大阪市北区"),
+        ("住所: 愛知県名古屋市中区栄123-4567", "愛知県名古屋市中区"),
+        ("住所: 兵庫県西宮市甲子園口321-4321", "兵庫県西宮市"),
+        ("住所: 東京都渋谷区恵比寿123-4567", "東京都渋谷区"),
+    ]
+    eng_regex_only = JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=False)
+    for addr_text, must_hide in addr_3_4_cases:
+        for active_eng in (eng, eng_regex_only):
+            addr_res = active_eng.anonymize(addr_text)
+            assert must_hide not in addr_res.anonymized_text, (
+                f"Address leaked ({active_eng.engine_mode}): {addr_text} -> {addr_res.anonymized_text}"
+            )
+            assert not any(
+                w.rule_name == "REMAINING_PREFECTURE_CITY"
+                for w in recheck_anonymized_text(addr_res.anonymized_text, active_eng.dictionary)
+            )
+
+    # 都道府県なし住所（Presidio LOCATION）と裸の 3桁-4桁地番の衝突でも住所全体が優先されること
+    loc_3_4 = _resolve_overlaps(
+        [
+            SpanMatch(4, 18, "LOCATION", 0.85, "渋谷区恵比寿123-4567", "presidio"),
+            SpanMatch(10, 18, "JP_POSTAL_CODE", 0.85, "123-4567", "regex"),
+        ]
+    )
+    assert [(m.entity_type, m.text) for m in loc_3_4] == [("LOCATION", "渋谷区恵比寿123-4567")]
+
+    # 7. 建物名・部屋番号まで含む長い Presidio LOCATION が、空白終端の短い JP_ADDRESS に潰されないこと
+    #    一方、都道府県を欠落させて部分重複する Presidio LOCATION は JP_ADDRESS を潰さないこと
+    apt_spans = _resolve_overlaps(
+        [
+            SpanMatch(0, 14, "JP_ADDRESS", 0.85, "兵庫県宝塚市逆瀬川1-2-3", "regex"),
+            SpanMatch(0, 29, "LOCATION", 0.85, "兵庫県宝塚市逆瀬川1-2-3 宝塚グランドハイツ301号室", "presidio"),
+        ]
+    )
+    assert [(m.entity_type, m.text) for m in apt_spans] == [
+        ("LOCATION", "兵庫県宝塚市逆瀬川1-2-3 宝塚グランドハイツ301号室")
+    ]
+    partial_loc_spans = _resolve_overlaps(
+        [
+            SpanMatch(0, 15, "JP_ADDRESS", 0.85, "兵庫県宝塚市逆瀬川6-13-3", "regex"),
+            SpanMatch(3, 19, "LOCATION", 0.85, "宝塚市逆瀬川6-13-3（最寄駅", "presidio"),
+        ]
+    )
+    assert [(m.entity_type, m.text) for m in partial_loc_spans] == [
+        ("JP_ADDRESS", "兵庫県宝塚市逆瀬川6-13-3")
+    ]
+    bracket_overflow_spans = _resolve_overlaps(
+        [
+            SpanMatch(0, 15, "JP_ADDRESS", 0.85, "兵庫県宝塚市逆瀬川6-13-3", "regex"),
+            SpanMatch(0, 16, "LOCATION", 0.85, "兵庫県宝塚市逆瀬川6-13-3（", "presidio"),
+        ]
+    )
+    assert [(m.entity_type, m.text) for m in bracket_overflow_spans] == [
+        ("JP_ADDRESS", "兵庫県宝塚市逆瀬川6-13-3")
+    ]
+    merged_apt_spans = _resolve_overlaps(
+        [
+            SpanMatch(0, 14, "JP_ADDRESS", 0.85, "兵庫県伊丹市中央4-1-12", "regex"),
+            SpanMatch(3, 26, "LOCATION", 0.85, "伊丹市中央4-1-12 メゾンさくら240号室", "presidio"),
+        ]
+    )
+    assert [(m.entity_type, m.text) for m in merged_apt_spans] == [
+        ("LOCATION", "兵庫県伊丹市中央4-1-12 メゾンさくら240号室")
+    ]
+    if eng._analyzer is not None:
+        apt_res = eng.anonymize("現住所: 〒664-0851 兵庫県伊丹市中央4-1-12 ハイム中山320号室")
+        assert "ハイム中山320号室" not in apt_res.anonymized_text
+        assert "664-0851" not in apt_res.anonymized_text
+
+    sample_csv = Path(__file__).resolve().parent / "sample_data" / "dummy_daily_reports_50.csv"
+    if sample_csv.is_file():
+        csv_out = eng.anonymize(sample_csv.read_text(encoding="utf-8"))
+        assert "0798-26-5638" not in csv_out.anonymized_text
+
+
+def test_phone_postal_mynumber_unicode_hyphen_and_fullwidth_variants() -> None:
+    """全角数字・各種Unicodeハイフン・括弧・国際表記の電話番号等を匿名化・再検査双方で捕捉することを検証."""
+    engine = JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=False)
+
+    phone_variants = [
+        "090-1721-4680",
+        "090\u20101721\u20104680",  # Unicode hyphen
+        "090\u20111721\u20114680",  # Non-breaking hyphen
+        "090\u22121721\u22124680",  # Minus sign
+        "090\u20131721\u20134680",  # En dash
+        "090\u20151721\u20154680",  # Horizontal bar
+        "090\u30fc1721\u30fc4680",  # Katakana prolonged sound mark
+        "090\uff0d1721\uff0d4680",  # Full-width hyphen-minus
+        "０９０－１７２１－４６８０",
+        "０９０-１７２１-４６８０",
+        "090(1721)4680",
+        "03（1234）5678",
+        "+81-90-1721-4680",
+        "＋８１－９０－１７２１－４６８０",
+        "０９０１７２１４６８０",
+    ]
+    for raw_phone in phone_variants:
+        res = engine.anonymize(f"連絡先: {raw_phone} まで")
+        assert raw_phone not in res.anonymized_text, f"Phone leaked: {raw_phone!r} -> {res.anonymized_text!r}"
+        assert "[JP_PHONE_001]" in res.anonymized_text, f"Expected JP_PHONE for {raw_phone!r}: {res.anonymized_text!r}"
+        assert recheck_anonymized_text(res.anonymized_text, engine.dictionary) == []
+        # 未マスク時は rechecker.py 側でも確実に REMAINING_PHONE で捕捉すること
+        warns = recheck_anonymized_text(f"連絡先: {raw_phone} まで", engine.dictionary)
+        assert any(w.rule_name == "REMAINING_PHONE" for w in warns), f"Rechecker missed {raw_phone!r}: {warns}"
+
+    # 郵便番号・マイナンバーの全角ハイフンおよび同一行スペース区切りも匿名化・再検査双方で捕捉すること
+    res_other = engine.anonymize(
+        "郵便: 〒６６５－００３５ / 〒 665-0035 / 番号: １２３４－５６７８－９０１２ / 1234 5678 9012"
+    )
+    assert "[JP_POSTAL_CODE_001]" in res_other.anonymized_text
+    assert "[JP_POSTAL_CODE_002]" in res_other.anonymized_text
+    assert "[JP_MY_NUMBER_001]" in res_other.anonymized_text
+    assert "[JP_MY_NUMBER_002]" in res_other.anonymized_text
+    assert recheck_anonymized_text(res_other.anonymized_text, engine.dictionary) == []
+    warns_other = recheck_anonymized_text(
+        "郵便: 〒６６５－００３５ / 〒 665-0035 / 番号: １２３４－５６７８－９０１２ / 1234 5678 9012",
+        engine.dictionary,
+    )
+    assert {"REMAINING_POSTAL", "REMAINING_12DIGITS"}.issubset({w.rule_name for w in warns_other})
+    assert sum(1 for w in warns_other if w.rule_name == "REMAINING_POSTAL") == 2
+    assert sum(1 for w in warns_other if w.rule_name == "REMAINING_12DIGITS") == 2
+
+    # 勤務時間（波ダッシュ）・一般日付・改行を跨ぐ括弧付き数値・改行区切り4桁×3行・〒\n郵便番号を改行跨ぎ誤結合しないこと
+    safe_text = (
+        "日付: 2026-02-17 / 勤務時間: 09:00〜18:00（休憩 12:00〜13:00）\n"
+        "合計: 0100\n(2026) 1000円\n"
+        "コード: 0123\n(4567)\n8901\n"
+        "行数: 1234\n5678\n9012"
+    )
+    res_safe = engine.anonymize(safe_text)
+    assert "JP_PHONE" not in res_safe.entity_counts
+    assert "JP_MY_NUMBER" not in res_safe.entity_counts
+    assert "0100\n(2026) 1000円" in res_safe.anonymized_text
+    assert "0123\n(4567)\n8901" in res_safe.anonymized_text
+    assert "1234\n5678\n9012" in res_safe.anonymized_text
+    safe_warns = recheck_anonymized_text(safe_text, engine.dictionary)
+    assert not any(w.rule_name in ("REMAINING_PHONE", "REMAINING_12DIGITS") for w in safe_warns)
+
+    res_postal_nl = engine.anonymize("郵便: 〒\n665-0035")
+    assert res_postal_nl.anonymized_text == "郵便: 〒\n[JP_POSTAL_CODE_001]"
+    warns_postal_nl = recheck_anonymized_text("郵便: 〒\n665-0035", engine.dictionary)
+    assert [(w.rule_name, w.matched_text) for w in warns_postal_nl] == [("REMAINING_POSTAL", "665-0035")]
+
+
+def test_doc_person_propagation_catches_missed_honorifics_without_false_positives() -> None:
+    """同一文書内の既出 PERSON 伝播が敬称付き再出現を補完しつつ、一般語・曜日・他姓への誤伝播を防ぐことを検証."""
+    # 1. 語幹抽出の境界条件（フルネーム・々含む3文字姓・空白区切り・1文字姓＋ひらがな・曜日/一般語除外）
+    stems = _extract_doc_person_stems(
+        [
+            SpanMatch(0, 4, "PERSON", 0.85, "山田拓也", "presidio"),
+            SpanMatch(5, 10, "PERSON", 0.85, "佐々木健太", "presidio"),
+            SpanMatch(11, 15, "PERSON", 0.85, "森 花子", "presidio"),
+            SpanMatch(16, 20, "PERSON", 0.85, "林さくら", "presidio"),
+            SpanMatch(21, 25, "PERSON", 0.85, "同前太郎", "presidio"),
+            SpanMatch(26, 27, "PERSON", 0.85, "金", "presidio"),  # 曜日誤検出ノイズ
+            SpanMatch(28, 31, "PERSON", 0.85, "担当者", "presidio"),  # 一般役職ノイズ
+            SpanMatch(32, 36, "PERSON", 0.85, "山本部長", "presidio"),  # 「〜本＋部長」の姓破壊防止
+            SpanMatch(37, 41, "PERSON", 0.85, "藤本部長", "presidio"),
+            SpanMatch(42, 47, "PERSON", 0.85, "山田本部長", "presidio"),
+            SpanMatch(48, 53, "PERSON", 0.85, "たけちゃん", "presidio"),  # ひらがな愛称の途中誤伝播防止
+            SpanMatch(54, 59, "PERSON", 0.85, "あやちゃん", "presidio"),
+            SpanMatch(60, 64, "PERSON", 0.85, "ひろくん", "presidio"),
+            SpanMatch(65, 68, "PERSON", 0.85, "支店長", "presidio"),  # 単独役職の1文字ノイズ防止
+            SpanMatch(69, 72, "PERSON", 0.85, "本部長", "presidio"),
+            SpanMatch(73, 76, "PERSON", 0.85, "副部長", "presidio"),
+            SpanMatch(77, 80, "PERSON", 0.85, "副社長", "presidio"),
+            SpanMatch(81, 85, "PERSON", 0.85, "森支店長", "presidio"),
+            SpanMatch(86, 89, "PERSON", 0.85, "林陽子", "presidio"),
+        ]
+    )
+    assert "山田" in stems and "山田拓也" in stems
+    assert "佐々木" in stems and "佐々" not in stems
+    assert "森" in stems and "林" in stems
+    assert "同前" in stems and "同" not in stems  # 「同様」への誤伝播を防ぐ
+    assert "金" not in stems
+    assert "担当者" not in stems
+    assert "山本" in stems and "山" not in stems
+    assert "藤本" in stems and "藤" not in stems
+    assert "山田本" not in stems
+    assert "支" not in stems and "副" not in stems and "森支" not in stems
+    assert "たけ" not in stems and "あや" not in stems and "ひろ" not in stems
+
+    # 2. 左境界（小山田様）・右境界（山田太郎様）・一般語（同様）・ひらがな途中語（しいたけさん等）・既存スパン非破壊を検証
+    sample = (
+        "担当は山田拓也・佐々木健太・同前太郎・林さくら・藤本部長・たけちゃん・あやちゃん・ひろくんです。"
+        "なお株式会社の山田様、佐々木様、林さん、藤本様へ連絡済み。"
+        "別件の小山田様、山田太郎様、しいたけさん、さあやちゃん、ちひろくん、山様、および同様の対応については確認中。"
+    )
+    seed_matches = [
+        SpanMatch(sample.index("山田拓也"), sample.index("山田拓也") + 4, "PERSON", 0.85, "山田拓也", "presidio"),
+        SpanMatch(sample.index("佐々木健太"), sample.index("佐々木健太") + 5, "PERSON", 0.85, "佐々木健太", "presidio"),
+        SpanMatch(sample.index("同前太郎"), sample.index("同前太郎") + 4, "PERSON", 0.85, "同前太郎", "presidio"),
+        SpanMatch(sample.index("林さくら"), sample.index("林さくら") + 4, "PERSON", 0.85, "林さくら", "presidio"),
+        SpanMatch(sample.index("藤本部長"), sample.index("藤本部長") + 4, "PERSON", 0.85, "藤本部長", "presidio"),
+        SpanMatch(sample.index("たけちゃん"), sample.index("たけちゃん") + 5, "PERSON", 0.85, "たけちゃん", "presidio"),
+        SpanMatch(sample.index("あやちゃん"), sample.index("あやちゃん") + 5, "PERSON", 0.85, "あやちゃん", "presidio"),
+        SpanMatch(sample.index("ひろくん"), sample.index("ひろくん") + 4, "PERSON", 0.85, "ひろくん", "presidio"),
+    ]
+    propagated = _propagate_doc_persons(sample, seed_matches)
+    added_texts = [m.text for m in propagated if m.source == "doc_person_propagation"]
+    assert added_texts == ["山田", "佐々木", "林", "藤本"]
+    # 元の 8 件がすべてそのまま維持されていること
+    assert len(propagated) == len(seed_matches) + 4
+    # 「小山田様」「山田太郎様」「しいたけさん」「さあやちゃん」「ちひろくん」「山様」「同様」へ一切誤伝播しないこと
+    for blocked in ("小山田様", "山田太郎様", "しいたけさん", "さあやちゃん", "ちひろくん", "山様", "同様"):
+        b_start = sample.index(blocked)
+        b_end = b_start + len(blocked)
+        assert not any(
+            m.start < b_end and m.end > b_start for m in propagated if m.source == "doc_person_propagation"
+        ), f"Unexpected propagation inside {blocked}"
+
+    # 3. 実エンジン（Presidio有効時）で DAY-001〜DAY-021 の報告7件がすべて匿名化されること
+    eng = JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=True)
+    if eng._analyzer is not None:
+        eval_dir = Path(__file__).resolve().parent / "eval_300_txt" / "日報"
+        if eval_dir.is_dir():
+            for fname, target in (
+                ("DAY-001.txt", "田中様"),
+                ("DAY-004.txt", "山田様"),
+                ("DAY-008.txt", "佐藤様"),
+                ("DAY-010.txt", "小林様"),
+                ("DAY-012.txt", "山崎様"),
+                ("DAY-018.txt", "阿部様"),
+                ("DAY-021.txt", "090-1721-4680"),
+                ("DAY-021.txt", "山崎様"),
+            ):
+                fp = eval_dir / fname
+                if fp.is_file():
+                    out = eng.anonymize(fp.read_text(encoding="utf-8")).anonymized_text
+                    assert target not in out, f"{fname} still contains {target}"
+                    assert "同様" in out, f"{fname} falsely anonymized 同様"

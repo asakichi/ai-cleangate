@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.common import HYPHEN_CHAR_CLASS, JP_PREFECTURE_PATTERN
 from src.dictionary import RECHECK_HONORIFIC_TERM_PATTERN, LocalDictionary
 
 
@@ -18,11 +19,15 @@ class RecheckWarning:
     message: str
 
 
+_H = HYPHEN_CHAR_CLASS
+_HSPACE = r"[ \t\u3000]"
+_Z0 = r"[0０]"
+
 # 匿名化エンジンとは独立した厳格チェックパターン（事前コンパイル）
 RECHECK_PATTERNS: list[tuple[str, str, str]] = [
     (
         "REMAINING_PHONE",
-        r"(?<!\d)0\d{1,4}-\d{1,4}-\d{3,4}(?!\d)|(?<!\d)0[789]0\d{8}(?!\d)",
+        rf"(?<!\d)(?:{_Z0}\d{{1,4}}{_H}\d{{1,4}}{_H}\d{{3,4}}|{_Z0}\d{{1,4}}{_HSPACE}?[(（]\d{{1,4}}[)）]{_HSPACE}?\d{{3,4}}|(?:\+|＋)[8８][1１]{_H}?\d{{1,4}}{_H}\d{{1,4}}{_H}\d{{3,4}}|{_Z0}[789７８９]{_Z0}\d{{8}})(?!\d)",
         "電話番号らしき数値が残存しています。",
     ),
     (
@@ -32,12 +37,12 @@ RECHECK_PATTERNS: list[tuple[str, str, str]] = [
     ),
     (
         "REMAINING_POSTAL",
-        r"〒\s?\d{3}-\d{4}|(?<!\d)\d{3}-\d{4}(?!\d)",
+        rf"〒{_HSPACE}?\d{{3}}{_H}\d{{4}}|(?<!\d)\d{{3}}{_H}\d{{4}}(?!\d)",
         "郵便番号が残存しています。",
     ),
     (
         "REMAINING_12DIGITS",
-        r"(?<!\d)\d{12}(?!\d)|(?<!\d)\d{4}[-\s]\d{4}[-\s]\d{4}(?!\d)",
+        rf"(?<!\d)\d{{12}}(?!\d)|(?<!\d)\d{{4}}(?:{_H}|{_HSPACE})\d{{4}}(?:{_H}|{_HSPACE})\d{{4}}(?!\d)",
         "マイナンバー（12桁）疑いの数値が残存しています。",
     ),
     (
@@ -47,7 +52,7 @@ RECHECK_PATTERNS: list[tuple[str, str, str]] = [
     ),
     (
         "REMAINING_PREFECTURE_CITY",
-        r"(?:北海道|東京都|(?:京都|大阪)府|.{2,3}県)[^\s、。,.\n]{1,10}(?:市|区|町|村)",
+        rf"{JP_PREFECTURE_PATTERN}[^\s、。,.\n]{{1,10}}(?:市|区|町|村)",
         "都道府県・市区町村を含む住所表現が残存しています。",
     ),
 ]
