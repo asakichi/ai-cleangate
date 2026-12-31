@@ -15,7 +15,7 @@ AI CleanGate 営業用プレゼンテーション資料（16:9 PowerPoint）自�
     * ロゴ：assets/brand/cleangate-logo-horizontal.png / -reverse.png（縦横比固定・アイソレーション25%以上）
     * CUD（色覚多様性）：緑と赤の色分けに必ず記号（○ / × / ✓ / ▲）やテキストラベルを併用
   - 技術的な詳細機能名・内部サービス名・OS名・ハード詳細スペックを完全秘匿
-  - 構成：通常23枚＋直販非表示3枚＝物理26枚（全ページ完成イラスト・実画面スクショ配置）
+  - 構成：全23枚（標準プラン一本化・全ページ完成イラスト・実画面スクショ配置）
 """
 
 from __future__ import annotations
@@ -512,7 +512,7 @@ def add_chrome(slide, tracker: str, title: str, page_num: int, note_text: str = 
 
 
 # ==============================================================================
-# 各スライド構築（通常表示23枚＋直販スキップ3枚＝物理26枚・全テキスト最小14pt）
+# 各スライド構築（全23枚・標準プラン一本化・全テキスト最小14pt）
 # ==============================================================================
 def build_slide_01_cover(prs: Presentation) -> None:
     """P1：表紙（正統派深緑 #125440 主体 ＋ 反転ロゴ ＋ 濃緑溶け込み新ビジュアル）."""
@@ -1143,7 +1143,7 @@ def build_slide_10_use_cases_formats(prs: Presentation) -> None:
 
 
 def build_slide_11_models(prs: Presentation) -> None:
-    """P11：3モデルラインナップ（ダミー枠3箇所を 12〜14 へ本実装・推奨主力バッジ1点赤強調）."""
+    """P11：3モデルラインナップ（ダミー枠3箇所を 12〜14 へ本実装・推奨バッジ1点赤強調）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_chrome(
         slide,
@@ -1164,9 +1164,9 @@ def build_slide_11_models(prs: Presentation) -> None:
         ),
         (
             "ミッドレンジ",
-            "★ 推奨主力",
+            "★ 推奨",
             "省スペース一体型（高速）",
-            "日常処理から横断分析まで実用速度で快適に稼働する主力モデルです。",
+            "日常処理から横断分析まで実用速度で快適に稼働する推奨モデルです。",
             "推奨：営業店・士業・中堅部門",
             "13_model_mid.png",
             True,
@@ -1194,7 +1194,7 @@ def build_slide_11_models(prs: Presentation) -> None:
             slide,
             x + 0.20,
             1.66,
-            2.05 if not is_main else 1.75,
+            2.05 if not is_main else 1.35,
             0.38,
             badge_text,
             fill=C_ACCENT if is_main else C_SURFACE,
@@ -1227,202 +1227,110 @@ def build_slide_11_models(prs: Presentation) -> None:
         add_para(tf_t, m_target, size_pt=14, bold=True, color=C_KEY if is_main else C_MUTED, align=PP_ALIGN.CENTER, line_spacing=1.1, space_after_pt=0, first=True)
 
 
-def _build_plan_features_slide(
-    prs: Presentation,
-    *,
-    is_direct: bool,
-    page_num: int,
-) -> None:
+def build_slide_12_plan_features(prs: Presentation, page_num: int = 12) -> None:
+    """P12：標準プランの特長（DELL社製統一・監査ログ5年・5年経過後アップグレード）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
-    if is_direct:
-        set_slide_hidden(slide, True)
-        add_chrome(
-            slide,
-            "11 / 直販プランの特長（直接販売向け）",
-            "注文時の最適PC選定で初期投資を抑えつつ、本格的な安全基盤を導入できます。",
-            page_num,
-        )
-        # 上部：直販プラン識別バー（白地＋深緑枠で標準プランの濃緑塗りと即識別）
-        style_rect(slide, 0.60, 1.44, 12.13, 0.62, fill=C_SURFACE, border=C_KEY, border_pt=1.4, corner_radius=0.025)
-        _, tf_dir = add_textbox(slide, 0.84, 1.48, 11.65, 0.54, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
-        add_mixed_para(
-            tf_dir,
+    add_chrome(
+        slide,
+        "11 / 標準プランの特長",
+        "厳格な調達・監査要件と5年後の最新化まで見据えた標準プランです。",
+        page_num,
+    )
+    # 上部：対象セグメント明示バー（濃緑塗り）
+    style_rect(slide, 0.60, 1.44, 12.13, 0.66, fill=C_KEY, border=None, corner_radius=0.025)
+    _, tf_tgt = add_textbox(slide, 0.84, 1.48, 11.65, 0.58, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
+    add_mixed_para(
+        tf_tgt,
+        [
+            ("対象： ", 14.5, True, C_KEY_PALE),
+            ("金融機関紹介 ／ 金融機関 ／ 医療法人 ／ 行政案件受託NPO ／ 士業法人", 15, True, C_BASE),
+        ],
+        align=PP_ALIGN.CENTER,
+        line_spacing=1.15,
+        space_after_pt=0,
+        first=True,
+    )
+
+    # 下部：標準プランの3本柱カード
+    std_cards = [
+        (
+            "ハードウェア基準",
+            "DELL社製に統一",
+            "調達ガバナンスを重視する法人様向けに大手法人メーカーへ統一します。",
             [
-                ("【直販プラン】対象： ", 14.5, True, C_KEY),
-                ("小規模事業者 ／ 中小企業 ／ NPO法人 ／ 地域支援事業所（直接販売向け）", 14.5, True, C_TEXT),
+                "社内審査・調達規程に適合",
+                "メーカー法人保守との連携",
+                "長期運用の安定した品質供給",
             ],
-            align=PP_ALIGN.CENTER,
-            line_spacing=1.15,
-            space_after_pt=0,
-            first=True,
-        )
-
-        cards = [
-            (
-                0.60,
-                "ハードウェア選定",
-                "注文時の最適PCを選定",
-                "事前検証済みの認定候補から、ご注文時点でコストパフォーマンスと納期に優れた最適なPCを選定します。",
-                [
-                    "初期投資を抑えた柔軟な端末調達",
-                    "動作確認済みの安心品質",
-                    "上位プランと同一の安全化機能",
-                ],
-                C_KEY,
-                C_BASE,
-            ),
-            (
-                6.83,
-                "監査・セキュリティ",
-                "7日保持・改ざん検知を搭載",
-                "個人PIN認証・権限分離に加え、改ざん検知・時刻異常監視付きの運用ログと暗号化バックアップを標準搭載しています。",
-                [
-                    "確認日時・担当者IDを自動記録（本文非保存）",
-                    "過去7日分を自動ローテーション・提出出力可",
-                    "無操作自動ロック・暗号化バックアップ復元対応",
-                ],
-                C_KEY_MID,
-                C_SURFACE,
-            ),
-        ]
-        for x, badge, head, body, bullets, col, bg in cards:
-            style_rect(slide, x, 2.24, 5.90, 4.52, fill=bg, border=C_BORDER, border_pt=1.1, corner_radius=0.025)
-            style_rect(slide, x, 2.24, 5.90, 0.07, fill=col, border=None, rounded=False)
-            add_badge(slide, x + 0.28, 2.50, 2.35, 0.42, badge, fill=col, text_color=C_BASE, border=None, size_pt=14)
-            _, tf = add_textbox(slide, x + 0.28, 3.06, 5.34, 3.54, margin_h=0.0, margin_v=0.0)
-            add_para(tf, head, size_pt=17.5, bold=True, color=col, line_spacing=1.24, space_after_pt=12, first=True)
-            add_para(tf, body, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.38, space_after_pt=16)
-            for b in bullets:
-                add_mixed_para(
-                    tf,
-                    [("✓ ", 14.5, True, col), (b, 14, True, C_TEXT)],
-                    line_spacing=1.36,
-                    space_after_pt=8,
-                )
-    else:
-        add_chrome(
-            slide,
-            "11 / 標準プランの特長",
-            "厳格な調達・監査要件と5年後の最新化まで見据えた標準プランです。",
-            page_num,
-        )
-        # 上部：対象セグメント明示バー（濃緑塗り）
-        style_rect(slide, 0.60, 1.44, 12.13, 0.66, fill=C_KEY, border=None, corner_radius=0.025)
-        _, tf_tgt = add_textbox(slide, 0.84, 1.48, 11.65, 0.58, margin_h=0.0, margin_v=0.0, anchor=MSO_ANCHOR.MIDDLE)
-        add_mixed_para(
-            tf_tgt,
+            C_KEY,
+            C_BASE,
+        ),
+        (
+            "監査・セキュリティ",
+            "5年間保持・改ざん検知を搭載",
+            "個人PIN認証・権限分離に加え、改ざん検知と時刻異常監視を備えた監査ログを5年間保持します。",
             [
-                ("対象： ", 14.5, True, C_KEY_PALE),
-                ("金融機関紹介 ／ 金融機関 ／ 医療法人 ／ 行政案件受託NPO ／ 士業法人", 15, True, C_BASE),
+                "日時・担当者・結果を自動記録（本文非保存）",
+                "改ざん整合性検証・監査提出用USB出力に対応",
+                "暗号化バックアップによる代替機復元に対応",
             ],
-            align=PP_ALIGN.CENTER,
-            line_spacing=1.15,
-            space_after_pt=0,
-            first=True,
-        )
-
-        # 下部：標準プランの3本柱カード
-        std_cards = [
-            (
-                "ハードウェア基準",
-                "DELL社製に統一",
-                "調達ガバナンスを重視する法人様向けに大手法人メーカーへ統一します。",
-                [
-                    "社内審査・調達規程に適合",
-                    "メーカー法人保守との連携",
-                    "長期運用の安定した品質供給",
-                ],
-                C_KEY,
-                C_BASE,
-            ),
-            (
-                "監査・セキュリティ",
-                "5年間保持・改ざん検知を搭載",
-                "個人PIN認証・権限分離に加え、改ざん検知と時刻異常監視を備えた監査ログを5年間保持します。",
-                [
-                    "日時・担当者・結果を自動記録（本文非保存）",
-                    "改ざん整合性検証・監査提出用USB出力に対応",
-                    "暗号化バックアップによる代替機復元に対応",
-                ],
-                C_KEY_MID,
-                C_SURFACE,
-            ),
-            (
-                "5年経過後プラン",
-                "最新版へアップグレード",
-                "5年経過後、初回構築費と同額（40万円）でAI基盤を最新版へ刷新します。",
-                [
-                    "OS・ローカルAI・辞書を刷新",
-                    "既存端末の継続利用も選択可",
-                    "新端末入替時は端末実費のみ別",
-                ],
-                C_KEY_DEEP,
-                C_BASE,
-            ),
-        ]
-        cw = 3.85
-        cgap = 0.29
-        for i, (badge, head, body, bullets, col, bg) in enumerate(std_cards):
-            x = 0.60 + i * (cw + cgap)
-            style_rect(slide, x, 2.28, cw, 4.48, fill=bg, border=C_BORDER, border_pt=1.1, corner_radius=0.025)
-            style_rect(slide, x, 2.28, cw, 0.07, fill=col, border=None, rounded=False)
-            add_badge(slide, x + 0.22, 2.52, 2.25, 0.40, badge, fill=col, text_color=C_BASE, border=None, size_pt=14)
-            _, tf = add_textbox(slide, x + 0.22, 3.04, cw - 0.44, 3.56, margin_h=0.0, margin_v=0.0)
-            add_para(tf, head, size_pt=16.5, bold=True, color=col, line_spacing=1.22, space_after_pt=10, first=True)
-            add_para(tf, body, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.34, space_after_pt=12)
-            for b in bullets:
-                add_mixed_para(
-                    tf,
-                    [("✓ ", 14, True, col), (b, 14, True, C_TEXT)],
-                    line_spacing=1.32,
-                    space_after_pt=6,
-                )
+            C_KEY_MID,
+            C_SURFACE,
+        ),
+        (
+            "5年経過後プラン",
+            "最新版へアップグレード",
+            "5年経過後、初回構築費と同額（40万円）でAI基盤を最新版へ刷新します。",
+            [
+                "OS・ローカルAI・辞書を刷新",
+                "既存端末の継続利用も選択可",
+                "新端末入替時は端末実費のみ別",
+            ],
+            C_KEY_DEEP,
+            C_BASE,
+        ),
+    ]
+    cw = 3.85
+    cgap = 0.29
+    for i, (badge, head, body, bullets, col, bg) in enumerate(std_cards):
+        x = 0.60 + i * (cw + cgap)
+        style_rect(slide, x, 2.28, cw, 4.48, fill=bg, border=C_BORDER, border_pt=1.1, corner_radius=0.025)
+        style_rect(slide, x, 2.28, cw, 0.07, fill=col, border=None, rounded=False)
+        add_badge(slide, x + 0.22, 2.52, 2.25, 0.40, badge, fill=col, text_color=C_BASE, border=None, size_pt=14)
+        _, tf = add_textbox(slide, x + 0.22, 3.04, cw - 0.44, 3.56, margin_h=0.0, margin_v=0.0)
+        add_para(tf, head, size_pt=16.5, bold=True, color=col, line_spacing=1.22, space_after_pt=10, first=True)
+        add_para(tf, body, size_pt=14, bold=False, color=C_TEXT, line_spacing=1.34, space_after_pt=12)
+        for b in bullets:
+            add_mixed_para(
+                tf,
+                [("✓ ", 14, True, col), (b, 14, True, C_TEXT)],
+                line_spacing=1.32,
+                space_after_pt=6,
+            )
 
 
-def _build_pricing_slide(prs: Presentation, *, is_direct: bool, page_num: int) -> None:
-    """P13 / P13b：価格設定の透明性（主力モデルの初期合計目安1箇所のみ赤強調）."""
+def build_slide_13_pricing(prs: Presentation, page_num: int = 13) -> None:
+    """P13：価格設定の透明性（標準プラン・主力モデルの初期合計目安1箇所のみ赤強調）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
-    if is_direct:
-        set_slide_hidden(slide, True)
-        add_chrome(
-            slide,
-            "12 / 価格設定の透明性（直販プラン）",
-            "最適PC実費精算・ソフト月額0円・一律構築費で、導入しやすい価格を実現します。",
-            page_num,
-            note_text="※本資料の価格はすべて税抜価格です。端末は最適PC実費精算（監査・認証・バックアップ機能標準搭載）。",
-        )
-        hdr_bg = C_KEY_MID
-        principles = [
-            ("透明性 ①", "端末本体は「最適PCの実費」", "注文時点の認定候補から最適なPCを選定し、市場実費をご案内します。"),
-            ("透明性 ②", "ソフト月額料は「0円」", "利用人数や件数に応じた毎月のソフト課金は一切発生しません。"),
-            ("透明性 ③", "初期構築費は「一律 25万円」", "全モデル同額。専用設定・固有辞書・規程整備ガイド・初回研修を含みます。"),
-        ]
-        headers = ["直販プラン ラインナップ", "初期構築費（一律）", "端末実費目安", "初期合計目安"]
-        table_data = [
-            ("エントリー（通常処理・一体型）", "25万円", "注文時最適PC実費", "実費 ＋ 25万円", False),
-            ("ミッドレンジ ★主力（一体型）", "25万円", "25万〜35万円", "50万〜60万円", True),
-            ("ハイエンド（大量一括・据置型）", "25万円", "個別お見積り", "別途お見積り", False),
-        ]
-    else:
-        add_chrome(
-            slide,
-            "12 / 価格設定の透明性（標準プラン）",
-            "端末実費精算・ソフト月額0円・構築費一律固定で、明快な価格を実現します。",
-            page_num,
-            note_text="※本資料の価格はすべて税抜価格です。端末は調達時実費精算（監査・認証・バックアップ機能標準搭載）。",
-        )
-        hdr_bg = C_KEY
-        principles = [
-            ("透明性 ①", "端末本体は「調達時の実費」", "市場相場の変動を上乗せせず、導入時点の実費をそのままご案内します。"),
-            ("透明性 ②", "ソフト月額料は「0円」", "利用人数や件数に応じた毎月のソフト課金は一切発生しません。"),
-            ("透明性 ③", "初期構築費は「一律 40万円」", "全モデル同額。専用設定・固有辞書・規程整備ガイド・初回研修を含みます。"),
-        ]
-        headers = ["標準プラン ラインナップ", "初期構築費（一律）", "端末実費目安（DELL）", "初期合計目安"]
-        table_data = [
-            ("エントリー（通常処理・一体型）", "40万円", "34万円", "74万円", False),
-            ("ミッドレンジ ★主力（一体型）", "40万円", "52万円", "92万円", True),
-            ("ハイエンド（大量一括・据置型）", "40万円", "個別お見積り", "別途お見積り", False),
-        ]
+    add_chrome(
+        slide,
+        "12 / 価格設定の透明性（標準プラン）",
+        "端末実費精算・ソフト月額0円・構築費一律固定で、明快な価格を実現します。",
+        page_num,
+        note_text="※価格はすべて税抜。端末は調達時実費精算（監査・認証・バックアップ標準搭載／研修は任意）。",
+    )
+    hdr_bg = C_KEY
+    principles = [
+        ("透明性 ①", "端末本体は「調達時の実費」", "市場相場の変動を上乗せせず、導入時点の実費をそのままご案内します。"),
+        ("透明性 ②", "ソフト月額料は「0円」", "利用人数や件数に応じた毎月のソフト課金は一切発生しません。"),
+        ("透明性 ③", "初期構築費は「一律 40万円」", "全モデル同額。専用設定・支給100件辞書登録・規程ガイド・操作動画込。"),
+    ]
+    headers = ["標準プラン ラインナップ", "初期構築費（一律）", "端末実費目安（DELL）", "初期合計目安"]
+    table_data = [
+        ("エントリー（通常処理・一体型）", "40万円", "34万円", "74万円", False),
+        ("ミッドレンジ ★推奨（一体型）", "40万円", "52万円", "92万円", True),
+        ("ハイエンド（大量一括・据置型）", "40万円", "個別お見積り", "別途お見積り", False),
+    ]
 
     pw = 3.85
     pgap = 0.29
@@ -1481,60 +1389,33 @@ def _build_pricing_slide(prs: Presentation, *, is_direct: bool, page_num: int) -
             )
 
 
-def _build_tco_comparison_slide(prs: Presentation, *, is_direct: bool, page_num: int) -> None:
-    """P14 / P14b：1年・3年・6年 総コスト比較表（最重要6年TCO 1〜2箇所のみ赤強調）."""
+def build_slide_14_tco_comparison(prs: Presentation, page_num: int = 14) -> None:
+    """P14：1年・3年・6年 総コスト比較表（標準プラン・最重要6年TCO 1箇所のみ赤強調）."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
-    if is_direct:
-        set_slide_hidden(slide, True)
-        add_chrome(
-            slide,
-            "13 / 総コスト比較：1年・3年・6年（直販プラン・端末代込）",
-            "端末代込みの支払総額で比較すると、長期運用ほど総コスト差が大きく広がります。",
-            page_num,
-            note_text="※当社・A社は同端末25〜35万込（A社は保守・辞書・構築別）。C社は専用端末不要・外部送信あり。",
-        )
-        ours_hdr = C_KEY_MID
-        headers = [
-            "比較項目\n（端末代込）",
-            "AI CleanGate\n（直販主力）",
-            "A社\nオフラインソフト",
-            "B社\nオンプレ構築",
-            "C社\nクラウドGW",
-        ]
-        comp_rows = [
-            ("初期費用", "50〜60万円\n（端末＋構築25万）", "約30〜40万円\n（ソフト5万＋端末）", "約164〜201万〜\n（端末・構築一式）", "5〜10万円\n（専用端末不要）", False),
-            ("月額・年間費", "ソフト0円\n年保守18万円", "ソフト年60万円\n（保守・辞書別）", "年間保守\n26.2〜60万〜", "月4.5〜15万円\n（年54〜180万）", False),
-            ("1年目 総コスト", "68〜78万円", "約90〜100万円", "約190〜261万〜", "約59〜190万円", True),
-            ("3年 総コスト", "104〜114万円", "約210〜220万円", "約243万円〜", "約167〜550万円", True),
-            ("6年 総コスト", "158〜168万円", "約390〜400万円", "約321万円〜", "約329〜1,090万", True),
-        ]
-        bottom_head = "○ 法定耐用年数（PC 4年／サーバー 5年）を踏まえた長期視点"
-        bottom_body = "5年目に端末を1回買い替えても、ソフト月額0円の当社はA社・B社・C社に対し大幅な優位を維持します。"
-    else:
-        add_chrome(
-            slide,
-            "13 / 総コスト比較：1年・3年・6年（標準プラン・端末代込）",
-            "端末代込みの支払総額で比較すると、長期運用ほど総コスト差が大きく広がります。",
-            page_num,
-            note_text="※当社・A社は同端末52万円込（A社は保守・辞書・構築別）。C社は専用端末不要・外部送信あり。",
-        )
-        ours_hdr = C_KEY
-        headers = [
-            "比較項目\n（端末代込）",
-            "AI CleanGate\n（標準主力）",
-            "A社\nオフラインソフト",
-            "B社\nオンプレ構築",
-            "C社\nクラウドGW",
-        ]
-        comp_rows = [
-            ("初期費用", "92万円\n（端末52＋構築40万）", "約57万円\n（初期5＋端末52万）", "約164〜201万〜\n（端末・構築一式）", "5〜10万円\n（専用端末不要）", False),
-            ("月額・年間費", "ソフト0円\n年保守18万円", "ソフト年60万円\n（保守・辞書別）", "年間保守\n26.2〜60万〜", "月4.5〜15万円\n（年54〜180万）", False),
-            ("1年目 総コスト", "110万円", "約117万円", "約190〜261万〜", "約59〜190万円", True),
-            ("3年 総コスト", "146万円", "約237万円", "約243万円〜", "約167〜550万円", True),
-            ("6年 総コスト", "200万円", "約417万円", "約321万円〜", "約329〜1,090万", True),
-        ]
-        bottom_head = "○ 法定耐用年数（PC 4年／サーバー 5年）と 5年経過後アップグレード込み試算"
-        bottom_body = "5年後に新端末入替＋最新版アップグレード（40万＋52万）を行っても当社292万円（既存継続240万円）。\nA社（約469万円）・B社（321万円〜＋更新費）・C社（329万円〜）を大きく下回ります。"
+    add_chrome(
+        slide,
+        "13 / 総コスト比較：1年・3年・6年（標準プラン・端末代込）",
+        "端末代込みの支払総額で比較すると、長期運用ほど総コスト差が大きく広がります。",
+        page_num,
+        note_text="※当社・A社は同端末52万円込（A社は保守・辞書・構築別）。C社は専用端末不要・外部送信あり。",
+    )
+    ours_hdr = C_KEY
+    headers = [
+        "比較項目\n（端末代込）",
+        "AI CleanGate\n（推奨モデル）",
+        "A社\nオフラインソフト",
+        "B社\nオンプレ構築",
+        "C社\nクラウドGW",
+    ]
+    comp_rows = [
+        ("初期費用", "92万円\n（端末52＋構築40万）", "約57万円\n（初期5＋端末52万）", "約164〜201万〜\n（端末・構築一式）", "5〜10万円\n（専用端末不要）", False),
+        ("月額・年間費", "ソフト0円\n年保守18万円", "ソフト年60万円\n（保守・辞書別）", "年間保守\n26.2〜60万〜", "月4.5〜15万円\n（年54〜180万）", False),
+        ("1年目 総コスト", "110万円", "約117万円", "約190〜261万〜", "約59〜190万円", True),
+        ("3年 総コスト", "146万円", "約237万円", "約243万円〜", "約167〜550万円", True),
+        ("6年 総コスト", "200万円", "約417万円", "約321万円〜", "約329〜1,090万", True),
+    ]
+    bottom_head = "○ 法定耐用年数（PC 4年／サーバー 5年）と 5年経過後アップグレード込み試算"
+    bottom_body = "5年後に新端末入替＋最新版アップグレード（40万＋52万）を行っても当社292万円（既存継続240万円）。\nA社（約469万円）・B社（321万円〜＋更新費）・C社（329万円〜）を大きく下回ります。"
 
     rows, cols = 6, 5
     tbl_shape = slide.shapes.add_table(rows, cols, Inches(0.60), Inches(1.38), Inches(12.13), Inches(4.18))
@@ -1612,7 +1493,7 @@ def build_slide_15_dict_overview(prs: Presentation) -> None:
     add_para(tf_diff, "初期導入費の標準辞書との違い", size_pt=15, bold=True, color=C_KEY, line_spacing=1.18, space_after_pt=8, first=True)
     add_para(
         tf_diff,
-        "・標準：自動検出＋お客様支給リストの初期登録\n"
+        "・標準：自動検出＋支給データ100件の初期登録\n"
         "・本オプション：地域・業界マスタ辞書を事前搭載",
         size_pt=14,
         bold=False,
@@ -1783,7 +1664,7 @@ def build_slide_17_maintenance(prs: Presentation) -> None:
         [
             ("保証のみ： ", 14, False, C_TEXT, "regular"),
             ("月 5,000円〜　　", 15, True, C_KEY, "bold"),
-            ("主力フル保守： ", 14, True, C_TEXT, "semibold"),
+            ("推奨フル保守： ", 14, True, C_TEXT, "semibold"),
             ("月 15,000円　　", 15.5, True, C_ACCENT, "bold"),
             ("ハイエンドフル保守： ", 14, False, C_TEXT, "regular"),
             ("月 20,000円", 15, True, C_KEY, "bold"),
@@ -1839,8 +1720,8 @@ def build_slide_18_spot_training(prs: Presentation) -> None:
         ),
         (
             "支援 03",
-            "追加の操作・生成AI活用指導",
-            "新任担当者向けの追加操作レクチャーや、安全化済みデータをクラウドAIで分析する実践的な活用法を指導します。",
+            "実機操作・生成AI活用指導",
+            "現場担当者向けの個別操作レクチャーや、安全化済みデータをクラウドAIで分析する実践的な活用法を指導します。",
             C_KEY_DEEP,
         ),
     ]
@@ -1861,7 +1742,7 @@ def build_slide_18_spot_training(prs: Presentation) -> None:
     add_para(
         tf_n,
         "※AI運用規程は一般社団法人日本ディープラーニング協会（JDLA）「AI利用規程（例）【解説付き】」を推奨。\n"
-        "※標準の運用規程整備ガイドと初回操作研修は初期導入費に含まれており、原則は自走運用を推奨しています。",
+        "※初期構築費に規程整備ガイド・操作説明動画を含み、原則は自走運用を推奨しています（研修は任意）。",
         size_pt=14,
         bold=False,
         color=C_MUTED,
@@ -1884,7 +1765,7 @@ def build_slide_19_trial_flow(prs: Presentation) -> None:
     trial_steps = [
         ("STEP 1", "架空の業務サンプル（10ファイル）をご送付", "普段扱う日報・相談記録・面談メモ等の形式に近い架空データをお送りいただきます。", C_KEY_MID),
         ("STEP 2", "弊社環境で安全化処理を実施・結果をご返却", "実際に AI CleanGate の標準プロセスで個人情報・固有名称を無害化（マスク処理）したテキストをお戻しします。", C_KEY),
-        ("STEP 3", "オンライン無料相談（1時間）でご説明", "変換結果の読みやすさや外部AIでの活用イメージ、最適なプランを一緒に確認します。", C_KEY_DEEP),
+        ("STEP 3", "オンライン無料相談（1時間）でご説明", "変換結果の読みやすさや外部AIでの活用イメージ、最適なモデル・構成を一緒に確認します。", C_KEY_DEEP),
     ]
     for i, (st, head, desc, col) in enumerate(trial_steps):
         y = 1.48 + i * 1.82
@@ -2021,9 +1902,9 @@ def build_slide_23_closing(prs: Presentation) -> None:
     # 上段：4ステップ導入フロー
     flow = [
         ("STEP 1", "無料事前確認", "架空10ファイルで安全化の仕上がりを無料体験", C_KEY),
-        ("STEP 2", "オンライン相談", "1時間の無料相談で対象業務と最適プランを整理", C_KEY),
-        ("STEP 3", "端末手配・構築", "専用端末の調達、環境設定、固有辞書の初期設計", C_KEY_MID),
-        ("STEP 4", "納品・運用開始", "規程整備ガイドと初回操作研修を経て現場定着", C_KEY_DEEP),
+        ("STEP 2", "オンライン相談", "1時間の無料相談で対象業務と最適モデルを整理", C_KEY),
+        ("STEP 3", "端末手配・構築", "専用端末の調達、環境設定、支給100件の辞書登録", C_KEY_MID),
+        ("STEP 4", "納品・運用開始", "規程整備ガイドと操作説明動画で現場へ自走定着", C_KEY_DEEP),
     ]
     fw = 2.84
     fgap = 0.256
@@ -2059,7 +1940,7 @@ def build_slide_23_closing(prs: Presentation) -> None:
     add_para(tf_left, "まずは「現状の整理」からお気軽にご相談ください", size_pt=18, bold=True, color=C_BASE, line_spacing=1.22, space_after_pt=10, first=True)
     add_para(
         tf_left,
-        "「どの業務データから試すべきか」「自社規程とどう整合させるか」といった検討段階のご相談も歓迎しています。導入後の定着支援や体験型研修・伴走支援まで一貫してサポートします。",
+        "「どの業務データから試すべきか」「自社規程とどう整合させるか」といった検討段階のご相談も歓迎しています。導入後の任意スポット研修や保守支援まで、必要に応じて柔軟にサポートします。",
         size_pt=14,
         bold=False,
         color=C_KEY_PALE,
@@ -2099,13 +1980,9 @@ def build_presentation(output_path: Path = OUTPUT_PATH) -> Path:
     build_slide_09_benefits(prs)
     build_slide_10_use_cases_formats(prs)
     build_slide_11_models(prs)
-    _build_plan_features_slide(prs, is_direct=False, page_num=12)
-    _build_pricing_slide(prs, is_direct=False, page_num=13)
-    _build_tco_comparison_slide(prs, is_direct=False, page_num=14)
-    # 非表示スライド（直販プラン切替用 3枚）
-    _build_plan_features_slide(prs, is_direct=True, page_num=12)
-    _build_pricing_slide(prs, is_direct=True, page_num=13)
-    _build_tco_comparison_slide(prs, is_direct=True, page_num=14)
+    build_slide_12_plan_features(prs, page_num=12)
+    build_slide_13_pricing(prs, page_num=13)
+    build_slide_14_tco_comparison(prs, page_num=14)
     build_slide_15_dict_overview(prs)
     build_slide_16_dict_lineup(prs)
     build_slide_17_maintenance(prs)

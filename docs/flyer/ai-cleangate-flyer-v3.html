@@ -1,0 +1,2122 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI CleanGate チラシ（A4両面版 v3・営業稟議対応版）</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+JP:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    /* =====================================================================
+       AI CleanGate ブランドデザイン規定（assets/brand/BRAND_GUIDELINES.md）
+       ＋ BtoB営業スキル（SLS-01 M6/M3）準拠 A4両面チラシ v3
+       ===================================================================== */
+    :root {
+      --cg-base: #FFFFFF;
+      --cg-surface: #F2F6F4;
+      --cg-surface-deep: #E5EFEA;
+      --cg-border: #D5E0DC;
+      --cg-key: #125440;
+      --cg-key-dark: #0B3A2B;
+      --cg-key-soft: #E9F5EF;
+      --cg-accent: #D93848;
+      --cg-accent-soft: #FDF2F3;
+      --cg-text: #16231F;
+      --cg-muted: #4E5F59;
+      --cg-safe-bg: #ECFDF5;
+      --cg-safe-ink: #047857;
+      --cg-ui-blue: #2563EB;
+      --cg-ui-ink: #0F172A;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    @page {
+      size: A4 portrait;
+      margin: 0;
+    }
+
+    html, body {
+      font-family: 'IBM Plex Sans JP', 'Yu Gothic UI', 'Hiragino Kaku Gothic ProN', 'Meiryo', sans-serif;
+      color: var(--cg-text);
+      background: #DCE4E0;
+      -webkit-font-smoothing: antialiased;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    /* 画面プレビュー時の操作バー（印刷時は自動非表示） */
+    .preview-bar {
+      width: 210mm;
+      margin: 14px auto 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      color: var(--cg-muted);
+    }
+    .preview-bar button {
+      background: var(--cg-key);
+      color: #FFFFFF;
+      border: none;
+      border-radius: 6px;
+      padding: 8px 16px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .preview-bar button:hover {
+      background: var(--cg-key-dark);
+    }
+
+    .page-label {
+      width: 210mm;
+      margin: 0 auto 6px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--cg-key);
+      letter-spacing: 0.04em;
+    }
+
+    /* A4 縦 固定キャンバス（210mm × 297mm） */
+    .sheet {
+      position: relative;
+      width: 210mm;
+      height: 297mm;
+      margin: 0 auto 24px;
+      background: var(--cg-base);
+      box-shadow: 0 14px 40px rgba(16, 35, 31, 0.18);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      page-break-after: always;
+      break-after: page;
+    }
+    .sheet:last-of-type {
+      page-break-after: avoid;
+      break-after: auto;
+    }
+
+    @media print {
+      html, body {
+        background: #FFFFFF;
+      }
+      .preview-bar,
+      .page-label {
+        display: none;
+      }
+      .sheet {
+        margin: 0;
+        box-shadow: none;
+        width: 210mm;
+        height: 297mm;
+      }
+    }
+
+    /* 共通セクション見出し */
+    .sec-head {
+      display: flex;
+      align-items: center;
+      gap: 2.2mm;
+      margin-bottom: 2.4mm;
+    }
+    .sec-bar {
+      width: 1.6mm;
+      height: 5.2mm;
+      background: linear-gradient(180deg, var(--cg-key) 0%, #1C7A5D 100%);
+      border-radius: 0.8mm;
+      flex: 0 0 auto;
+    }
+    .sec-title {
+      font-size: 13.8pt;
+      font-weight: 700;
+      color: var(--cg-key);
+      letter-spacing: -0.01em;
+      line-height: 1.2;
+    }
+    .sec-title span {
+      color: var(--cg-text);
+    }
+
+    /* =====================================================================
+       PAGE 1（表面）：5秒フック ＋ Before→After ＋ 仕組み ＋ 信頼アンカー
+       配色設計：白ベース × 深緑キー（中央ゲート反転主役） × 赤アクセント対角2点（課題＋裏面誘導）
+       ===================================================================== */
+    .hero-wrap {
+      position: relative;
+      flex: 0 0 auto;
+    }
+
+    .pain-zone {
+      position: relative;
+      background-color: #FFFFFF;
+      background-image:
+        radial-gradient(rgba(18, 84, 64, 0.05) 1px, transparent 1px),
+        linear-gradient(180deg, #FFFFFF 0%, #F7FAF8 100%);
+      background-size: 4.8mm 4.8mm, 100% 100%;
+      border-top: 2.4mm solid var(--cg-key);
+      padding: 6.2mm 11mm 5.8mm;
+    }
+
+    .pain-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 2.8mm;
+    }
+
+    .pain-target {
+      display: inline-flex;
+      align-items: center;
+      gap: 1.8mm;
+      background: #1E293B;
+      border: 1px solid #1E293B;
+      color: #FFFFFF;
+      font-size: 9.2pt;
+      font-weight: 700;
+      padding: 0.75mm 3.4mm;
+      border-radius: 999px;
+      letter-spacing: 0.03em;
+    }
+    .pain-target-dot {
+      width: 2mm;
+      height: 2mm;
+      border-radius: 50%;
+      background: #34D399;
+      display: inline-block;
+    }
+
+    .pain-category {
+      display: inline-flex;
+      align-items: center;
+      gap: 1.8mm;
+      font-size: 9.8pt;
+      font-weight: 700;
+      color: var(--cg-key);
+      letter-spacing: 0.02em;
+    }
+    .pain-category svg {
+      width: 5.5mm;
+      height: 5.5mm;
+      display: block;
+    }
+
+    /* 表面最大の文字：対角赤アクセント①（課題の核心） */
+    .pain-headline {
+      font-size: 29.5pt;
+      font-weight: 700;
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+      color: var(--cg-text);
+      margin-bottom: 2.2mm;
+    }
+    .pain-headline .accent-word {
+      color: var(--cg-accent);
+      background: linear-gradient(transparent 70%, rgba(217, 56, 72, 0.18) 70%);
+      padding: 0 0.8mm;
+    }
+
+    .pain-sub {
+      font-size: 12pt;
+      font-weight: 600;
+      color: var(--cg-muted);
+      line-height: 1.38;
+    }
+    .pain-sub strong {
+      color: var(--cg-text);
+      font-weight: 700;
+      background: linear-gradient(transparent 72%, #BBF7D0 72%);
+      padding: 0 0.6mm;
+    }
+
+    /* ブランド深緑の解決帯 */
+    .solution-band {
+      position: relative;
+      background:
+        radial-gradient(circle at 12% 18%, rgba(110, 231, 183, 0.18) 0%, transparent 50%),
+        linear-gradient(135deg, #125440 0%, #092E22 100%);
+      color: #FFFFFF;
+      padding: 6.4mm 11mm 6.2mm;
+      height: 58mm;
+    }
+
+    .solution-left {
+      width: 93mm;
+    }
+
+    .solution-logo {
+      height: 9mm;
+      display: block;
+      margin-bottom: 2.4mm;
+    }
+
+    .solution-lead {
+      font-size: 12pt;
+      font-weight: 600;
+      line-height: 1.48;
+      color: #FFFFFF;
+      margin-bottom: 3mm;
+    }
+    .solution-lead strong {
+      color: #6EE7B7;
+      font-weight: 700;
+    }
+
+    .doc-pills {
+      display: flex;
+      flex-wrap: nowrap;
+      gap: 1.4mm;
+      align-items: center;
+    }
+    .doc-pill-label {
+      font-size: 9pt;
+      font-weight: 600;
+      color: #A7F3D0;
+      white-space: nowrap;
+    }
+    .doc-pill {
+      background: rgba(255, 255, 255, 0.13);
+      border: 1px solid rgba(167, 243, 208, 0.42);
+      color: #FFFFFF;
+      font-size: 8.8pt;
+      font-weight: 600;
+      padding: 0.55mm 2.1mm;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+
+    /* 境界またぎ大型ノートPC実写合成写真 ＋ v1.08 日本語UI画面クリーン同期 */
+    .hero-laptop-float {
+      position: absolute;
+      right: 11mm;
+      top: 45.5mm;
+      width: 83mm;
+      z-index: 20;
+    }
+
+    .hero-laptop-frame {
+      position: relative;
+      background: #FFFFFF;
+      padding: 1.6mm;
+      border-radius: 3.6mm;
+      box-shadow: 0 14px 30px rgba(10, 32, 24, 0.28), 0 3px 8px rgba(10, 32, 24, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.95);
+    }
+
+    .hero-laptop-img-box {
+      position: relative;
+      border-radius: 2.2mm;
+      overflow: hidden;
+    }
+
+    .hero-laptop-img-box img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    /* 旧英語UI(Upload / 200MB per file)を非破壊でv1.08日本語UI表示へ置換（画面中央揃え） */
+    .hero-screen-patch {
+      position: absolute;
+      left: 21.4%;
+      top: 28.5%;
+      width: 49.5%;
+      height: 39.5%;
+      background: #FFFFFF;
+      border: 1px solid #E2E8F0;
+      border-radius: 1.5mm;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1mm;
+      padding: 1.4mm 1.8mm;
+      text-align: center;
+    }
+    .hsp-usb {
+      background: #EFF6FF;
+      border: 1px solid #BFDBFE;
+      color: #1D4ED8;
+      font-size: 6pt;
+      font-weight: 700;
+      padding: 0.45mm 2mm;
+      border-radius: 999px;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+    .hsp-main {
+      font-size: 6.8pt;
+      font-weight: 700;
+      color: #0F172A;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+    .hsp-drop {
+      width: 94%;
+      border: 0.8px dashed #CBD5E1;
+      border-radius: 1mm;
+      background: #F8FAFC;
+      padding: 0.7mm 1.2mm;
+      font-size: 5.3pt;
+      font-weight: 600;
+      color: #475569;
+      line-height: 1.22;
+      white-space: nowrap;
+    }
+
+    .hero-status-badge {
+      position: absolute;
+      top: -3.2mm;
+      right: 3.5mm;
+      background: #FFFFFF;
+      border: 1.8px solid #047857;
+      color: #047857;
+      font-size: 9.2pt;
+      font-weight: 700;
+      padding: 0.8mm 3.2mm;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 1.5mm;
+      box-shadow: 0 4px 10px rgba(4, 120, 87, 0.22);
+      z-index: 25;
+    }
+    .hero-status-badge .dot {
+      width: 2.2mm;
+      height: 2.2mm;
+      border-radius: 50%;
+      background: #10B981;
+      display: inline-block;
+    }
+
+    .hero-caption-float {
+      position: absolute;
+      bottom: -3mm;
+      right: 3.5mm;
+      background: var(--cg-text);
+      color: #FFFFFF;
+      font-size: 9pt;
+      font-weight: 600;
+      padding: 0.8mm 3.2mm;
+      border-radius: 999px;
+      box-shadow: 0 4px 10px rgba(22, 35, 31, 0.26);
+      z-index: 25;
+    }
+
+    /* =====================================================================
+       表面中段：2段連動フロー図（冗長要素を削ぎ落とし、上下・内部間隔を均等化）
+       ===================================================================== */
+    .flow-zone {
+      position: relative;
+      padding: 7.5mm 11mm 7.5mm;
+      background: #FFFFFF;
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .flow-zone .sec-head {
+      margin-bottom: 11.5mm;
+    }
+
+    .concept-grid {
+      position: relative;
+      display: grid;
+      grid-template-columns: 49mm 1fr 66mm 1fr 49mm;
+      align-items: stretch;
+      margin-top: 0;
+    }
+
+    .c-card {
+      position: relative;
+      background: #F8FAFC;
+      border: 1.2px solid #CBD5E1;
+      border-radius: 3.2mm;
+      padding: 5.5mm 3mm;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      overflow: hidden;
+    }
+    .c-card-safe-pc {
+      background: #F0FDF7;
+      border: 1.5px solid #6EE7B7;
+    }
+
+    .c-step-num {
+      font-size: 9.6pt;
+      font-weight: 700;
+      color: #FFFFFF;
+      background: #334155;
+      padding: 0.55mm 2.8mm;
+      border-radius: 999px;
+      margin-bottom: 2.2mm;
+      letter-spacing: 0.02em;
+    }
+    .c-card-safe-pc .c-step-num {
+      background: #047857;
+    }
+
+    .c-icon {
+      width: 15mm;
+      height: 11.5mm;
+      margin-bottom: 2mm;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .c-title {
+      font-size: 11.2pt;
+      font-weight: 700;
+      color: var(--cg-text);
+      line-height: 1.25;
+    }
+
+    /* 中央主役ブロック（AI CleanGate）：濃緑反転カードで「物理防壁ゲート」の主役コントラストを確立 */
+    .c-card-center {
+      position: relative;
+      background: linear-gradient(155deg, #125440 0%, #092E22 100%);
+      border: 2px solid #0B3A2B;
+      border-radius: 3.8mm;
+      padding: 7.4mm 4mm 5.2mm;
+      margin: -2.2mm 0;
+      box-shadow: 0 12px 26px rgba(11, 58, 43, 0.28);
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      color: #FFFFFF;
+    }
+
+    .offline-medal {
+      position: absolute;
+      top: -4.2mm;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #FFFFFF;
+      border: 1.8px solid #1E293B;
+      color: #0F172A;
+      border-radius: 999px;
+      padding: 0.75mm 3.6mm;
+      display: inline-flex;
+      align-items: center;
+      gap: 1.3mm;
+      font-size: 9pt;
+      font-weight: 700;
+      white-space: nowrap;
+      box-shadow: 0 4px 10px rgba(11, 58, 43, 0.25);
+      z-index: 15;
+    }
+
+    .c-center-title {
+      font-size: 11.6pt;
+      font-weight: 700;
+      color: #FFFFFF;
+      margin-bottom: 2.2mm;
+      line-height: 1.25;
+      white-space: nowrap;
+    }
+
+    .c-center-desc {
+      font-size: 9.5pt;
+      font-weight: 500;
+      line-height: 1.48;
+      color: #E2F1EA;
+    }
+
+    .c-arrow-col {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 12;
+    }
+    .c-arrow-pill {
+      background: #FFFFFF;
+      border: 1.5px solid var(--cg-key);
+      color: var(--cg-key);
+      font-size: 8.6pt;
+      font-weight: 700;
+      padding: 0.55mm 1.8mm;
+      border-radius: 999px;
+      white-space: nowrap;
+      margin-bottom: 1.1mm;
+      box-shadow: 0 2px 5px rgba(18, 84, 64, 0.12);
+      display: inline-flex;
+      align-items: center;
+      gap: 0.9mm;
+      margin-left: -3.5mm;
+      margin-right: -3.5mm;
+    }
+    .c-arrow-svg {
+      width: 13mm;
+      height: 6.5mm;
+    }
+    .c-arrow-sub {
+      margin-top: 1mm;
+      font-size: 8.2pt;
+      font-weight: 700;
+      white-space: nowrap;
+      padding: 0.2mm 1.2mm;
+      border-radius: 3px;
+      margin-left: -2mm;
+      margin-right: -2mm;
+    }
+    .c-arrow-sub-raw {
+      color: #334155;
+      background: #F1F5F9;
+      border: 1px solid #CBD5E1;
+    }
+    .c-arrow-sub-safe {
+      color: var(--cg-safe-ink);
+      background: var(--cg-safe-bg);
+      border: 1px solid #A7F3D0;
+    }
+
+    .down-connector {
+      position: relative;
+      height: 8mm;
+      margin-top: 2.2mm;
+      margin-bottom: 3.4mm;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding-right: 21.3mm;
+    }
+
+    /* 下段：安心してクラウドAIを活用できる開放ステージ（爽やかスカイ×エメラルドの開放感） */
+    .cloud-ai-stage {
+      position: relative;
+      background: linear-gradient(135deg, #F0F9FF 0%, #FFFFFF 52%, #ECFDF5 100%);
+      border: 1.6px solid #93C5FD;
+      border-left: 2.2mm solid #1D4ED8;
+      border-radius: 3.8mm;
+      padding: 6mm 6mm 5.6mm;
+      box-shadow: 0 8px 20px rgba(29, 78, 216, 0.08);
+      display: flex;
+      align-items: center;
+      gap: 5.5mm;
+    }
+
+    .cloud-stage-badge {
+      position: absolute;
+      top: -3.2mm;
+      left: 5.5mm;
+      background: #1D4ED8;
+      color: #FFFFFF;
+      font-size: 9pt;
+      font-weight: 700;
+      padding: 0.6mm 3.2mm;
+      border-radius: 999px;
+      box-shadow: 0 3px 8px rgba(29, 78, 216, 0.22);
+    }
+
+    .cloud-stage-visual {
+      flex: 0 0 30mm;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .cloud-stage-body {
+      flex: 1 1 auto;
+    }
+
+    .cloud-stage-title {
+      font-size: 14pt;
+      font-weight: 700;
+      color: #1E3A8A;
+      line-height: 1.25;
+      margin-bottom: 1.2mm;
+    }
+
+    .cloud-stage-desc {
+      font-size: 10pt;
+      font-weight: 500;
+      color: var(--cg-text);
+      line-height: 1.42;
+      margin-bottom: 2.2mm;
+    }
+
+    .cloud-benefits {
+      display: flex;
+      gap: 1.8mm;
+      flex-wrap: nowrap;
+    }
+
+    .cloud-chip {
+      background: #FFFFFF;
+      border: 1.2px solid #BFDBFE;
+      color: #1E40AF;
+      font-size: 9.2pt;
+      font-weight: 700;
+      padding: 0.75mm 2.4mm;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 1mm;
+      white-space: nowrap;
+    }
+    .cloud-chip .chk {
+      color: #059669;
+      font-weight: 700;
+    }
+
+    /* =====================================================================
+       表面下部：M6 必須・客観的信頼アンカー帯（表裏共通の均一上下パディング 5.2mm）
+       ===================================================================== */
+    .trust-zone {
+      padding: 6.8mm 11mm 6.8mm;
+      background: #F1F5F4;
+      border-top: 1px solid #CBD5E1;
+      flex: 0 0 auto;
+    }
+
+    .trust-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 3.2mm;
+    }
+
+    .trust-card {
+      background: #FFFFFF;
+      border: 1px solid #D5E0DC;
+      border-top: 1.2mm solid #1E293B;
+      border-radius: 2.6mm;
+      padding: 2.8mm 3mm;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+    }
+    .trust-head {
+      font-size: 9.5pt;
+      font-weight: 700;
+      color: #0F172A;
+      line-height: 1.25;
+      margin-bottom: 1mm;
+    }
+    .trust-head .t-chk {
+      color: var(--cg-key);
+      margin-right: 0.8mm;
+    }
+    .trust-desc {
+      font-size: 8.8pt;
+      line-height: 1.38;
+      color: var(--cg-muted);
+    }
+
+    /* 表面フッター帯（濃緑＋対角赤アクセント②：裏面へのめくり誘導） */
+    .front-footer {
+      position: relative;
+      background: linear-gradient(135deg, #125440 0%, #092E22 100%);
+      color: #FFFFFF;
+      padding: 3.4mm 11mm;
+      height: 31mm;
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .front-footer-left {
+      display: flex;
+      flex-direction: column;
+      gap: 1.1mm;
+    }
+    .front-footer-facts {
+      font-size: 9.7pt;
+      font-weight: 700;
+      color: #FFFFFF;
+      white-space: nowrap;
+    }
+    .front-footer-facts em {
+      font-style: normal;
+      color: #6EE7B7;
+    }
+    .front-footer-facts span {
+      color: rgba(255, 255, 255, 0.45);
+      margin: 0 1mm;
+    }
+    .front-footer-co {
+      font-size: 9.2pt;
+      color: #CBE5DA;
+    }
+
+    /* めくり誘導ボタン：白地上にクリムゾン赤（対角アクセント②・視線着地点） */
+    .turn-page-float {
+      background: #FFFFFF;
+      color: var(--cg-text);
+      border-left: 2mm solid var(--cg-accent);
+      border-radius: 2.8mm;
+      padding: 2.3mm 4mm 2.3mm 3.4mm;
+      box-shadow: 0 8px 18px rgba(10, 32, 24, 0.34);
+      display: flex;
+      align-items: center;
+      gap: 2.8mm;
+    }
+    .turn-page-icon {
+      width: 7.4mm;
+      height: 7.4mm;
+      border-radius: 50%;
+      background: var(--cg-accent);
+      color: #FFFFFF;
+      font-size: 11pt;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+    }
+    .turn-page-kicker {
+      font-size: 8.6pt;
+      font-weight: 700;
+      color: var(--cg-accent);
+      line-height: 1.2;
+    }
+    .turn-page-main {
+      font-size: 10.4pt;
+      font-weight: 700;
+      color: var(--cg-text);
+      line-height: 1.25;
+    }
+
+    /* =====================================================================
+       PAGE 2（裏面）：3分の社内代弁者（実機証拠 ＋ 抵抗解体 ＋ 3プラン価格 ＋ 濃緑フッター＆二層CTA）
+       1面1アクセント（赤は右下・主CTAカードの1点へ集中）
+       ===================================================================== */
+    .back-header {
+      background: linear-gradient(135deg, #125440 0%, #0B3A2B 100%);
+      color: #FFFFFF;
+      padding: 2mm 11mm;
+      height: 11mm;
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .back-header-logo {
+      height: 6.2mm;
+      display: block;
+    }
+    .back-header-tag {
+      font-size: 9.2pt;
+      font-weight: 600;
+      color: #D5E8E0;
+      letter-spacing: 0.02em;
+    }
+
+    .back-sec .sec-head {
+      margin-bottom: 2mm;
+    }
+    .back-sec .sec-title {
+      font-size: 12.2pt;
+    }
+    .back-sec .sec-bar {
+      height: 4.5mm;
+    }
+
+    /* ZONE B1：実機画面で見る「3つの不安の解消」（B1/B2/B3の上下余白を均等化） */
+    .back-proof-zone {
+      padding: 5mm 11mm 5mm;
+      background: linear-gradient(180deg, #FFFFFF 0%, #F5F9F7 100%);
+      flex: 0 0 auto;
+    }
+
+    .proof-main-lg {
+      position: relative;
+      background: #FFFFFF;
+      border: 1.4px solid var(--cg-border);
+      border-radius: 3mm;
+      padding: 3mm 3mm 2.2mm;
+      margin-top: 1.8mm;
+      margin-bottom: 3mm;
+      box-shadow: 0 5px 15px rgba(16, 35, 31, 0.08);
+      display: grid;
+      grid-template-columns: 138mm 1fr;
+      gap: 3mm;
+      align-items: center;
+    }
+
+    .float-tag {
+      position: absolute;
+      top: -2.8mm;
+      left: 2.8mm;
+      display: inline-flex;
+      align-items: center;
+      gap: 1.2mm;
+      padding: 0.5mm 2.8mm;
+      border-radius: 999px;
+      font-size: 8.8pt;
+      font-weight: 700;
+      box-shadow: 0 2px 6px rgba(16, 35, 31, 0.14);
+      white-space: nowrap;
+      z-index: 15;
+    }
+    .float-tag-green {
+      background: var(--cg-key);
+      color: #FFFFFF;
+    }
+    .float-tag-blue {
+      background: #1D4ED8;
+      color: #FFFFFF;
+    }
+    .float-tag-warn {
+      background: #475569;
+      color: #FFFFFF;
+    }
+
+    /* v1.08 実UI準拠 クリーン左右比較コンポーネント（誤検出・英語キー・駅名見逃しゼロ） */
+    .ui-compare-mock {
+      background: #F8FAFC;
+      border: 1px solid #CBD5E1;
+      border-radius: 2mm;
+      padding: 1.8mm 2.2mm;
+      font-size: 7.4pt;
+      color: var(--cg-ui-ink);
+      position: relative;
+    }
+    .ui-chips-row {
+      display: flex;
+      flex-wrap: nowrap;
+      gap: 1mm;
+      margin-bottom: 1.3mm;
+      overflow: hidden;
+    }
+    .ui-chip {
+      font-size: 6.8pt;
+      font-weight: 700;
+      padding: 0.25mm 1.5mm;
+      border-radius: 999px;
+      white-space: nowrap;
+      line-height: 1.22;
+    }
+    .ui-chip-org { background: #E0E7FF; color: #3730A3; }
+    .ui-chip-dt  { background: #E0F2FE; color: #075985; }
+    .ui-chip-per { background: #DBEAFE; color: #1E40AF; }
+    .ui-chip-tel { background: #F3E8FF; color: #6B21A8; }
+    .ui-chip-em  { background: #FCE7F3; color: #9D174D; }
+    .ui-chip-zip { background: #FEF3C7; color: #92400E; }
+    .ui-chip-adr { background: #FFEDD5; color: #9A3412; }
+    .ui-chip-fac { background: #FEF9C3; color: #854D0E; }
+
+    .ui-panes {
+      display: grid;
+      grid-template-columns: 1fr 5.5mm 1fr;
+      gap: 1.3mm;
+      margin-bottom: 1.4mm;
+      align-items: stretch;
+    }
+    .ui-pane-arrow {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding-top: 3.4mm;
+    }
+    .ui-pane-arrow-circle {
+      width: 5.4mm;
+      height: 5.4mm;
+      border-radius: 50%;
+      background: var(--cg-key);
+      color: #FFFFFF;
+      font-size: 7.2pt;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 5px rgba(18, 84, 64, 0.25);
+    }
+    .ui-pane-title {
+      font-size: 6.9pt;
+      font-weight: 700;
+      color: #334155;
+      margin-bottom: 0.6mm;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .ui-pane-box {
+      background: #FFFFFF;
+      border: 1px solid #E2E8F0;
+      border-radius: 1.4mm;
+      padding: 1.4mm 1.8mm;
+      font-size: 6.8pt;
+      line-height: 1.54;
+      color: #0F172A;
+    }
+    .hl {
+      padding: 0.08mm 0.75mm;
+      border-radius: 2px;
+      font-weight: 700;
+    }
+    .hl-sub {
+      font-size: 5.4pt;
+      font-weight: 700;
+      opacity: 0.85;
+      margin-left: 0.35mm;
+    }
+    .mk-tag {
+      display: inline-block;
+      background: #EEF2F7;
+      border: 1px solid #CBD5E1;
+      color: #334155;
+      font-family: 'Consolas', monospace;
+      font-size: 6.1pt;
+      font-weight: 700;
+      padding: 0 0.65mm;
+      border-radius: 2px;
+    }
+    .ui-pass-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1.8mm;
+    }
+    .ui-pass-bar {
+      flex: 1 1 auto;
+      background: #ECFDF5;
+      border: 1px solid #86EFAC;
+      color: #047857;
+      border-radius: 1.2mm;
+      padding: 0.8mm 1.8mm;
+      font-size: 7pt;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .ui-ok-btn {
+      background: var(--cg-ui-blue);
+      color: #FFFFFF;
+      border-radius: 1.2mm;
+      padding: 0.85mm 2.8mm;
+      font-size: 7.2pt;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .proof-main-foot {
+      display: flex;
+      flex-direction: column;
+      gap: 1.5mm;
+      font-size: 8.8pt;
+      color: var(--cg-text);
+      line-height: 1.44;
+    }
+    .proof-main-foot-head {
+      display: inline-flex;
+      align-items: center;
+      gap: 1.4mm;
+      font-size: 9.6pt;
+      font-weight: 700;
+      color: var(--cg-key);
+      line-height: 1.24;
+    }
+    .proof-check-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 4.2mm;
+      height: 4.2mm;
+      border-radius: 50%;
+      background: var(--cg-key);
+      color: #FFFFFF;
+      font-size: 8pt;
+      font-weight: 700;
+      flex: 0 0 auto;
+    }
+
+    .back-proof-bottom {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4.2mm;
+      align-items: stretch;
+    }
+
+    .proof-sub-card {
+      position: relative;
+      background: #FFFFFF;
+      border: 1.4px solid var(--cg-border);
+      border-radius: 3mm;
+      padding: 2.9mm 2.6mm 2mm;
+      box-shadow: 0 4px 12px rgba(16, 35, 31, 0.07);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 1.3mm;
+    }
+    .proof-sub-blue {
+      border-color: #93C5FD;
+    }
+    .proof-sub-warn {
+      border-color: #CBD5E1;
+      background: #FFFFFF;
+    }
+
+    /* v1.08 実UI準拠 クリーンUSB保存コンポーネント（旧CRLF表記排除） */
+    .ui-usb-mock {
+      background: #F8FAFC;
+      border: 1px solid #E2E8F0;
+      border-radius: 1.8mm;
+      padding: 1.5mm 2mm;
+    }
+    .ui-usb-file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 1.2mm;
+      font-size: 7.4pt;
+    }
+    .ui-usb-badge {
+      background: #DCFCE7;
+      color: #166534;
+      font-weight: 700;
+      font-size: 7pt;
+      padding: 0.3mm 1.6mm;
+      border-radius: 999px;
+    }
+    .ui-usb-fname {
+      font-weight: 700;
+      color: #0F172A;
+      margin-left: 1.2mm;
+    }
+    .ui-usb-detail {
+      border: 1px solid #CBD5E1;
+      background: #FFFFFF;
+      color: #334155;
+      border-radius: 1mm;
+      padding: 0.3mm 1.8mm;
+      font-size: 6.8pt;
+      font-weight: 600;
+    }
+    .ui-usb-btn {
+      background: var(--cg-ui-blue);
+      color: #FFFFFF;
+      text-align: center;
+      font-size: 8.5pt;
+      font-weight: 700;
+      padding: 1.3mm 2mm;
+      border-radius: 1.4mm;
+      margin-bottom: 0.8mm;
+    }
+    .ui-usb-dest {
+      text-align: center;
+      font-size: 6.8pt;
+      color: #64748B;
+      font-weight: 600;
+    }
+
+    /* v1.08 実UI準拠 クリーン赤警告コンポーネント（印刷実寸でも鮮明判読） */
+    .ui-alert-mock {
+      background: #FFFDFD;
+      border: 1px solid #FECACA;
+      border-radius: 1.8mm;
+      padding: 1.5mm 2mm;
+    }
+    .ui-alert-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 7pt;
+      font-weight: 700;
+      color: #991B1B;
+      margin-bottom: 1.1mm;
+    }
+    .ui-alert-edit-pill {
+      background: #FFFFFF;
+      border: 1px solid #CBD5E1;
+      color: #334155;
+      border-radius: 1mm;
+      padding: 0.2mm 1.5mm;
+      font-size: 6.6pt;
+      font-weight: 600;
+    }
+    .ui-alert-body {
+      background: #FFFFFF;
+      border: 1px solid #E2E8F0;
+      border-radius: 1.2mm;
+      padding: 1.1mm 1.6mm;
+      font-size: 7.3pt;
+      line-height: 1.42;
+      color: #1E293B;
+      margin-bottom: 1mm;
+    }
+    .ui-alert-hit {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.7mm;
+      background: #FEE2E2;
+      border: 1.2px solid #DC2626;
+      color: #991B1B;
+      font-weight: 700;
+      padding: 0.1mm 1.2mm;
+      border-radius: 3px;
+    }
+    .ui-alert-hit-badge {
+      background: #DC2626;
+      color: #FFFFFF;
+      font-size: 6.2pt;
+      padding: 0 1mm;
+      border-radius: 2px;
+    }
+    .ui-alert-foot {
+      font-size: 6.8pt;
+      font-weight: 700;
+      color: #991B1B;
+      text-align: center;
+    }
+    .proof-sub-text {
+      font-size: 8.5pt;
+      line-height: 1.38;
+      color: var(--cg-text);
+    }
+
+    /* =====================================================================
+       ZONE B2：情シス・監査向け安全対策 ＆ 1行導入バー（全幅スリム構成・誤解ゼロ表現）
+       ===================================================================== */
+    .resist-zone {
+      padding: 5mm 11mm 5mm;
+      background: #F6FAF8;
+      border-top: 1px solid var(--cg-border);
+      border-bottom: 1px solid var(--cg-border);
+      flex: 0 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 1.8mm;
+    }
+    .resist-zone .sec-head {
+      margin-bottom: 0.4mm;
+    }
+
+    .sec-mini-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 2mm;
+    }
+    .sec-item {
+      display: flex;
+      align-items: center;
+      gap: 1.3mm;
+      background: #FFFFFF;
+      border: 1px solid var(--cg-border);
+      border-left: 1.1mm solid var(--cg-key);
+      border-radius: 1.6mm;
+      padding: 1.4mm 1.8mm;
+      font-size: 8.3pt;
+      font-weight: 700;
+      color: var(--cg-text);
+      line-height: 1.24;
+      white-space: nowrap;
+    }
+    .sec-item-chk {
+      color: var(--cg-safe-ink);
+      font-weight: 700;
+      flex: 0 0 auto;
+    }
+    .format-note {
+      background: #FFFFFF;
+      border: 1px solid var(--cg-border);
+      border-radius: 1.6mm;
+      padding: 1.4mm 2.4mm;
+      font-size: 8pt;
+      line-height: 1.36;
+      color: var(--cg-muted);
+    }
+    .format-note strong {
+      color: var(--cg-text);
+    }
+
+    .deploy-bar {
+      display: flex;
+      align-items: center;
+      gap: 2mm;
+      background: #EFFAF4;
+      border: 1px solid #B7DEC9;
+      border-radius: 1.6mm;
+      padding: 1.3mm 2.2mm;
+      font-size: 8pt;
+      color: var(--cg-text);
+      line-height: 1.25;
+      white-space: nowrap;
+    }
+    .deploy-pill {
+      background: var(--cg-key);
+      color: #FFFFFF;
+      font-size: 7.7pt;
+      font-weight: 700;
+      padding: 0.35mm 2mm;
+      border-radius: 999px;
+      flex: 0 0 auto;
+    }
+    .deploy-arr {
+      color: var(--cg-key);
+      font-weight: 700;
+      margin: 0 0.6mm;
+    }
+
+    /* =====================================================================
+       ZONE B3：稟議予算領域（3段階モデルラインナップ＋価格目安・妥協効果）
+       ===================================================================== */
+    .pricing-zone {
+      padding: 3.8mm 11mm 3.8mm;
+      background: #FFFFFF;
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .pricing-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 1.6mm;
+      gap: 2mm;
+    }
+    .pricing-top .sec-head {
+      margin-bottom: 0;
+    }
+    .price-pills {
+      display: flex;
+      gap: 1.4mm;
+      flex-wrap: nowrap;
+    }
+    .price-pill {
+      background: var(--cg-key-soft);
+      border: 1px solid #B7DEC9;
+      color: var(--cg-key);
+      font-size: 8pt;
+      font-weight: 700;
+      padding: 0.4mm 1.9mm;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .price-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 8.4pt;
+      margin-bottom: 1.6mm;
+    }
+    .price-table th {
+      background: var(--cg-key);
+      color: #FFFFFF;
+      font-weight: 700;
+      padding: 1.4mm 1.8mm;
+      text-align: left;
+      border: 1px solid var(--cg-key);
+      font-size: 8.1pt;
+      line-height: 1.25;
+    }
+    .price-table td {
+      padding: 1.75mm 1.8mm;
+      border: 1px solid var(--cg-border);
+      vertical-align: middle;
+      line-height: 1.28;
+      color: var(--cg-text);
+    }
+    .price-table tr.row-recommended td {
+      background: #EFFAF4;
+      border-top: 1.6px solid var(--cg-key);
+      border-bottom: 1.6px solid var(--cg-key);
+      font-weight: 600;
+    }
+    .rec-badge {
+      display: inline-block;
+      background: var(--cg-key);
+      color: #FFFFFF;
+      font-size: 7.7pt;
+      font-weight: 700;
+      padding: 0.25mm 1.5mm;
+      border-radius: 3px;
+      margin-right: 1mm;
+      vertical-align: middle;
+    }
+    .price-em {
+      font-size: 9.6pt;
+      font-weight: 700;
+      color: var(--cg-key);
+      white-space: nowrap;
+    }
+    .price-sub {
+      display: block;
+      font-size: 7.6pt;
+      font-weight: 400;
+      color: var(--cg-muted);
+      margin-top: 0.3mm;
+    }
+    .tco-strip {
+      display: flex;
+      align-items: center;
+      gap: 2mm;
+      background: #EFFAF4;
+      border: 1px solid #A7D7C2;
+      border-left: 1.3mm solid var(--cg-key);
+      border-radius: 1.6mm;
+      padding: 1.2mm 2.4mm;
+      margin-bottom: 1.6mm;
+      font-size: 8.1pt;
+      color: var(--cg-text);
+      line-height: 1.3;
+    }
+    .tco-badge {
+      background: var(--cg-key);
+      color: #FFFFFF;
+      font-size: 7.6pt;
+      font-weight: 700;
+      padding: 0.25mm 1.8mm;
+      border-radius: 3px;
+      white-space: nowrap;
+      flex: 0 0 auto;
+    }
+    .tco-strip strong {
+      color: var(--cg-key);
+    }
+    .price-note {
+      font-size: 7.8pt;
+      line-height: 1.36;
+      color: var(--cg-muted);
+    }
+    .price-note strong {
+      color: var(--cg-text);
+    }
+
+    /* =====================================================================
+       ZONE B4：裏面最下部 濃緑フッター帯 ＋ 実用サイズご紹介窓口枠 ＋ 白CTAカード
+       ===================================================================== */
+    .footer-wrap {
+      position: relative;
+      background: linear-gradient(135deg, #125440 0%, #0B3A2B 100%);
+      color: #FFFFFF;
+      padding: 4mm 11mm;
+      height: 63mm;
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4.5mm;
+    }
+
+    .footer-left-col {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      height: 100%;
+      gap: 1.4mm;
+    }
+
+    .footer-msg {
+      font-size: 10pt;
+      font-weight: 700;
+      color: #FFFFFF;
+      line-height: 1.28;
+      margin-bottom: 1.6mm;
+    }
+    .footer-sub {
+      font-size: 8pt;
+      color: #CBE5DA;
+      line-height: 1.32;
+      margin-bottom: 1.3mm;
+    }
+
+    /* 副CTA（情報収集・社内共有層向け：導線明記） */
+    .footer-sec-cta {
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(183, 244, 216, 0.42);
+      border-radius: 1.8mm;
+      padding: 1.1mm 2mm;
+      display: flex;
+      align-items: center;
+      gap: 1.6mm;
+      font-size: 7.8pt;
+      color: #FFFFFF;
+      font-weight: 600;
+      line-height: 1.26;
+    }
+    .footer-sec-tag {
+      background: #B7F4D8;
+      color: var(--cg-key-dark);
+      font-size: 7.6pt;
+      font-weight: 700;
+      padding: 0.3mm 1.5mm;
+      border-radius: 3px;
+      white-space: nowrap;
+      flex: 0 0 auto;
+    }
+
+    /* 金融機関紹介・代理店向け 実用サイズご紹介窓口枠（約85mm×24.5mm：社判60×20mm・手書き対応） */
+    .referral-box {
+      background: #FFFFFF;
+      border: 1.2px dashed #6EE7B7;
+      border-radius: 1.8mm;
+      height: 24.5mm;
+      padding: 1.1mm 2.2mm;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+    }
+    .referral-box-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 0.6px dotted #CBD5E1;
+      padding-bottom: 0.6mm;
+    }
+    .referral-box-label {
+      font-size: 7.8pt;
+      font-weight: 700;
+      color: var(--cg-key);
+      line-height: 1.15;
+    }
+    .referral-box-sub {
+      font-size: 7.6pt;
+      color: #64748B;
+      line-height: 1.15;
+    }
+
+    .company-line {
+      display: flex;
+      align-items: baseline;
+      gap: 1.5mm;
+      font-size: 7.6pt;
+      color: #D5E8E0;
+      line-height: 1.22;
+      white-space: nowrap;
+    }
+    .company-name {
+      font-weight: 700;
+      font-size: 8.2pt;
+      color: #FFFFFF;
+    }
+
+    /* 右側：引き締まった白CTAカード（高さ自然・gap均一で間延びゼロ／裏面赤アクセント1点集中） */
+    .cta-float-card {
+      flex: 0 0 97mm;
+      width: 97mm;
+      background: #FFFFFF;
+      color: var(--cg-text);
+      border-top: 1.8mm solid var(--cg-accent);
+      border-radius: 2.8mm;
+      padding: 2.6mm 3mm;
+      box-shadow: 0 10px 24px rgba(10, 32, 24, 0.34);
+      display: flex;
+      flex-direction: column;
+      gap: 1.6mm;
+    }
+
+    .cta-top-grid {
+      display: flex;
+      gap: 2.4mm;
+      align-items: center;
+    }
+    .cta-primary-body {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .cta-pill {
+      display: inline-block;
+      background: var(--cg-accent);
+      color: #FFFFFF;
+      font-size: 7.8pt;
+      font-weight: 700;
+      padding: 0.35mm 2.2mm;
+      border-radius: 999px;
+      margin-bottom: 0.9mm;
+    }
+    .cta-title {
+      font-size: 9.4pt;
+      font-weight: 700;
+      color: var(--cg-text);
+      line-height: 1.24;
+      margin-bottom: 0.9mm;
+      white-space: nowrap;
+    }
+    .cta-title strong {
+      color: var(--cg-accent);
+    }
+    .cta-desc {
+      font-size: 8pt;
+      line-height: 1.35;
+      color: var(--cg-text);
+    }
+
+    .qr-col {
+      flex: 0 0 18.5mm;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.6mm;
+    }
+    .qr-placeholder {
+      width: 18.5mm;
+      height: 18.5mm;
+      border: 1.4px dashed var(--cg-accent);
+      border-radius: 1.8mm;
+      background: #FFF9FA;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      color: var(--cg-muted);
+      font-size: 7.6pt;
+      font-weight: 700;
+      line-height: 1.2;
+      padding: 0.6mm;
+    }
+    .qr-caption {
+      font-size: 7.6pt;
+      font-weight: 700;
+      color: var(--cg-accent);
+      text-align: center;
+      line-height: 1.15;
+      white-space: nowrap;
+    }
+
+    .cta-micro-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.45mm;
+      background: var(--cg-accent-soft);
+      border-radius: 1.4mm;
+      padding: 1.1mm 2mm;
+      font-size: 7.7pt;
+      font-weight: 700;
+      color: #881337;
+      line-height: 1.3;
+    }
+
+    .cta-contact-strip {
+      background: var(--cg-surface);
+      border: 1px solid var(--cg-border);
+      border-radius: 1.4mm;
+      padding: 0.9mm 2mm;
+      font-size: 7.7pt;
+      font-weight: 700;
+      color: var(--cg-key);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .cta-contact-strip span {
+      color: var(--cg-muted);
+      font-weight: 500;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="preview-bar">
+    <span>AI CleanGate A4両面チラシ v3（営業稟議・価格目安・二層CTA対応版）</span>
+    <button type="button" onclick="window.print()">A4両面 印刷 / PDF保存</button>
+  </div>
+
+  <!-- =======================================================================
+       PAGE 1：表面（5秒フック ＋ Before→After ＋ 安全構造 ＋ 客観的信頼アンカー）
+       ======================================================================= -->
+  <div class="page-label">▼ 表面（1ページ目）</div>
+  <section class="sheet sheet-front">
+
+    <!-- ZONE 1: ターゲット明示 ＋ 5秒フック ＋ 解決帯 ＋ 境界またぎ専用端末 -->
+    <div class="hero-wrap">
+
+      <div class="pain-zone">
+        <div class="pain-top-row">
+          <span class="pain-target">
+            <span class="pain-target-dot"></span>
+            中小企業・医療・福祉・士業・自治体受託組織へ
+          </span>
+          <span class="pain-category">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+              <path d="M41 12.5H19.5C15.082 12.5 11.5 16.082 11.5 20.5V43.5C11.5 47.918 15.082 51.5 19.5 51.5H47C49.761 51.5 52 49.261 52 46.5V33.5H30" stroke="#125440" stroke-width="6.8" stroke-linecap="butt" stroke-linejoin="round"/>
+              <rect x="46.2" y="9.1" width="9.2" height="9.2" rx="2.2" fill="#D93848"/>
+            </svg>
+            個人情報 匿名化専用パソコン
+          </span>
+        </div>
+
+        <h1 class="pain-headline">
+          <span class="accent-word">個人情報</span>があるから、AIを使えない。
+        </h1>
+        <p class="pain-sub">
+          手作業では回らない <strong>100件単位の現場記録</strong> を、外部送信ゼロで安全データ化。
+        </p>
+      </div>
+
+      <div class="solution-band">
+        <div class="solution-left">
+          <svg class="solution-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 316 64" fill="none" role="img" aria-label="AI CleanGate">
+            <g transform="translate(0, 4) scale(0.875)">
+              <path d="M41 12.5H19.5C15.082 12.5 11.5 16.082 11.5 20.5V43.5C11.5 47.918 15.082 51.5 19.5 51.5H47C49.761 51.5 52 49.261 52 46.5V33.5H30" stroke="#FFFFFF" stroke-width="6.8" stroke-linecap="butt" stroke-linejoin="round"/>
+              <rect x="46.2" y="9.1" width="9.2" height="9.2" rx="2.2" fill="#D93848" stroke="#FFFFFF" stroke-width="1.5"/>
+            </g>
+            <text x="68" y="43" font-family="'IBM Plex Sans JP', sans-serif" font-size="31" letter-spacing="-0.02em">
+              <tspan fill="#D5E8E0" font-weight="500">AI</tspan><tspan dx="7" fill="#FFFFFF" font-weight="700">CleanGate</tspan>
+            </text>
+          </svg>
+
+          <p class="solution-lead">
+            <strong>ネットを遮断した専用パソコン</strong>が、<br />
+            名前や住所を自動で伏せ字に変換。<br />
+            安全なデータだけを業務へ戻します。
+          </p>
+
+          <div class="doc-pills">
+            <span class="doc-pill-label">例）</span>
+            <span class="doc-pill">相談記録</span>
+            <span class="doc-pill">営業日報</span>
+            <span class="doc-pill">面談メモ</span>
+            <span class="doc-pill">苦情履歴</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 境界またぎ専用端末写真（画面UIはv1.08日本語表記へ非破壊同期） -->
+      <div class="hero-laptop-float">
+        <span class="hero-status-badge">
+          <span class="dot"></span>外部通信 遮断中
+        </span>
+        <div class="hero-laptop-frame">
+          <div class="hero-laptop-img-box">
+            <img src="images/hero-laptop-cleangate.jpg" alt="オフィスデスク上のAI CleanGate専用ノートパソコン" />
+            <div class="hero-screen-patch" aria-hidden="true">
+              <div class="hsp-usb">USBメモリ内のファイルから直接選ぶ</div>
+              <div class="hsp-main">または ファイルをここへドロップ</div>
+              <div class="hsp-drop">Word・Excel・PDF・CSV・TXT対応</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- ZONE 2: 2段連動フロー図 -->
+    <div class="flow-zone">
+      <div class="sec-head">
+        <span class="sec-bar"></span>
+        <h2 class="sec-title">ローカルAI × 通信遮断。<span>生データが外に出ない仕組み</span></h2>
+      </div>
+
+      <!-- 上段3ブロック -->
+      <div class="concept-grid">
+        <div class="c-card">
+          <span class="c-step-num">① いつもの業務PC</span>
+          <div class="c-icon" aria-hidden="true">
+            <svg width="44" height="36" viewBox="0 0 46 40" fill="none">
+              <rect x="4" y="4" width="28" height="20" rx="2.5" fill="#FFFFFF" stroke="#125440" stroke-width="2"/>
+              <path d="M1 26H35L33 30H3L1 26Z" fill="#D5E0DC" stroke="#125440" stroke-width="1.5"/>
+              <line x1="9" y1="10" x2="22" y2="10" stroke="#94A3B8" stroke-width="2" stroke-linecap="round"/>
+              <line x1="9" y1="15" x2="26" y2="15" stroke="#94A3B8" stroke-width="2" stroke-linecap="round"/>
+              <circle cx="35" cy="14" r="8" fill="#F1F5F9" stroke="#475569" stroke-width="1.8"/>
+              <rect x="31.5" y="13.5" width="7" height="5.2" rx="1" fill="#475569"/>
+              <path d="M33 13.5V11.8C33 10.6 33.9 9.8 35 9.8C36.1 9.8 37 10.6 37 11.8V13.5" stroke="#475569" stroke-width="1.6"/>
+            </svg>
+          </div>
+          <div class="c-title">個人情報入り原本</div>
+        </div>
+
+        <div class="c-arrow-col">
+          <span class="c-arrow-pill">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="3" y="7" width="13" height="10" rx="2" fill="#125440"/>
+              <rect x="16" y="9" width="5" height="6" rx="1" stroke="#125440" stroke-width="2"/>
+            </svg>
+            専用USB
+          </span>
+          <svg class="c-arrow-svg" viewBox="0 0 48 26" fill="none" aria-hidden="true">
+            <path d="M2 8.5H27V3L46 13L27 23V17.5H2Z" fill="#E5EFEA" stroke="#125440" stroke-width="2.2" stroke-linejoin="round"/>
+          </svg>
+          <span class="c-arrow-sub c-arrow-sub-raw">生データ</span>
+        </div>
+
+        <div class="c-card-center">
+          <span class="offline-medal">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M5 12.55a11 11 0 0 1 14.08 0" stroke="#1E293B" stroke-width="2.2" stroke-linecap="round"/>
+              <path d="M8.53 16.11a6 6 0 0 1 6.95 0" stroke="#1E293B" stroke-width="2.2" stroke-linecap="round"/>
+              <line x1="3" y1="3" x2="21" y2="21" stroke="#1E293B" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>
+            × ネット通信を遮断
+          </span>
+          <div class="c-center-title">② AI CleanGate（専用端末）</div>
+          <p class="c-center-desc">
+            入口も出口も専用USBだけ。<br />内蔵ローカルAIが自動で伏せ字にし、人の確認で確定します。
+          </p>
+        </div>
+
+        <div class="c-arrow-col">
+          <span class="c-arrow-pill">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="3" y="7" width="13" height="10" rx="2" fill="#125440"/>
+              <rect x="16" y="9" width="5" height="6" rx="1" stroke="#125440" stroke-width="2"/>
+            </svg>
+            専用USB
+          </span>
+          <svg class="c-arrow-svg" viewBox="0 0 48 26" fill="none" aria-hidden="true">
+            <path d="M2 8.5H27V3L46 13L27 23V17.5H2Z" fill="#E5EFEA" stroke="#125440" stroke-width="2.2" stroke-linejoin="round"/>
+          </svg>
+          <span class="c-arrow-sub c-arrow-sub-safe">✓ 安全データ</span>
+        </div>
+
+        <div class="c-card c-card-safe-pc">
+          <span class="c-step-num">③ いつもの業務PC</span>
+          <div class="c-icon" aria-hidden="true">
+            <svg width="44" height="36" viewBox="0 0 46 40" fill="none">
+              <rect x="4" y="4" width="28" height="20" rx="2.5" fill="#FFFFFF" stroke="#125440" stroke-width="2"/>
+              <path d="M1 26H35L33 30H3L1 26Z" fill="#D5E0DC" stroke="#125440" stroke-width="1.5"/>
+              <line x1="9" y1="10" x2="22" y2="10" stroke="#9AD3BC" stroke-width="2.2" stroke-linecap="round"/>
+              <line x1="9" y1="15" x2="26" y2="15" stroke="#9AD3BC" stroke-width="2.2" stroke-linecap="round"/>
+              <circle cx="35" cy="14" r="8" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+              <path d="M31.2 14.3L33.8 16.9L38.8 11.4" stroke="#047857" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="c-title">安全データを受取</div>
+        </div>
+      </div>
+
+      <!-- 下段接続 -->
+      <div class="down-connector">
+        <svg width="24" height="24" viewBox="0 0 28 30" fill="none" aria-hidden="true">
+          <path d="M9.5 2H18.5V15.5H24.5L14 28L3.5 15.5H9.5Z" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="2.2" stroke-linejoin="round"/>
+        </svg>
+      </div>
+
+      <!-- 下段開放ステージ -->
+      <div class="cloud-ai-stage">
+        <span class="cloud-stage-badge">④ 安全化後の活用ステージ</span>
+
+        <div class="cloud-stage-visual" aria-hidden="true">
+          <svg width="106" height="82" viewBox="0 0 122 96" fill="none">
+            <path d="M34 48H86C95.4 48 102 41.4 102 32.8C102 24.6 96 18.4 88.2 17.6C85.4 7.5 76.2 2 64.8 2C52.2 2 41.8 11 40.5 23C31.8 24.2 25.5 31 25.5 39.2C25.5 44.2 29.1 48 34 48Z" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="2.6"/>
+            <path d="M62 15L64.4 21.6L71 24L64.4 26.4L62 33L59.6 26.4L53 24L59.6 21.6L62 15Z" fill="#2563EB"/>
+            <path d="M80 23L81.4 26.6L85 28L81.4 29.4L80 33L78.6 29.4L75 28L78.6 26.6L80 23Z" fill="#10B981"/>
+            <rect x="18" y="56" width="86" height="36" rx="5" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="2"/>
+            <rect x="29" y="74" width="10" height="12" rx="2" fill="#93C5FD"/>
+            <rect x="44" y="68" width="10" height="18" rx="2" fill="#3B82F6"/>
+            <rect x="59" y="62" width="10" height="24" rx="2" fill="#125440"/>
+            <line x1="76" y1="65" x2="95" y2="65" stroke="#1E3A8A" stroke-width="2.4" stroke-linecap="round"/>
+            <line x1="76" y1="73" x2="92" y2="73" stroke="#94A3B8" stroke-width="2.2" stroke-linecap="round"/>
+            <line x1="76" y1="81" x2="88" y2="81" stroke="#94A3B8" stroke-width="2.2" stroke-linecap="round"/>
+            <circle cx="101" cy="56" r="10" fill="#059669" stroke="#FFFFFF" stroke-width="2.2"/>
+            <path d="M96.5 56.2L99.5 59.2L105.5 53" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+
+        <div class="cloud-stage-body">
+          <div class="cloud-stage-title">安心して最新のクラウドAIを業務活用</div>
+          <p class="cloud-stage-desc">
+            伏せ字になった文書だけを、<strong>ChatGPT・Gemini・Copilot・Claude</strong> 等へ投入。<br />
+            眠っていた現場記録から、経営・現場の意思決定に効く知見を引き出せます。
+          </p>
+          <div class="cloud-benefits">
+            <span class="cloud-chip"><span class="chk">✓</span>大量記録の傾向分析</span>
+            <span class="cloud-chip"><span class="chk">✓</span>報告書・提案書づくり</span>
+            <span class="cloud-chip"><span class="chk">✓</span>現場知見の組織共有</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ZONE 3: 客観的信頼アンカー帯（M6 Step 2 表面下部必須要素） -->
+    <div class="trust-zone">
+      <div class="trust-grid">
+        <div class="trust-card">
+          <div class="trust-head"><span class="t-chk">✓</span>物理隔離 ＆ 改ざん検知ログ</div>
+          <p class="trust-desc">外部通信経路を遮断し、本体暗号化・個人PIN認証・改ざん検知付き監査ログ（5年保持）を搭載。</p>
+        </div>
+        <div class="trust-card">
+          <div class="trust-head"><span class="t-chk">✓</span>法人調達・監査規程に配慮</div>
+          <p class="trust-desc">DELL社製法人端末統一と5年後AI基盤刷新（40万円）に対応。社内審査や監査提出要件を支えます。</p>
+        </div>
+        <div class="trust-card">
+          <div class="trust-head"><span class="t-chk">✓</span>導入前の無料検証 ＆ 自走支援</div>
+          <p class="trust-desc">契約前に架空10件で変換精度を実測確認可能。支給100件辞書登録・JDLA規程ガイド・操作動画を同梱。</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 表面フッター帯 -->
+    <footer class="front-footer">
+      <div class="front-footer-left">
+        <div class="front-footer-facts"><em>初期導入目安 74万円〜</em>（端末実費＋構築費）<span>／</span><em>ソフト月額 0円</em></div>
+        <div class="front-footer-co">合同会社朝吉システムズ（大阪近隣府県〜日本全国対応）</div>
+      </div>
+
+      <div class="turn-page-float">
+        <div class="turn-page-icon" aria-hidden="true">▶</div>
+        <div>
+          <div class="turn-page-kicker">裏面をご覧ください</div>
+          <div class="turn-page-main">操作画面・料金目安・無料体験のご案内</div>
+        </div>
+      </div>
+    </footer>
+
+  </section>
+
+  <!-- =======================================================================
+       PAGE 2：裏面（実機証拠 ＋ 情シス安全対策・導入手順 ＋ 3段階料金 ＋ 個別化枠 ＋ 二層CTA）
+       ======================================================================= -->
+  <div class="page-label">▼ 裏面（2ページ目）</div>
+  <section class="sheet sheet-back">
+
+    <!-- 裏面ヘッダー -->
+    <header class="back-header">
+      <svg class="back-header-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 316 64" fill="none" role="img" aria-label="AI CleanGate">
+        <g transform="translate(0, 4) scale(0.875)">
+          <path d="M41 12.5H19.5C15.082 12.5 11.5 16.082 11.5 20.5V43.5C11.5 47.918 15.082 51.5 19.5 51.5H47C49.761 51.5 52 49.261 52 46.5V33.5H30" stroke="#FFFFFF" stroke-width="6.8" stroke-linecap="butt" stroke-linejoin="round"/>
+          <rect x="46.2" y="9.1" width="9.2" height="9.2" rx="2.2" fill="#D93848" stroke="#FFFFFF" stroke-width="1.5"/>
+        </g>
+        <text x="68" y="43" font-family="'IBM Plex Sans JP', sans-serif" font-size="31" letter-spacing="-0.02em">
+          <tspan fill="#D5E8E0" font-weight="500">AI</tspan><tspan dx="7" fill="#FFFFFF" font-weight="700">CleanGate</tspan>
+        </text>
+      </svg>
+    </header>
+
+    <!-- ZONE B1: 実機画面で見る「3つの不安の解消」（v1.08 クリーン実仕様UI） -->
+    <div class="back-proof-zone back-sec">
+      <div class="sec-head">
+        <span class="sec-bar"></span>
+        <h2 class="sec-title">パソコンが苦手でも、<span>3つの不安を画面で解消</span></h2>
+      </div>
+
+      <!-- 安心①：左右比較画面（v1.08実仕様準拠・日本語バッジ・地元駅名保護済みPASS） -->
+      <div class="proof-main-lg">
+        <span class="float-tag float-tag-green">安心① 本当に消えた？ → 左右でひと目比較</span>
+
+        <div class="ui-compare-mock" role="img" aria-label="AI CleanGate v1.08画面イメージ：原文と匿名化後の左右比較および自動チェックPASS">
+          <div class="ui-chips-row">
+            <span class="ui-chip ui-chip-org">組織 × 2</span>
+            <span class="ui-chip ui-chip-dt">日時 × 1</span>
+            <span class="ui-chip ui-chip-per">氏名 × 1</span>
+            <span class="ui-chip ui-chip-tel">電話 × 1</span>
+            <span class="ui-chip ui-chip-em">メール × 1</span>
+            <span class="ui-chip ui-chip-adr">住所 × 1</span>
+            <span class="ui-chip ui-chip-fac">施設 × 1</span>
+          </div>
+
+          <div class="ui-panes">
+            <div>
+              <div class="ui-pane-title"><span>原文（色付き箇所が自動で隠された部分）</span></div>
+              <div class="ui-pane-box">
+                【訪問商談報告書 #001】<span class="hl ui-chip-dt">2026年2月9日<span class="hl-sub">日時</span></span><br />
+                担当：<span class="hl ui-chip-per">高橋和彦<span class="hl-sub">氏名</span></span>（<span class="hl ui-chip-org">法人営業第2G<span class="hl-sub">組織</span></span>）<br />
+                連絡：<span class="hl ui-chip-tel">090-1101-5737<span class="hl-sub">電話</span></span> ／ <span class="hl ui-chip-em" style="white-space:nowrap;">sales@example.jp<span class="hl-sub">メール</span></span><br />
+                訪問先：<span class="hl ui-chip-org">阪神精密工業(株)<span class="hl-sub">組織</span></span>（<span class="hl ui-chip-adr">兵庫県川西市栄町5-18-9<span class="hl-sub">住所</span></span>・最寄：<span class="hl ui-chip-fac">川西能勢口駅<span class="hl-sub">施設</span></span>）
+              </div>
+            </div>
+
+            <div class="ui-pane-arrow" aria-hidden="true">
+              <span class="ui-pane-arrow-circle">▶</span>
+            </div>
+
+            <div>
+              <div class="ui-pane-title"><span>匿名化後（赤枠＝確認が必要）</span><span style="color:#64748B;">手動修正 ○</span></div>
+              <div class="ui-pane-box">
+                【訪問商談報告書 #001】<span class="mk-tag">[DATE_TIME_001]</span><br />
+                担当：<span class="mk-tag">[PERSON_001]</span>（<span class="mk-tag">[ORGANIZATION_001]</span>）<br />
+                連絡：<span class="mk-tag">[JP_PHONE_001]</span> ／ <span class="mk-tag">[EMAIL_ADDRESS_001]</span><br />
+                訪問先：<span class="mk-tag">[ORGANIZATION_002]</span>（<span class="mk-tag">[JP_ADDRESS_001]</span>・最寄：<span class="mk-tag">[LOCAL_FACILITY_001]</span>）
+              </div>
+            </div>
+          </div>
+
+          <div class="ui-pass-row">
+            <div class="ui-pass-bar">✓ 自動チェック PASS（残存疑いなし）</div>
+            <div class="ui-ok-btn">✓ 確認OK（確定）</div>
+          </div>
+        </div>
+
+        <div class="proof-main-foot">
+          <div class="proof-main-foot-head">
+            <span class="proof-check-icon">✓</span>
+            <span>見比べて押すだけの確認画面</span>
+          </div>
+          <span>氏名・住所・電話番号・地元駅名などを自動で色分け。原文と見比べて「確認OK」を押すだけで完了します。</span>
+        </div>
+      </div>
+
+      <!-- 下段2列：安心②（100件USB保存）＋ 安心③（残存疑い赤警告） -->
+      <div class="back-proof-bottom">
+        <div class="proof-sub-card proof-sub-blue">
+          <span class="float-tag float-tag-blue">安心② 大量でも一括処理 → USBへ保存</span>
+          <div class="ui-usb-mock" role="img" aria-label="AI CleanGate v1.08画面イメージ：100件まとめてUSBに保存ボタン">
+            <div class="ui-usb-file-row">
+              <div><span class="ui-usb-badge">✓ 確認済</span><span class="ui-usb-fname">SAL-001.txt（ほか99件）</span></div>
+              <span class="ui-usb-detail">中身を見る</span>
+            </div>
+            <div class="ui-usb-btn">USB に保存（100件）</div>
+            <div class="ui-usb-dest">保存先：USBMemory / 安全化済み</div>
+          </div>
+          <p class="proof-sub-text">
+            100件単位の記録も、ボタン1つで専用USBへ一括保存。
+          </p>
+        </div>
+
+        <div class="proof-sub-card proof-sub-warn">
+          <span class="float-tag float-tag-warn">安心③ 見落とし対策 → 残存疑いを赤警告</span>
+          <div class="ui-alert-mock" role="img" aria-label="AI CleanGate v1.08画面イメージ：電話番号断片の赤色要確認警告と手動修正">
+            <div class="ui-alert-head">
+              <span>匿名化後（赤枠＝残存疑い）</span>
+              <span class="ui-alert-edit-pill">手動修正 ○</span>
+            </div>
+            <div class="ui-alert-body" style="margin-bottom:0;">
+              相談者：<span class="mk-tag">[PERSON_001]</span>（<span class="mk-tag">[ORGANIZATION_001]</span>）<br />
+              折返先：<span class="ui-alert-hit">080-2222<span class="ui-alert-hit-badge">⚠ 要確認</span></span>（<span class="mk-tag">[LOCAL_FACILITY_001]</span>）
+            </div>
+          </div>
+          <p class="proof-sub-text">
+            <strong>機械＋人視の二重防壁：</strong>番号断片や残存疑いを赤枠通知。その場で手動修正・再確認後に確定できます。
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- ZONE B2: 情シス・監査向け安全対策 ＆ 1行導入バー（全幅スリム構成） -->
+    <div class="resist-zone back-sec">
+      <div class="sec-head">
+        <span class="sec-bar"></span>
+        <h2 class="sec-title">情シス・監査向け <span>主な安全対策 ＆ 導入の手軽さ</span></h2>
+      </div>
+      <div class="sec-mini-grid">
+        <div class="sec-item"><span class="sec-item-chk">✓</span>外部通信を完全に遮断</div>
+        <div class="sec-item"><span class="sec-item-chk">✓</span>本体暗号化・起動鍵USB</div>
+        <div class="sec-item"><span class="sec-item-chk">✓</span>個人PIN・改ざん検知ログ</div>
+        <div class="sec-item"><span class="sec-item-chk">✓</span>暗号化バックアップ復元</div>
+      </div>
+      <div class="format-note">
+        <strong>対応形式：</strong>Word・Excel・PDF・CSV・TXT ※紙・画像OCR非対象（スキャンPDF等は複合機OCR等でテキスト化後に対応可）<br />
+        <strong>運用復旧：</strong>専用USBで原本残存防止／故障時は代替機手配（10〜14営業日目安・任意保守）＋暗号化バックアップ復元
+      </div>
+      <div class="deploy-bar">
+        <span class="deploy-pill">業務PC・社内LANの設定不要／IT専任不要</span>
+        <span>初期設定・支給100件辞書登録済みの専用端末をそのまま納品します。</span>
+      </div>
+    </div>
+
+    <!-- ZONE B3: 稟議予算領域（3段階モデルラインナップ＋価格目安・妥協効果） -->
+    <div class="pricing-zone back-sec">
+      <div class="pricing-top">
+        <div class="sec-head">
+          <span class="sec-bar"></span>
+          <h2 class="sec-title">モデル ＆ <span>価格目安（全機能共通）</span></h2>
+        </div>
+        <div class="price-pills">
+          <span class="price-pill">端末は調達時実費</span>
+          <span class="price-pill">ソフト月額 0円</span>
+          <span class="price-pill">構築費一律（辞書・動画・規程込）</span>
+        </div>
+      </div>
+
+      <table class="price-table">
+        <thead>
+          <tr>
+            <th style="width:33%;">モデル（全モデル同一機能）</th>
+            <th style="width:20%;">推奨用途・対象規模</th>
+            <th style="width:14%;">初期構築費</th>
+            <th style="width:15%;">DELL端末目安</th>
+            <th style="width:18%;">初期合計目安</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>エントリー</strong>（一体型・通常処理）</td>
+            <td>小規模拠点・定期処理</td>
+            <td>40万円</td>
+            <td>約34万円</td>
+            <td><span class="price-em">74万円目安</span></td>
+          </tr>
+          <tr class="row-recommended">
+            <td><span class="rec-badge">★推奨</span><strong>ミッドレンジ</strong>（一体型・高速）</td>
+            <td>営業店・士業・中堅部門</td>
+            <td>40万円</td>
+            <td>約52万円</td>
+            <td><span class="price-em">92万円目安</span></td>
+          </tr>
+          <tr>
+            <td><strong>ハイエンド</strong>（据置型・大量高速）</td>
+            <td>本部・数千件大量一括</td>
+            <td>40万円</td>
+            <td>個別お見積り</td>
+            <td><span class="price-em">別途お見積り</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="tco-strip">
+        <span class="tco-badge">3年総コスト比較</span>
+        <span><strong>当社（推奨・フル保守込）146万円</strong>（92万＋月1.5万×36月）vs 他社オフライン約237万・クラウド約167〜550万</span>
+      </div>
+
+      <p class="price-note">
+        ※税抜目安・当社調べ（クラウド型は専用端末不要・外部送信あり）。DELL社製統一・監査ログ5年・5年後AI/OS刷新40万円（既存継続可／新端末入替は実費別）。初期構築費に<strong>支給100件辞書登録・規程ガイド・操作説明動画</strong>込（操作研修非同梱／任意スポット研修2時間6万円）。<strong>任意保守</strong>：代替機保証 月5,000円〜（故障時実費別）／更新辞書USB 月10,000円（地域・業界マスタ辞書 買切2万円〜）。
+      </p>
+    </div>
+
+    <!-- ZONE B4: 裏面フッター帯 ＋ 実用サイズご紹介窓口枠 ＋ 白CTAカード（二層CTA・赤1点集中） -->
+    <!-- ※配布前に .cta-contact-strip と .qr-placeholder を実際の連絡先・QRコード画像へ差し替えてご使用ください -->
+    <footer class="footer-wrap">
+      <div class="footer-left-col">
+        <div>
+          <div class="footer-msg">まずは「現状の整理」からお気軽にご相談ください</div>
+          <div class="footer-sec-cta">
+            <span class="footer-sec-tag">資料請求</span>
+            <span>社内回覧用 提案資料（詳細価格・3年TCO比較表付）※右記QR・ご紹介担当者様より</span>
+          </div>
+        </div>
+
+        <div class="referral-box">
+          <div class="referral-box-head">
+            <span class="referral-box-label">ご紹介窓口</span>
+            <span class="referral-box-sub">金融機関・販売代理店 社判／ご担当者様記入欄</span>
+          </div>
+        </div>
+
+        <div class="company-line">
+          <span class="company-name">合同会社朝吉システムズ</span>
+          <span>〒577-0042 大阪府東大阪市西堤1丁目3番27号</span>
+        </div>
+      </div>
+
+      <div class="cta-float-card">
+        <div class="cta-top-grid">
+          <div class="cta-primary-body">
+            <span class="cta-pill">無料事前確認・無料相談 受付中</span>
+            <div class="cta-title"><strong>架空サンプル10件</strong>・無料体験（1時間相談付）</div>
+            <p class="cta-desc">
+              実際の匿名化結果を無料でお戻しし、読みやすさとクラウドAI活用法を一緒に確認します。
+            </p>
+          </div>
+
+          <div class="qr-col">
+            <div class="qr-placeholder">
+              QRコード<br />配置枠
+            </div>
+            <div class="qr-caption">1分で申込</div>
+          </div>
+        </div>
+
+        <div class="cta-micro-list">
+          <span>✓ 実在の個人情報は送付不可（架空データのみで安全に確認）</span>
+          <span>✓ 強引な営業電話なし・情報収集／見送り前提のご相談も歓迎</span>
+        </div>
+
+        <div class="cta-contact-strip">
+          <div>お問い合わせ・お申し込み窓口</div>
+        </div>
+      </div>
+    </footer>
+
+  </section>
+
+</body>
+</html>
