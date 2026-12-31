@@ -97,7 +97,13 @@ def test_hidden_flag_double_guard_conditions(tmp_path: Path) -> None:
     assert 'CUSTOM_CATEGORIES_MODE="keep"' in sh_text
     assert "--with-custom-categories" in sh_text
     assert "--without-custom-categories" in sh_text
+    assert "-h|--help)" in sh_text
+    assert "show_usage" in sh_text
+    assert "選択できるオプション:" in sh_text
     assert 'CUSTOM_CAT_DST="$APP_DIR/config/.custom_dict_categories"' in sh_text
+    assert 'echo "  Custom Categories : $CUSTOM_CATEGORIES_STATUS"' in sh_text
+    assert "有効化しました" in sh_text
+    assert "無効化しました" in sh_text
 
 
 def test_custom_categories_admin_guard_lifecycle_and_anonymize(tmp_path: Path) -> None:

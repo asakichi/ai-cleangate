@@ -15,6 +15,37 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ARCHIVE_NAME="cleangate-release.tar.gz"
 ARCHIVE_PATH=""
 CUSTOM_CATEGORIES_MODE="keep"
+CUSTOM_CATEGORIES_STATUS="無効（デフォルト・未配置）"
+
+show_usage() {
+  cat <<'EOF'
+AI CleanGate インストール・更新スクリプト (cleangate-install.sh)
+
+使い方:
+  bash cleangate-install.sh [オプション] [/path/to/cleangate-release.tar.gz]
+
+選択できるオプション:
+  --with-custom-categories     カスタム辞書カテゴリ機能を有効化してインストールする
+                               （config/.custom_dict_categories を配置）
+  --without-custom-categories  カスタム辞書カテゴリ機能を無効化する
+                               （既存の config/.custom_dict_categories を削除）
+  -h, --help                   このヘルプ（選択できるオプション一覧）を表示して終了
+
+既定の動作（オプションなし）:
+  - アーカイブ省略時は、同ディレクトリまたは接続中 USB の UPDATE/cleangate-release.tar.gz を自動検出します。
+  - カスタム辞書カテゴリ機能は新規配置しません（すでに配置済みの契約端末では既存設定を保持します）。
+
+実行例:
+  通常更新（デフォルト・custom-categories なし）:
+    bash ~/ai-cleangate/cleangate-install.sh
+  custom-categories を有効にしてインストール:
+    bash ~/ai-cleangate/cleangate-install.sh --with-custom-categories
+  custom-categories を無効化して更新:
+    bash ~/ai-cleangate/cleangate-install.sh --without-custom-categories
+  アーカイブを指定してインストール:
+    bash ~/ai-cleangate/cleangate-install.sh --with-custom-categories /run/media/$USER/<USB名>/UPDATE/cleangate-release.tar.gz
+EOF
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -27,13 +58,11 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: bash cleangate-install.sh [OPTIONS] [/path/to/cleangate-release.tar.gz]"
-      echo "  --with-custom-categories     カスタム辞書カテゴリ設定を配置して有効化（既定：新規配置なし）"
-      echo "  --without-custom-categories  既存のカスタム辞書カテゴリ設定を削除して無効化"
+      show_usage
       exit 0
       ;;
-    --*)
-      echo "[ERROR] 不明なオプションです: $1" >&2
+    -*)
+      echo "[ERROR] 不明なオプションです: $1（詳しくは --help を確認してください）" >&2
       exit 1
       ;;
     *)
@@ -176,8 +205,14 @@ CUSTOM_CAT_SRC="$STAGE_DIR/config/.custom_dict_categories"
 CUSTOM_CAT_DST="$APP_DIR/config/.custom_dict_categories"
 if [ "$CUSTOM_CATEGORIES_MODE" = "enable" ]; then
   if [ -f "$CUSTOM_CAT_SRC" ]; then
-    cp "$CUSTOM_CAT_SRC" "$CUSTOM_CAT_DST"
-    echo "      オプション設定 $CUSTOM_CAT_DST を配置しました（有効化）。"
+    if [ -f "$CUSTOM_CAT_DST" ]; then
+      cp "$CUSTOM_CAT_SRC" "$CUSTOM_CAT_DST"
+      CUSTOM_CATEGORIES_STATUS="有効化しました（config/.custom_dict_categories を更新配置）"
+    else
+      cp "$CUSTOM_CAT_SRC" "$CUSTOM_CAT_DST"
+      CUSTOM_CATEGORIES_STATUS="有効化しました（config/.custom_dict_categories を新規配置）"
+    fi
+    echo "      custom-categories: $CUSTOM_CATEGORIES_STATUS"
   else
     echo "[ERROR] アーカイブ内に config/.custom_dict_categories が見つかりません。" >&2
     exit 1
@@ -185,13 +220,17 @@ if [ "$CUSTOM_CATEGORIES_MODE" = "enable" ]; then
 elif [ "$CUSTOM_CATEGORIES_MODE" = "disable" ]; then
   if [ -f "$CUSTOM_CAT_DST" ]; then
     rm -f "$CUSTOM_CAT_DST"
-    echo "      オプション設定 $CUSTOM_CAT_DST を削除しました（無効化）。"
+    CUSTOM_CATEGORIES_STATUS="無効化しました（既存の config/.custom_dict_categories を削除）"
   else
-    echo "      オプション設定 $CUSTOM_CAT_DST は未配置のため変更なし。"
+    CUSTOM_CATEGORIES_STATUS="無効のままです（config/.custom_dict_categories は未配置）"
   fi
+  echo "      custom-categories: $CUSTOM_CATEGORIES_STATUS"
 else
   if [ -f "$CUSTOM_CAT_DST" ]; then
-    echo "      既存のオプション設定 $CUSTOM_CAT_DST を保持しました。"
+    CUSTOM_CATEGORIES_STATUS="有効（既存の config/.custom_dict_categories を保持）"
+    echo "      custom-categories: $CUSTOM_CATEGORIES_STATUS"
+  else
+    CUSTOM_CATEGORIES_STATUS="無効（デフォルト・未配置）"
   fi
 fi
 
@@ -273,6 +312,7 @@ echo "[完了] 最新コードへのインストール・更新が完了しま�
 if [ -f "$ARCHIVE_DIR/RELEASE_INFO.txt" ]; then
   grep -E "^(Version|Build No|Mode|Summary|SHA-256|Files)" "$ARCHIVE_DIR/RELEASE_INFO.txt" | sed 's/^/  /' || true
 fi
+echo "  Custom Categories : $CUSTOM_CATEGORIES_STATUS"
 
 if [ -d "$HOME/ai-cleangate-repo" ]; then
   echo ""
