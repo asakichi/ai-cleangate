@@ -1,19 +1,20 @@
 # AI CleanGate データベース仕様書（SQLite）
 
-- **文書版数**: v1.2（標準 8 カテゴリ・カスタム辞書カテゴリ隠しフラグ対応版）
-- **作成日**: 2026-12-25（最終改訂：2026-12-31）
-- **ステータス**: **実装準拠（SSOT）** — 現行実装コード（Version 1.17・SQLite 2DB 分離・全 8 テーブル・4 インデックス）に基づくデータベース構造の単一仕様書
+- **文書版数**: v1.3（敬称チェック誤検出除外リスト・監査アクション 30 種同期版）
+- **作成日**: 2026-12-25（最終改訂：2027-01-01）
+- **ステータス**: **実装準拠（SSOT）** — 現行実装コード（Version 1.24・SQLite 2DB 分離・全 9 テーブル・5 インデックス）に基づくデータベース構造の単一仕様書
 - **文字コード / 改行**: UTF-8（BOM なし） / LF
 - **関連文書**: [audit_and_auth_spec.md](audit_and_auth_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [commercial_spec.md](commercial_spec.md)
 - **対応ソースコード**:
   - パス・定数定義: [src/config.py](../src/config.py)
-  - 共通 DB 接続・時刻・ハッシュ・操作者基盤: [src/common.py](../src/common.py)
+  - 共通 DB 接続・時刻・ハッシュ・操作者・表記ゆれ SSOT 基盤: [src/common.py](../src/common.py)
   - 認証・端末ロック・設定 DB 操作: [src/auth.py](../src/auth.py)
   - 監査ログ・メタデータ・保持ローテーション: [src/audit_log.py](../src/audit_log.py)
   - 監査スキーマ・旧 DB 移行: [src/audit_migration.py](../src/audit_migration.py)
   - 保持ポリシー読込・期間プリセット: [src/audit_policy.py](../src/audit_policy.py)
   - ハッシュチェーン検証・提出出力: [src/audit_verify.py](../src/audit_verify.py)
-  - 育成辞書 DB 操作・正規化ハッシュ・パック取込: [src/dictionary.py](../src/dictionary.py)
+  - 育成辞書・カスタムカテゴリ・敬称チェック誤検出除外 DB 操作: [src/dictionary.py](../src/dictionary.py)
+  - 匿名化・独立再検査・監査付き更新パイプライン: [src/anonymizer.py](../src/anonymizer.py) / [src/rechecker.py](../src/rechecker.py) / [src/pipeline.py](../src/pipeline.py)
   - 育成辞書エクスポート・インポート: [src/dict_transfer.py](../src/dict_transfer.py)
   - BCP バックアップ・復元: [src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)
   - オフライン時刻防衛: [src/clock_guard.py](../src/clock_guard.py)
@@ -33,7 +34,7 @@ DATA/                                   # 既定: {PROJECT_ROOT}/DATA（環境�
 │   └── audit_log.db                    # 【旧MVP互換】存在時は起動時に DATA/db/audit.db へ自動コピー移行
 └── db/                                 # 【永続DB領域】オフライン更新（cleangate-install.sh）でも保護
     ├── audit.db                        # DB1: 担当者マスタ・端末ロック・設定・追記専用監査ログ・メタデータ（5テーブル）
-    ├── dictionary.db                   # DB2: マスタ＋オプション＋お客様育成辞書・取込履歴・カスタムカテゴリ（3テーブル）
+    ├── dictionary.db                   # DB2: マスタ＋オプション＋お客様育成辞書・取込履歴・カスタムカテゴリ・敬称チェック誤検出除外（4テーブル）
     └── _pre_restore_backups/           # BCP復元直前の既存ローカルDB自動退避領域
         └── pre_restore_YYYYMMDD_HHMMSS/
             ├── audit.db                # 退避済みスナップショット（DELETEジャーナル確定）
@@ -56,7 +57,7 @@ DATA/                                   # 既定: {PROJECT_ROOT}/DATA（環境�
 | **ロック待機** | 通常接続：`timeout=5.0` ＋ `PRAGMA busy_timeout=5000;`（`AuthStore`・`AuditLogger`・`LocalDictionary` 共通で `connect_sqlite` を使用）<br>BCP バックアップ接続：`timeout=10.0` ＋ `PRAGMA busy_timeout=10000;` | `common.connect_sqlite`, `bcp_backup._sqlite_online_backup` |
 | **書込排他制御** | `AuditLogger` の初期化・追記（`log_event`）・異常記録・保持ローテーション（`prune_expired_logs`）は `isolation_level=None`（`manual_tx=True`）＋ `BEGIN IMMEDIATE` ～ `COMMIT` / `ROLLBACK` で直列化し、ハッシュチェーンの分岐・欠損を防止 | `src/audit_log.py`, `src/common.py` |
 | **日時形式** | すべて **JST（UTC+09:00）ISO 8601 秒精度文字列**（例：`2026-12-25T15:30:00+09:00`） | `src/common.py`（`format_iso` / `now_jst_iso`） |
-| **削除・改変原則** | ・`audit_logs`：UI／アプリからの手動削除・編集機能なし（保持期限超過時のシステム自動ローテーション `prune_expired_logs` のみ `RETENTION_PRUNE` チェックポイント付きで先頭連続削除）<br>・`users` / `dictionary_terms`：物理削除せず `is_active = 0`（論理無効化） | `src/audit_log.py`, `src/auth.py`, `src/dictionary.py` |
+| **削除・改変原則** | ・`audit_logs`：UI／アプリからの手動削除・編集機能なし（保持期限超過時のシステム自動ローテーション `prune_expired_logs` のみ `RETENTION_PRUNE` チェックポイント付きで先頭連続削除）<br>・`users` / `dictionary_terms` / `dictionary_categories` / `recheck_exclusions`：物理削除せず `is_active = 0`（論理無効化） | `src/audit_log.py`, `src/auth.py`, `src/dictionary.py` |
 | **生データ非保存** | 個人情報・生データ本文・PIN 平文・辞書語句本文の平文は監査ログ（`audit_logs`）へ一切保存しない | `src/audit_log.py`, `src/auth.py`, `src/dict_transfer.py` |
 
 ### 1.3 全テーブル一覧と論理 ER 図
@@ -71,6 +72,7 @@ DATA/                                   # 既定: {PROJECT_ROOT}/DATA（環境�
 | `DATA/db/dictionary.db` | `dictionary_terms` | 辞書マスタ／育成 | `id` (`AUTOINCREMENT`) | `idx_dict_active_cat`, `idx_dict_source` | `src/dictionary.py` |
 | `DATA/db/dictionary.db` | `dictionary_packs` | 取込履歴 | `pack_id` | なし | `src/dictionary.py` |
 | `DATA/db/dictionary.db` | `dictionary_categories` | カスタムカテゴリ定義 | `category_key` | なし | `src/dictionary.py` |
+| `DATA/db/dictionary.db` | `recheck_exclusions` | 敬称チェック誤検出除外 | `id` (`AUTOINCREMENT`) | `idx_recheck_excl_active` | `src/dictionary.py` |
 
 > **参照整合性に関する注記**: 物理的な `FOREIGN KEY` 制約は定義していない。システム自動操作（`operator_id = 'SYSTEM'`）、未登録 ID での認証失敗記録、および DB 分離（`audit.db` ⇔ `dictionary.db`）を許容するため、テーブル間・DB 間の関連はアプリケーション層での**論理参照**として管理する。また、`CREATE TRIGGER` / `CREATE VIEW` は使用していない。
 
@@ -167,11 +169,22 @@ erDiagram
         TEXT updated_at
     }
 
+    recheck_exclusions {
+        INTEGER id PK
+        TEXT term UK
+        INTEGER is_active
+        TEXT added_by
+        TEXT note
+        TEXT created_at
+        TEXT updated_at
+    }
+
     users ||--o{ audit_logs : "logical operator_id (or SYSTEM)"
     users ||--o{ app_settings : "logical updated_by (or SYSTEM)"
     users ||--o{ dictionary_terms : "logical added_by (cross-DB)"
     users ||--o{ dictionary_packs : "logical imported_by (cross-DB)"
     users ||--o{ dictionary_categories : "logical created_by (cross-DB)"
+    users ||--o{ recheck_exclusions : "logical added_by (cross-DB)"
     dictionary_packs ||--o{ dictionary_terms : "logical pack_id (blank for user_custom)"
     dictionary_categories ||--o{ dictionary_terms : "logical category (for custom categories)"
 ```
@@ -327,7 +340,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 | 3 | `operator_id` | `TEXT` | 不可 | `'SYSTEM'` | — | 操作者 ID。システム自動処理時は `'SYSTEM'` |
 | 4 | `operator_name` | `TEXT` | 不可 | `'システム'` | — | 操作時点の担当者表示名スナップショット（論理無効化後も当時の氏名を保持） |
 | 5 | `operator_role` | `TEXT` | 不可 | `'system'` | — | 操作時点のロール（`'operator'` / `'admin'` / `'system'`。未登録 ID での通常ログイン失敗・再認証失敗時は `'unknown'` を記録する場合あり） |
-| 6 | `action` | `TEXT` | 不可 | — | — | イベント種別コード（下表の全 26 種） |
+| 6 | `action` | `TEXT` | 不可 | — | — | イベント種別コード（下表の全 30 種） |
 | 7 | `status` | `TEXT` | 不可 | — | — | 結果ステータス（`'PASS'` / `'WARN'` / `'ERROR'` / `'BLOCKED'` / `'INFO'`） |
 | 8 | `filename` | `TEXT` | 不可 | `''` | — | 対象ファイル名（パス除外のファイル名のみ。該当なしは空文字） |
 | 9 | `input_sha256` | `TEXT` | 不可 | `''` | — | 処理前ファイル・取込ファイル・復元アーカイブの SHA-256（小文字 64 桁 hex） |
@@ -348,7 +361,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 | `idx_audit_logs_ts` | `audit_logs` | `(timestamp)` | 日時順参照・期間フィルタリング補助 |
 | `idx_audit_logs_action` | `audit_logs` | `(action)` | アクション別フィルタリング（`fetch_recent(action=...)` 等） |
 
-#### 記録対象 `action` 一覧（コード確認済み 26 種）
+#### 記録対象 `action` 一覧（コード確認済み 30 種）
 
 | カテゴリ | `action` | 時刻異常時バイパス (`CLOCK_GUARD_BYPASS_ACTIONS`) | 主な記録内容 |
 | :--- | :--- | :---: | :--- |
@@ -363,6 +376,10 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 | | `DISCARD` | ❌（ブロック対象） | 未保存作業破棄・前担当者作業破棄 |
 | **辞書管理** | `DICT_ADD` | ❌（ブロック対象） | 語句追加・再有効化（カテゴリ・辞書ハッシュ。語句平文は非保存） |
 | | `DICT_DELETE` | ❌（ブロック対象） | 語句論理無効化（カテゴリ・辞書ハッシュ。語句平文は非保存） |
+| | `DICT_CATEGORY_ADD` | ❌（ブロック対象） | カスタム辞書カテゴリ追加・再有効化（隠しフラグ有効＋管理者のみ、`category_key`・辞書ハッシュ） |
+| | `DICT_CATEGORY_DISABLE` | ❌（ブロック対象） | カスタム辞書カテゴリ論理無効化（隠しフラグ有効＋管理者のみ、`category_key`・辞書ハッシュ） |
+| | `RECHECK_EXCL_ADD` | ❌（ブロック対象） | 敬称チェック誤検出除外語句の追加・再有効化（管理者のみ、`rule=REMAINING_HONORIFIC_NAME`, `exclusions_sha256`。語句平文は非保存） |
+| | `RECHECK_EXCL_DELETE` | ❌（ブロック対象） | 敬称チェック誤検出除外語句の論理無効化（管理者のみ、`rule=REMAINING_HONORIFIC_NAME`, `exclusions_sha256`。語句平文は非保存） |
 | | `DICT_EXPORT` | ❌（ブロック対象） | 管理者辞書エクスポート（`scope`, 件数, 暗号化有無, `output_sha256`, `dictionary_sha256`） |
 | | `DICT_IMPORT` | ❌（ブロック対象） | 他拠点辞書マージ取込（形式, `pack_id`, `added`/`skipped`, `input_sha256`, `dictionary_sha256`） |
 | | `DICT_PACK_IMPORT` | ❌（ブロック対象） | 署名付き更新辞書パック取込（`pack_id`, `pack_type`, `version`, 件数, ハッシュ） |
@@ -442,7 +459,7 @@ CREATE TABLE IF NOT EXISTS audit_meta (
 
 ---
 
-## 3. `DATA/db/dictionary.db` テーブル仕様（3 テーブル・2 インデックス）
+## 3. `DATA/db/dictionary.db` テーブル仕様（4 テーブル・3 インデックス）
 
 ### 3.1 `dictionary_terms`（マスタ＋オプション＋お客様育成辞書）
 
@@ -473,7 +490,7 @@ CREATE INDEX IF NOT EXISTS idx_dict_source ON dictionary_terms(source);
 | No | カラム名 | 型 | NULL | 既定値 | 制約 | 説明・値仕様 |
 | :-: | :--- | :--- | :---: | :--- | :--- | :--- |
 | 1 | `id` | `INTEGER` | 不可 | 自動採番 | `PRIMARY KEY AUTOINCREMENT` | 内部サロゲートキー |
-| 2 | `category` | `TEXT` | 不可 | — | `UNIQUE(category, term)` | カテゴリコード（前後空白除去済み）。標準 8 カテゴリ：`LOCAL_FACILITY`（施設名）／`LOCAL_ORG`（団体・企業名）／`LOCAL_AREA`（地域名）／`PERSON`（人名）／`LOCAL_PRODUCT`（商品名・サービス名）／`LOCAL_PROJECT`（プロジェクト・案件名）／`LOCAL_DEPT`（部署・チーム名）／`LOCAL_OTHER`（その他）。加えて、隠しフラグ有効時は `dictionary_categories` に登録したカスタムカテゴリ（`CUSTOM_CAT_XX` 等）も利用可能 |
+| 2 | `category` | `TEXT` | 不可 | — | `UNIQUE(category, term)` | カテゴリコード（前後空白除去済み）。標準 8 カテゴリ：`LOCAL_FACILITY`（施設名）／`LOCAL_ORG`（団体・企業名）／`LOCAL_AREA`（地域名）／`PERSON`（人名）／`LOCAL_PRODUCT`（商品名・サービス名）／`LOCAL_PROJECT`（プロジェクト・案件名）／`LOCAL_DEPT`（部署・チーム名）／`LOCAL_OTHER`（その他）。加えて、隠しフラグ有効時は `dictionary_categories` に登録したカスタムカテゴリ（`CUSTOM_01` 等）も利用可能 |
 | 3 | `term` | `TEXT` | 不可 | — | `UNIQUE(category, term)` | 登録語句（前後空白除去済み） |
 | 4 | `source` | `TEXT` | 不可 | — | `CHECK (source IN ('vendor_master', 'option_pack', 'user_custom'))` | 出自区分。<br>・`vendor_master`：初期シード／月額更新辞書マスタ<br>・`option_pack`：買い切りオプション辞書<br>・`user_custom`：現場追加・他拠点カスタム取込語句 |
 | 5 | `pack_id` | `TEXT` | 不可 | `''` | — | 取込元パック ID（`dictionary_packs.pack_id` への論理参照）。`user_custom` は空文字 `''` |
@@ -566,7 +583,7 @@ CREATE TABLE IF NOT EXISTS dictionary_categories (
 
 | No | カラム名 | 型 | NULL | 既定値 | 制約 | 説明・値仕様 |
 | :-: | :--- | :--- | :---: | :--- | :--- | :--- |
-| 1 | `category_key` | `TEXT` | 不可 | — | `PRIMARY KEY` | 自動採番等のカテゴリ識別キー（例：`CUSTOM_CAT_01`） |
+| 1 | `category_key` | `TEXT` | 不可 | — | `PRIMARY KEY` | 自動採番等のカテゴリ識別キー（例：`CUSTOM_01`） |
 | 2 | `display_label` | `TEXT` | 不可 | — | — | 設定画面・プルダウン等で表示するカテゴリ名称 |
 | 3 | `short_label` | `TEXT` | 不可 | — | — | 検出ハイライトチップ等で表示する短縮ラベル |
 | 4 | `bg_color` | `TEXT` | 不可 | — | — | ハイライト表示用背景色コード |
@@ -579,6 +596,52 @@ CREATE TABLE IF NOT EXISTS dictionary_categories (
 #### 運用・連携ルール
 - 辞書エクスポート／インポート（`.json` / `.cgdict`）では、`payload["category_metadata"]` を通じてカスタムカテゴリ定義も引き継がれる（[src/dict_transfer.py](../src/dict_transfer.py)）。
 - 隠しフラグ（`config/.custom_dict_categories`）が無効な端末でも、既存の DB テーブル・定義済みカスタムカテゴリ語句のデータ保全を妨げない。
+
+---
+
+### 3.4 `recheck_exclusions`（敬称チェック誤検出除外リスト）
+
+独立再検査（[src/rechecker.py](../src/rechecker.py)）の敬称チェック（`REMAINING_HONORIFIC_NAME`）で誤って赤枠「要確認」となる一般語（例：`同様` / `仕様` / `模様`）のみを**管理者専用**で完全一致除外するテーブル。実装元：[src/dictionary.py](../src/dictionary.py) / [src/pipeline.py](../src/pipeline.py)。
+
+#### DDL およびインデックス
+```sql
+CREATE TABLE IF NOT EXISTS recheck_exclusions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    term TEXT NOT NULL UNIQUE,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    added_by TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_recheck_excl_active ON recheck_exclusions(is_active);
+```
+
+#### カラム定義
+
+| No | カラム名 | 型 | NULL | 既定値 | 制約 | 説明・値仕様 |
+| :-: | :--- | :--- | :---: | :--- | :--- | :--- |
+| 1 | `id` | `INTEGER` | 不可 | 自動採番 | `PRIMARY KEY AUTOINCREMENT` | 内部サロゲートキー |
+| 2 | `term` | `TEXT` | 不可 | — | `UNIQUE` | 除外対象語句（前後空白除去済み・2〜30 文字、`RECHECK_HONORIFIC_TERM_PATTERN` 完全一致必須） |
+| 3 | `is_active` | `INTEGER` | 不可 | `1` | — | 有効フラグ。`1`＝除外有効、`0`＝論理無効化（解除・再有効化可能） |
+| 4 | `added_by` | `TEXT` | 不可 | — | — | 登録・再有効化した管理者の `operator_id` |
+| 5 | `note` | `TEXT` | 不可 | `''` | — | 任意メモ |
+| 6 | `created_at` | `TEXT` | 不可 | — | — | 登録日時（ISO 8601 JST） |
+| 7 | `updated_at` | `TEXT` | 不可 | — | — | 最終更新日時（ISO 8601 JST） |
+
+#### インデックス定義
+
+| インデックス名 | 対象テーブル | カラム | 用途 |
+| :--- | :--- | :--- | :--- |
+| `idx_recheck_excl_active` | `recheck_exclusions` | `(is_active)` | 起動時・変更時の有効除外語句ロード（`WHERE is_active = 1`） |
+
+#### 運用・安全ガードレール
+- **管理者専用＆二重権限検証**: 追加・無効化・再有効化は `pipeline.py`（`_assert_recheck_exclusion_admin`）にてロール権限（`manage_settings`）および `AuthStore` 上の有効管理者アカウントを二重検証し、操作時に `RECHECK_EXCL_ADD` / `RECHECK_EXCL_DELETE` を語句平文非保存（`exclusions_sha256` 記録）で監査ログへ記録する。
+- **適用スコープ厳格限定**: `rechecker.py` において `rule_name == "REMAINING_HONORIFIC_NAME"` の**完全一致**のみを抑止する。電話番号・メール・郵便番号・マイナンバー・都道府県住所および地元辞書警告（`REMAINING_LOCAL_DICT(*)`）は一切抑止しない。
+- **登録バリデーション（`validate_recheck_exclusion_term`）**: 2〜30 文字・制御文字禁止・`@` 禁止・数字/記号のみ禁止・`RECHECK_HONORIFIC_TERM_PATTERN` 完全一致必須（長文入力時は敬称部分語句を案内）。
+- **処理待ち警告の即時再同期**: 追加・無効化・再有効化時に `refresh_pending_recheck_warnings` が保留中アイテムの `recheck_warnings` を最新設定で再計算する。
+- **BCP バックアップ互換性**: `dictionary.db` のオンラインバックアップ（`sqlite3.Connection.backup()`）で `recheck_exclusions` も丸ごと保護・復元される（復元前必須テーブル検査は v1.22 以前バックアップとの後方互換のため `dictionary_terms`, `dictionary_packs` を必須とし、`recheck_exclusions` は起動時 DDL で自動保証する）。
 
 ---
 
@@ -614,7 +677,7 @@ CREATE TABLE IF NOT EXISTS dictionary_categories (
   5. ライブ `audit.db` へ `BACKUP_EXPORT` を追記する。
 - **復元 6 ステップ検証と自動ロールバック（`restore_bcp_backup`）**:
   1. `.sha256` 検証 ➔ パスフレーズ復号 ➔ `backup_manifest.json` の全ファイル構成・サイズ・SHA-256 照合。
-  2. 両 DB の `PRAGMA integrity_check;`、必須テーブル存在確認（`audit.db`: `users`, `audit_logs` ／ `dictionary.db`: `dictionary_terms`, `dictionary_packs`）、`dictionary_sha256` 照合、`audit.db` 全件ハッシュチェーン検証（改ざん 0 件）、有効管理者 1 名以上の存在確認。
+  2. 両 DB の `PRAGMA integrity_check;`、必須テーブル存在確認（`audit.db`: `users`, `audit_logs` ／ `dictionary.db`: `dictionary_terms`, `dictionary_packs`。※`dictionary_categories`・`recheck_exclusions` も `dictionary.db` スナップショット内に丸ごと同梱・復元され、旧版バックアップ復元時は起動時初期化で自動補完）、`dictionary_sha256` 照合、`audit.db` 全件ハッシュチェーン検証（改ざん 0 件）、有効管理者 1 名以上の存在確認。
   3. 既存ローカル DB を `DATA/db/_pre_restore_backups/pre_restore_YYYYMMDD_HHMMSS/` へオンラインバックアップ退避。
   4. `sqlite3.Connection.backup()` で復元適用（既存 `config/plan_policy.json` は原則保護し未存在時のみ復元）。
   5. 復元済み `audit.db` 末尾へ `BACKUP_RESTORE` を追記し、事後ハッシュチェーン検証を実施。途中失敗・検証 NG 時は退避ディレクトリから元の両 DB を自動ロールバック復元する。

@@ -1,8 +1,8 @@
 # AI CleanGate 認証・監査・オフライン時刻防衛 設計仕様書
 
-- **文書版数**: v1.5（2 ペイン確認画面・2 系統連続確定・USB 入力一本化・カスタムカテゴリ対応版）
-- **作成日**: 2026-12-24（最終改訂：2026-12-31）
-- **ステータス**: **実装・実機検証済み（Version 1.18 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・育成辞書 2DB ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`）・起動鍵 USB ＆ OS 自動ログイン（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh) / [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）まで実装・ユニットテストおよび評価機実機検証済み。
+- **文書版数**: v1.6（要確認連動ジャンプ・フッター1行化・敬称誤検出除外・匿名化/再検査精度強化 v1.24 同期版）
+- **作成日**: 2026-12-24（最終改訂：2027-01-01）
+- **ステータス**: **実装・自動テスト検証済み（Version 1.24 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・育成辞書 2DB ＆ 敬称誤検出除外 ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・匿名化／独立再検査エンジン（[src/common.py](../src/common.py) / [src/anonymizer.py](../src/anonymizer.py) / [src/rechecker.py](../src/rechecker.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`・[src/ui/warning_jump.py](../src/ui/warning_jump.py)）・起動鍵 USB ＆ OS 自動ログイン（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh) / [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）まで実装・開発機ユニットテスト（99 passed）および 300 ファイル評価コーパス検証済み（起動鍵 USB・OS 自動ログイン・基本認証/監査基盤は Ubuntu 評価機実機検証済み。Version 1.19〜1.24 の追加 UI・敬称誤検出除外・匿名化/再検査強化の評価機実機確認は`【未検証】`）。
 - **関連文書**: [commercial_spec.md](commercial_spec.md) / [database_spec.md](database_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [setup_step1_record.md](../docs/setup_step1_record.md)
 - **想定適合水準**: 個人情報保護法ガイドライン、厚生労働省「医療情報システムの安全管理に関するガイドライン 第6.0版」、金融機関（FISC 安全対策基準）、自治体・行政受託案件および士業法人の内部監査・外部監査要件。
 
@@ -49,6 +49,8 @@
   - 投入ファイルは USB フォルダ絞り込み・一括選択・番号範囲選択・個別チェックに対応し、異なるサブフォルダ内の同名・同一ハッシュファイルでも一意な `item_id`（`_allocate_item_id`）および `proc_filename` を採番して衝突を防止する。
   - 確認画面はワイド 2 ペイン構成（左：絞り込み付きカードリスト一覧、右：選択中ファイルの原文／匿名化後常時プレビュー）を採用し、「中身を見る」押下の往復操作を廃止。右ペイン下部に **`✓ 確認OK → 次の未確認へ`**（残り 0 件時は `✓ 確認OK（確定）`）と **`✓ 確認OK → 次の⚠️要確認へ`**（他の要確認 0 件時は無効化）の 2 ボタン、および上部に **`← 前へ` / `次へ →`** を配置する。
   - 「自動チェック済」と人間による「確認済」の件数を独立軸で集計し（`summarize_pending_counts`）、確認済へ切り替えても投入時の要確認有無・ファイル名昇順による行順は変動しない（`sort_items`）。ファイル切替時および自動ロック時の編集中ドラフト保護も維持する。
+  - **要確認箇所の原文⇔匿名化後 左右連動ジャンプ（実装済み：[src/ui/warning_jump.py](../src/ui/warning_jump.py)）**: 確認画面に要確認箇所がある際、上部のジャンプバー（1 件時は「`📍 要確認箇所へ移動`」、複数件時は「`◀ 前の箇所` / `次の箇所 ▶`」＋件数表示）および要確認チップから該当箇所へ即座にスクロール移動し、対となる**原文ペインの対応位置も左右同時にジャンプ＆強調表示**する。2 段階位置マッピングにより手動修正後も正確な原文位置を追従し、原文に存在しない手動追記語句の場合は原文側へ挿入点ピンを表示する（HTML タグ非交差・単一行出力・XSS 防御・巨大テキスト `SequenceMatcher` 上限保護付き）。
+  - **確認画面下部フッター 1 行化 ＆ 1 画面 1 主アクション原則（実装済み）**: 確認画面下部アクションを 1 行へ統合し（左：`USB に保存`・`＋ ファイルを追加`、右端：`最初からやり直す（すべて取り消し）`［2 段階確認付き］）、全件確認済かつ未保存編集・確認ダイアログ・ファイル追加欄が非展開のときのみ下部保存ボタンを Primary へ昇格させる（[src/ui/workspace_views.py](../src/ui/workspace_views.py) / [src/ui/minimal.css](../src/ui/minimal.css)）。
 - **トップバー構成・アカウント切替・ヘルプ・フッター表記（実装済み）**:
   - 2 段トップバーを採用（1 段目：公式ロゴ＋外部通信状態バッジ＋全画面共通「❓ 困ったとき」ヘルプダイアログ［ログイン前／ログイン後とも利用可能、WCAG 2.2 3.2.6 準拠］、2 段目：ログイン中の氏名・ロールバッジ＋「アカウント切替」ポップオーバー［他有効ユーザーへの切替／ログアウト］＋「⚙️ 設定」ボタン）。
   - 全画面最下部フッターに `AI CleanGate Version X.YY (Build YYYYMMDDNN)`（`src/config.py:format_app_version()` 経由）を常時表示する。
@@ -71,6 +73,7 @@
 | :--- | :---: | :---: | :--- |
 | ファイル投入・匿名化・目視確認・手修正・隔離・USB 保存 | ✅ | ✅ | 自動記録 |
 | **地元辞書の日常育成（閲覧・追加・無効化・再有効化）** | ✅ | ✅ | **自動記録**（操作者・語句カテゴリ・操作種別） |
+| **敬称チェック誤検出の除外リスト管理（閲覧・追加・無効化・再有効化）** | ❌ | ✅ | **自動記録**（`RECHECK_EXCL_ADD` / `RECHECK_EXCL_DELETE`・語句平文非保存・保留中警告の即時再同期） |
 | ユーザー管理（追加・削除［内部論理無効化］・PIN リセット） | ❌ | ✅ | 自動記録 |
 | 詳細オプション設定（無操作ロック時間・AI検出感度・元ファイル削除既定・隔離ファイル管理・バージョン確認） | ❌ | ✅ | 自動記録 |
 | 監査ログ閲覧・改ざん整合性検証・期間指定 USB エクスポート | ❌ | ✅ | 自動記録 |
@@ -123,7 +126,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     operator_id TEXT NOT NULL DEFAULT 'SYSTEM',     -- 操作者ID（システム自動処理時は "SYSTEM"）
     operator_name TEXT NOT NULL DEFAULT 'システム', -- 操作時点の表示名スナップショット
     operator_role TEXT NOT NULL DEFAULT 'system',   -- 'operator' / 'admin' / 'system' / 'unknown'
-    action TEXT NOT NULL,                  -- 下記 4.2 のイベント種別（全26種）
+    action TEXT NOT NULL,                  -- 下記 4.2 のイベント種別（全30種）
     status TEXT NOT NULL,                  -- 'PASS' / 'WARN' / 'ERROR' / 'BLOCKED' / 'INFO'
     filename TEXT NOT NULL DEFAULT '',
     input_sha256 TEXT NOT NULL DEFAULT '', -- 処理前ファイルの SHA-256
@@ -154,7 +157,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 | **匿名化業務** | `ANONYMIZE` | `filename`, `input_sha256`, `dictionary_sha256`, 検出件数, 警告件数, 処理時間 |
 | **承認・搬出** | `APPROVE_EXPORT` / `APPROVE_DOWNLOAD` | `filename`, `input_sha256`, **`output_sha256`**, `dictionary_sha256`, `manual_edited`, 元ファイル自動削除有無 |
 | **隔離・破棄** | `QUARANTINE` / `DISCARD` | 隔離理由・破棄対象ファイル名・前担当者作業の破棄記録 |
-| **辞書管理** | `DICT_ADD` / `DICT_DELETE` / `DICT_EXPORT` / `DICT_IMPORT` / `DICT_PACK_IMPORT` | 変更・出力・取込したカテゴリ・件数・パック ID・変更後 `dictionary_sha256`・出力ファイル SHA-256（※語句自体が個人情報に該当し得るため、語句本文は監査ログへ平文保存せず、監査要件に応じて語句の記録粒度は「カテゴリ＋件数＋辞書ハッシュ」または「登録語句ハッシュ」を基本とする） |
+| **辞書管理** | `DICT_ADD` / `DICT_DELETE` / `DICT_CATEGORY_ADD` / `DICT_CATEGORY_DISABLE` / `RECHECK_EXCL_ADD` / `RECHECK_EXCL_DELETE` / `DICT_EXPORT` / `DICT_IMPORT` / `DICT_PACK_IMPORT` | 変更・出力・取込したカテゴリ・カスタムカテゴリキー・誤検出除外ハッシュ（`exclusions_sha256`）・件数・パック ID・変更後 `dictionary_sha256`・出力ファイル SHA-256（※語句自体が個人情報に該当し得るため、辞書語句・誤検出除外語句の本文は監査ログへ平文保存しない） |
 | **アカウント・設定** | `USER_ADD` / `USER_DISABLE` / `USER_PIN_RESET` / `SETTINGS_UPDATE` | 対象 `operator_id`・変更項目（PIN 値は一切記録しない） |
 | **監査・保持** | `AUDIT_VERIFY` / `AUDIT_EXPORT` / `RETENTION_PRUNE` | 検証結果（改ざん件数）・エクスポート期間と CSV ハッシュ・自動ローテーション境界チェックポイント |
 | **BCP・バックアップ** | `BACKUP_EXPORT` / `BACKUP_RESTORE` | バックアップアーカイブ SHA-256・対象 DB スナップショット件数・復元元検証結果（ハッシュチェーン検証 PASS/FAIL） |
@@ -259,7 +262,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 DATA/
 └── db/                      # 【永続管理領域】オフライン更新時も厳格保護
     ├── audit.db             # 追記専用：users / auth_terminal_state / app_settings / audit_logs / audit_meta
-    ├── dictionary.db        # 育成対応：dictionary_terms / dictionary_packs / dictionary_categories（source区分・論理無効化）
+    ├── dictionary.db        # 育成対応：dictionary_terms / dictionary_packs / dictionary_categories / recheck_exclusions（source区分・論理無効化）
     └── _pre_restore_backups/# BCP 復元前の既存 DB 自動退避領域
 ```
 
@@ -302,6 +305,7 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
 ```
 
 - **カスタム辞書カテゴリ（隠し機能フラグ・管理者向け）**: `config/.custom_dict_categories` が存在し JSON 内の `"allow_custom_dictionary_categories"` が厳密に `true` の場合のみ、`dictionary_categories` テーブルへのカテゴリ追加・無効化・再有効化 UI を管理者向けに表示する（既定上限 `12`、最大 `50`）。辞書エクスポート／インポート（`.json` / `.cgdict`）時は `category_metadata` としてカテゴリ定義も引き継がれる。
+- **敬称チェック誤検出の除外リスト（管理者専用・実装済み）**: `dictionary.db` 内の `recheck_exclusions` テーブル（`term UNIQUE`, `is_active`, `added_by`, `note`, `created_at`, `updated_at` ＋ `idx_recheck_excl_active`）により、独立再検査の敬称チェック（`REMAINING_HONORIFIC_NAME`）で誤警告となる一般語（例：`同様` / `仕様` / `模様`）のみを**完全一致で抑止**する。管理者権限（ロール＋DB 上の有効管理者）を二重検証した上で登録・論理無効化・再有効化でき、語句平文を保存せず `RECHECK_EXCL_ADD` / `RECHECK_EXCL_DELETE`（`exclusions_sha256` 付記）を監査記録しつつ保留中ファイルの再検査警告を即時再同期する。電話番号・メール・郵便番号・マイナンバー・住所・地元辞書（`REMAINING_LOCAL_DICT(*)`）の警告は一切抑止しない（詳細：[database_spec.md](database_spec.md) §3.4）。
 - **既存 JSON からの自動初期マイグレーション**: 初回起動時に `DATA/db/dictionary.db` が未作成で `config/local_dictionary.json` が存在する場合、全語句を `source = 'vendor_master'`・`pack_id = 'initial_seed'`・`is_active = 1`・`added_by = 'SYSTEM'` として自動登録する（元の `config/local_dictionary.json` は削除せず初期シード兼フォールバックとして保持）。
 - **検索・検出パフォーマンス方針（実装済み）**: 数千件規模（辞書カスタマイズオプション複数導入時）でも高速検出を維持するため、アプリ起動時および辞書変更・取込時に有効語句（`is_active = 1`）をカテゴリ別 Trie 最適化正規表現（`build_trie_regex`）へ事前コンパイル展開する構成とし、大量辞書ベンチマークスクリプト（[scripts/benchmark_dictionary.py](../scripts/benchmark_dictionary.py)）を整備済み。
 
@@ -337,7 +341,7 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
    - アプリ稼働中の単純ファイルコピーは禁止し、Python 標準の **`sqlite3.Connection.backup()`** を用いて `DATA/db/audit.db` と `DATA/db/dictionary.db` のトランザクション整合性が保たれたスナップショットを取得する。
 2. **同梱ファイル構成**:
    - `db/audit.db`（5 テーブルの完全スナップショット、WAL チェックポイント＋DELETE ジャーナル確定済）
-   - `db/dictionary.db`（2 テーブルの完全スナップショット、同上）
+   - `db/dictionary.db`（4 テーブルの完全スナップショット：`dictionary_terms` / `dictionary_packs` / `dictionary_categories` / `recheck_exclusions`、同上）
    - `config/plan_policy.json` および `config/local_dictionary.json`（存在時同梱）
    - `backup_manifest.json`（アプリ版数、バックアップ作成日時、実行管理者 ID・氏名、各ファイルの SHA-256・サイズ・件数、`dictionary_sha256`、スナップショット時点の `audit.db` ハッシュチェーン検証結果）
 3. **暗号化保護と出力形式（管理者専用）**:
@@ -347,3 +351,18 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
 4. **代替機・新端末での復元手順**:
    - 管理者設定画面（稼働中端末：現行管理者 PIN 再認証必須）または初回セットアップ画面の「バックアップから復元」タブ（有効管理者 0 名時：バックアップ内 `audit.db` の有効管理者 ID・PIN で照合）から USB 内の `.cgbackup` を指定する。
    - ① `.sha256` 整合性検証 ➔ ② パスフレーズ復号・展開（パストラバーサル／DoS 防御付き）➔ ③ `backup_manifest.json` 構成・SHA-256・サイズ照合 ➔ ④ 両 DB `PRAGMA integrity_check`・必須テーブル確認・`dictionary_sha256` 照合・`audit.db` 全件ハッシュチェーン検証（改ざん 0 件）・有効管理者 1 名以上確認 ➔ ⑤ 既存ローカル DB の `DATA/db/_pre_restore_backups/pre_restore_YYYYMMDD_HHMMSS/` への自動退避のうえ復元適用（**既存 `config/plan_policy.json` は契約保持期間改ざん防止のため上書きせず保護**、未存在時のみ配置）➔ ⑥ 復元完了イベント **`BACKUP_RESTORE`** を復元済み `audit.db` のハッシュチェーン末尾へ追記記録し事後検証（異常時は退避領域から自動ロールバック）。
+
+### 8.6 匿名化・独立再検査エンジンの精度・安全仕様（Version 1.24 実装済み）
+オフライン端末上の第 1 段階匿名化（[src/anonymizer.py](../src/anonymizer.py)）および第 3 段階独立再検査（[src/rechecker.py](../src/rechecker.py)）において、誤結合による構造化 PII の取りこぼし・表記ゆれ漏れ・同一文書内の敬称付き人名見落としを防ぐため、以下を実装・検証済みである。
+
+1. **優先順位制・非重複スパン解決による連鎖押し出し防止（`_resolve_overlaps`）**:
+   - 従来の開始位置順の上書き方式では、Presidio の誤結合スパン（例：電話番号の一部＋直後のメールアドレス一部を結合した `DATE_TIME`）が先行する `JP_PHONE` を押し出し、さらに後続の `EMAIL_ADDRESS` がその誤結合スパンを押し出すことで電話番号が丸ごと露出する事象（連鎖押し出し／ドミノ消失）が発生し得た。
+   - 現行実装では、定型フォーマットで高精度な構造化正規表現（`EMAIL_ADDRESS`・`JP_PHONE`・`JP_MY_NUMBER`・`〒` 付き `JP_POSTAL_CODE`）を最優先層、それ以外（`JP_ADDRESS`・裸の 3 桁-4 桁 `JP_POSTAL_CODE`・`JP_DATE`・地元辞書・Presidio NER）を通常層として優先順位順に非重複採用する。これにより連鎖押し出しを構造的に遮断しつつ、地番付き住所や建物名・部屋番号を含む長い `Presidio LOCATION` を分断しない。
+   - `JP_ADDRESS`（47 都道府県 SSOT）と重複する `Presidio LOCATION` については、末尾が括弧・区切り記号・改行（`（最寄駅` 等）へはみ出す誤結合を除外する一方、都道府県部分を欠落させつつ建物名・部屋番号へ自然に続くスパンは開始位置を都道府県先頭まで前方拡張して双方を漏れなくマスクする。
+2. **表記ゆれ・改行跨ぎ誤結合抑止の SSOT 統一（[src/common.py](../src/common.py)）**:
+   - 各種 Unicode ハイフン（`HYPHEN_CHAR_CLASS`：波ダッシュ `〜`/`～` を除外し勤務時間等の誤検出を防止）および 47 都道府県完全列挙パターン（`JP_PREFECTURE_PATTERN`：`〒460-0008愛知県…` のようなスペースなし連結住所での直前数字巻き込みを防止）を `src/common.py` へ集約し、`anonymizer.py` と `rechecker.py` の双方から単一参照する。
+   - 電話番号（全角数字・Unicode ハイフン・括弧・国際表記 `+81`/`＋８１`・フリーダイヤル/ナビダイヤル）・郵便番号・マイナンバーの空白許容は、改行を含まない水平空白 `_HSPACE = r"[ \t\u3000]"` へ双方統一し、改行を跨ぐ数値列や `〒\n665-0035` 等の誤結合を抑止する。
+3. **同一文書内 `PERSON` の敬称付き再出現補完（`_extract_doc_person_stems` / `_propagate_doc_persons`）**:
+   - 同一文書内で確定済みの `PERSON` スパンから安全な語幹を抽出し、spaCy NER が文脈により見落とした敬称付き再出現箇所（`様` / `さん` / `氏` / `くん` / `ちゃん`）へ既存採用スパンと一切重複しない非破壊方式で補完する。
+   - 誤伝播防止のため、漢字始まり語幹限定（ひらがな愛称の途中語一致防止）、`〜本＋部長` の姓保護（`山本部長`→`山本`・`藤本部長`→`藤本`）・単独役職（`支店長`・`本部長`・`副部長` 等）の除外、曜日・一般語 1 文字ノイズ除外（`_NON_NAME_1CHAR_STEMS`）、および代表的 1 文字姓 27 種（`_COMMON_1CHAR_SURNAMES`）からの安全なフルネーム先頭 1 文字姓抽出を組み合わせている。
+   - `【確認済み】` 300 ファイル評価コーパス（`tests/eval_300_txt`）における v1.23→v1.24 実測にて、構造化 PII 再検査警告 5 種すべて **0 件**、実人名の敬称見落とし **96/116 件（82.8%）解消**・誤伝播 **0 件**・一般語 `同様` 全 100 件保持・建物名/部屋番号の露出退行 **0 件**を確認済み（なお、v1.23 で直前メール行と改行跨ぎ誤結合して `client.` を露出させていた 3 件［`EMP-064/072/100.txt`］では、`EMAIL_ADDRESS` 優先によりメール露出 3 件を解消したトレードオフとして、誤結合に巻き込まれていた出身高校名行 3 件［`県立西宮東高等学校` 1 件・`県立宝塚北高等学校` 2 件］が非マスク化している。学校名の一律マスクが必要な運用では地元辞書または学校名オプション辞書への登録を前提とする）。
