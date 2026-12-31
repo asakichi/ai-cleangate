@@ -14,6 +14,7 @@ from src.config import USB_AUDIT_EXPORT_DIRNAME
 from src.ui.helpers import (
     AUDIT_COLUMN_LABELS,
     format_audit_action_label,
+    format_audit_status_label,
     operator_kwargs,
     select_target_usb,
 )
@@ -144,7 +145,8 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
                     f"{exp_res.exported_count} 件を書き出しました："
                     f"{exp_res.csv_path.name} / {exp_res.report_path.name}"
                 )
-                st.caption(f"CSV SHA-256: {exp_res.csv_sha256}")
+                with st.expander("提出用ファイル確認値（SHA-256）を見る", expanded=False):
+                    st.code(exp_res.csv_sha256, language=None)
             except (ValueError, OSError) as exc:
                 st.error(f"監査ログの出力に失敗しました: {exc}")
 
@@ -162,6 +164,8 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
             "DISCARD",
             "DICT_ADD",
             "DICT_DELETE",
+            "DICT_CATEGORY_ADD",
+            "DICT_CATEGORY_DISABLE",
             "DICT_EXPORT",
             "DICT_IMPORT",
             "DICT_PACK_IMPORT",
@@ -185,7 +189,7 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
         format_func=format_audit_action_label,
         key="audit_log_action_filter",
     )
-    show_hashes = st.checkbox("技術用の識別値（SHA-256）も表示する", value=False, key="audit_show_hashes_chk")
+    show_tech = st.checkbox("技術情報（ユーザーID・詳細メモ・識別値）も表示する", value=False, key="audit_show_hashes_chk")
     logs = logger.fetch_recent(
         200,
         action=None if action_filter == "ALL" else action_filter,
@@ -194,6 +198,8 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
         df = pd.DataFrame(logs)
         if "action" in df.columns:
             df["action"] = df["action"].map(lambda v: format_audit_action_label(str(v or "")))
+        if "status" in df.columns:
+            df["status"] = df["status"].map(lambda v: format_audit_status_label(str(v or "")))
         for hash_col in ("input_sha256", "output_sha256", "dictionary_sha256"):
             if hash_col in df.columns:
                 df[hash_col] = df[hash_col].map(lambda v: str(v)[:12] if v else "")
@@ -208,10 +214,9 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
             "filename",
             "manual_edited",
             "recheck_warnings_count",
-            "note",
         )
-        hash_cols = ("operator_id", "input_sha256", "output_sha256", "dictionary_sha256")
-        wanted = base_cols + (hash_cols if show_hashes else ())
+        tech_cols = ("operator_id", "note", "input_sha256", "output_sha256", "dictionary_sha256")
+        wanted = base_cols + (tech_cols if show_tech else ())
         cols = [c for c in wanted if c in df.columns]
         disp_df = df[cols].rename(columns=AUDIT_COLUMN_LABELS)
         st.dataframe(disp_df, use_container_width=True, hide_index=True)

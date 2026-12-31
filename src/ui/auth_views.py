@@ -88,7 +88,7 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
 
         with tab_restore:
             st.caption(
-                "バックアップ用パスフレーズに加え、復元元バックアップ内に登録されている有効管理者の ID・PIN で本人確認を行います。"
+                "バックアップ用パスワードに加え、復元元バックアップ内に登録されている有効管理者の ID・PIN で本人確認を行います。"
             )
             usb_backups = discover_usb_bcp_backups()
             if not usb_backups:
@@ -108,7 +108,7 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
                 st.session_state.pop("_init_verified_bcp_path", None)
 
             with st.form("init_bcp_inspect_form", clear_on_submit=False):
-                insp_pass = st.text_input("バックアップ用パスフレーズ（事前確認）", type="password", autocomplete="off")
+                insp_pass = st.text_input("バックアップ用パスワード（事前確認）", type="password", autocomplete="off")
                 if st.form_submit_button("① バックアップの中身を確認する"):
                     insp_res = inspect_bcp_backup(picked_init_bcp, insp_pass)
                     st.session_state["init_bcp_inspect"] = insp_res
@@ -134,14 +134,10 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
 
             with st.form("init_bcp_restore_form", clear_on_submit=False):
                 if verified_init_pw:
-                    st.caption("✓ ①で確認済みのパスフレーズをそのまま使用できます（再入力は不要です）。")
-                    rst_pass_input = st.text_input(
-                        "バックアップ用パスフレーズ（確認済みのため空欄で可）",
-                        type="password",
-                        autocomplete="off",
-                    )
+                    st.caption("✓ ①で確認済みのパスワードを使用します。")
+                    rst_pass_input = ""
                 else:
-                    rst_pass_input = st.text_input("バックアップ用パスフレーズ（必須）", type="password", autocomplete="off")
+                    rst_pass_input = st.text_input("バックアップ用パスワード（必須）", type="password", autocomplete="off")
                 if admin_options:
                     rst_admin_id = st.selectbox(
                         "バックアップ内 管理者アカウント",
@@ -196,10 +192,7 @@ def render_login_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
 
         with st.container(border=True):
             st.markdown(
-                render_auth_hero(
-                    "ユーザーログイン",
-                    "ユーザーを選択し、PIN（4〜6桁の数字）を入力してください。",
-                ),
+                render_auth_hero("ユーザーログイン"),
                 unsafe_allow_html=True,
             )
             if lock_rem > 0:

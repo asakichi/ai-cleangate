@@ -9,6 +9,7 @@ from src.audit_log import AuditLogger
 from src.auth import AppSettings, AuthStore, AuthUser
 from src.clock_guard import ClockGuard, ClockStatus
 from src.network_status import NetworkStatus
+from src.ui.helpers import container_align_kwargs
 from src.ui.session import close_settings_dialog, dialog_kwargs, logout_and_lock
 from src.ui.settings_tabs.audit_tab import render_audit_log_tab
 from src.ui.settings_tabs.bcp_tab import render_bcp_backup_tab
@@ -16,7 +17,6 @@ from src.ui.settings_tabs.clock_tab import render_clock_settings_tab
 from src.ui.settings_tabs.dictionary_tab import render_dictionary_settings_tab
 from src.ui.settings_tabs.options_tab import render_admin_options_tab
 from src.ui.settings_tabs.users_tab import render_user_management_tab
-from src.ui_components import render_role_comparison_html
 
 
 @st.dialog("⚙️ 設定", **dialog_kwargs(close_settings_dialog))
@@ -80,23 +80,22 @@ def show_settings_dialog(
                 clock_blocked=not clock_status.ok,
             )
     else:
-        st.caption(
-            "一般ユーザー権限では「地元辞書」の語句編集のみ行えます。"
-            "ユーザー管理・動作設定・監査ログ・辞書持出・時刻校正・バックアップは管理者アカウントへ切り替えて操作してください。"
-        )
-        with st.expander("管理者との役割・権限の違いを見る", expanded=False):
-            st.markdown(render_role_comparison_html(highlight_role="operator"), unsafe_allow_html=True)
-        if st.button(
-            "ログアウトして管理者など別ユーザーへ切替",
-            key="settings_switch_account_btn",
-        ):
-            logout_and_lock(
-                logger,
-                action="LOGOUT",
-                note="settings_switch_account",
-                notice="ログアウトしました。管理者など別のユーザーを選択してログインしてください。",
-                full_app_rerun=True,
-            )
+        op_note_col, op_btn_col = st.columns([6.4, 3.6], vertical_alignment="center")
+        with op_note_col:
+            st.caption("一般ユーザーでは地元辞書の語句編集ができます。その他の設定は管理者へ切り替えてください。")
+        with op_btn_col:
+            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
+                if st.button(
+                    "管理者へ切替（ログアウト）",
+                    key="settings_switch_account_btn",
+                ):
+                    logout_and_lock(
+                        logger,
+                        action="LOGOUT",
+                        note="settings_switch_account",
+                        notice="ログアウトしました。管理者など別のユーザーを選択してログインしてください。",
+                        full_app_rerun=True,
+                    )
         st.divider()
         render_dictionary_settings_tab(
             anonymizer,

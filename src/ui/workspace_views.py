@@ -1,4 +1,4 @@
-"""AI CleanGate メイン業務画面（ドロップ初期画面・一覧・完了・ダウンロード準備）."""
+"""AI CleanGate メイン業務画面（USB ファイル選択・一覧確認・保存完了）."""
 
 from __future__ import annotations
 
@@ -18,18 +18,15 @@ from src.network_status import NetworkStatus
 from src.pipeline import (
     discard_pending_items,
     export_quarantined_to_usb_root,
-    finalize_and_collect_downloads,
     finalize_and_export_to_usb,
     item_needs_attention,
     list_error_files,
     load_item_draft,
 )
 from src.ui.helpers import (
-    UPLOAD_TYPES,
     USB_ALL_FOLDERS_KEY,
     USB_PICKER_MAX_FILES,
     apply_usb_range_selection,
-    build_download_payload,
     build_usb_folder_options,
     build_usb_picker_rows,
     container_align_kwargs,
@@ -37,7 +34,6 @@ from src.ui.helpers import (
     filter_usb_files_by_folder,
     item_status,
     operator_kwargs,
-    process_uploaded_files,
     process_usb_selected_files,
     select_target_usb,
     sort_items,
@@ -47,7 +43,6 @@ from src.ui.session import close_help_dialog, dialog_kwargs, logout_and_lock
 from src.ui_components import (
     render_clock_reminder_banner,
     render_complete_card,
-    render_drop_hero,
     render_file_row_label,
     render_minimal_brand,
     render_network_warning_banner,
@@ -60,14 +55,14 @@ def show_help_dialog() -> None:
     """全画面共通の平易なヘルプ・トラブル対処ガイド（WCAG 2.2 3.2.6 準拠）."""
     st.markdown("#### 基本の 3 ステップ")
     st.markdown(
-        "1. **ファイルを入れる**：USB メモリを挿してファイルを選ぶか、枠へドラッグ＆ドロップします。\n"
+        "1. **ファイルを選ぶ**：USB メモリを挿して、匿名化したいファイルを選びます。\n"
         "2. **要確認をチェック**：オレンジ色の「⚠️ 要確認」があるファイルだけ「確認・修正」を開き、赤枠に個人情報が残っていないか見比べます。\n"
         "3. **USB に保存して終了**：青い「USB に保存」ボタンを押して完了です。終わったら「終了してログアウト」を押してください。"
     )
     st.divider()
     with st.expander("USB メモリの挿し方・安全な抜き方"):
         st.markdown(
-            "- **取り込むとき**：USB メモリをパソコンに挿すと、「💾 USB メモリから選ぶ」タブにファイル一覧が表示されます（出ない場合は「USB を探す」または「USB を再読み込み」を押してください）。\n"
+            "- **取り込むとき**：USB メモリをパソコンに挿すと、画面にファイル一覧が表示されます（出ない場合は「USB を探す」または「USB を再読み込み」を押してください）。\n"
             "- **保存先**：USB メモリの中に自動で `安全化済み` フォルダが作られ、その中に保存されます。\n"
             "- **抜くとき**：保存完了後、ファイル管理画面の取り出しアイコン（⏏️）を押してから USB メモリを抜いてください。"
         )
@@ -307,8 +302,7 @@ def _render_usb_direct_picker(
             '<div class="cg-usb-empty-card">'
             '<div class="cg-usb-empty-title">💾 接続中の USB メモリ内には、未処理の対応ファイルが見つかりませんでした</div>'
             '<div class="cg-usb-empty-sub">'
-            "対応ファイル（Word / Excel / PDF / テキスト）を入れて「USB を再読み込み」を押すか、"
-            "パソコン内のファイルを使う場合は上の「💻 ドラッグ＆ドロップ / PC から選ぶ」タブへ切り替えてください。"
+            "対応ファイル（Word / Excel / PDF / テキスト）を入れた USB メモリを挿し、下の「USB を再読み込み」を押してください。"
             "</div>"
             "</div>",
             unsafe_allow_html=True,
@@ -321,8 +315,7 @@ def _render_usb_direct_picker(
             '<div class="cg-usb-empty-card">'
             '<div class="cg-usb-empty-title">💾 USB メモリをパソコンに挿してください</div>'
             '<div class="cg-usb-empty-sub">'
-            "USB メモリを挿してから下の「USB を探す」を押すと、フォルダごと・複数ファイルをまとめて選べます。<br>"
-            "パソコン内のファイルを使う場合は、上の「💻 ドラッグ＆ドロップ / PC から選ぶ」タブへ切り替えてください。"
+            "USB メモリを挿してから下の「USB を探す」を押すと、フォルダごと・複数ファイルをまとめて選べます。"
             "</div>"
             "</div>",
             unsafe_allow_html=True,
@@ -339,36 +332,15 @@ def _render_file_input_area(
     app_settings: AppSettings,
     *,
     key_prefix: str,
-    show_drop_hero: bool = True,
 ) -> None:
-    """1画面1入口のファイル取り込みタブ（USB メモリから選ぶ ／ ドラッグ＆ドロップ・PC から選ぶ）."""
-    tab_usb, tab_pc = st.tabs(["💾 USB メモリから選ぶ", "💻 ドラッグ＆ドロップ / PC から選ぶ"])
-    with tab_usb:
-        _render_usb_direct_picker(
-            anonymizer,
-            logger,
-            current_user,
-            app_settings,
-            key_prefix=key_prefix,
-        )
-    with tab_pc:
-        if show_drop_hero:
-            st.markdown(render_drop_hero(), unsafe_allow_html=True)
-        uploaded = st.file_uploader(
-            "ファイルを選択（Browse files ボタンから選べます）",
-            type=UPLOAD_TYPES,
-            accept_multiple_files=True,
-            key=f"{key_prefix}_dropzone_{st.session_state['uploader_nonce']}",
-            label_visibility="collapsed",
-        )
-        st.markdown(
-            '<div class="cg-ext-hint">'
-            "対応ファイル：Word（.docx）・Excel（.xlsx）・PDF（.pdf）・テキスト（.txt / .csv）"
-            "</div>",
-            unsafe_allow_html=True,
-        )
-        if uploaded:
-            process_uploaded_files(uploaded, anonymizer, logger, current_user, app_settings)
+    """オフライン専用機向け USB ファイル取り込みエリア."""
+    _render_usb_direct_picker(
+        anonymizer,
+        logger,
+        current_user,
+        app_settings,
+        key_prefix=key_prefix,
+    )
 
 
 def render_top_bar(
@@ -521,7 +493,6 @@ def render_initial_screen(
             current_user,
             app_settings,
             key_prefix="init",
-            show_drop_hero=True,
         )
 
 
@@ -660,32 +631,8 @@ def render_list_screen(
                 "</div>",
                 unsafe_allow_html=True,
             )
-            with st.container(**container_align_kwargs(horizontal_alignment="center")):
+            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
                 if st.button("USB を再検出", type="primary", key="rescan_usb_btn"):
-                    st.rerun()
-                if st.button(
-                    f"このPCにダウンロード（{len(ordered)}件）",
-                    key="fallback_download_btn",
-                ):
-                    try:
-                        with st.spinner("ダウンロード用のファイルを準備しています…"):
-                            files = finalize_and_collect_downloads(
-                                logger,
-                                local_dict_source=anonymizer.dictionary,
-                                **operator_kwargs(current_user),
-                            )
-                    except ClockAnomalyError as exc:
-                        st.error(str(exc))
-                        st.rerun()
-                        return
-                    dl_name, dl_bytes, mime = build_download_payload(files)
-                    st.session_state["download_clicked"] = False
-                    st.session_state["pending_download"] = {
-                        "name": dl_name,
-                        "bytes": dl_bytes,
-                        "mime": mime,
-                        "count": len(files),
-                    }
                     st.rerun()
 
         st.write("")
@@ -703,7 +650,6 @@ def render_list_screen(
                 current_user,
                 app_settings,
                 key_prefix="addmore",
-                show_drop_hero=False,
             )
 
         # 破壊的操作「やり直す」は「＋ファイルを追加」から空間分離し、2段階確認を必須化（One-Way Door 保護）
@@ -782,54 +728,3 @@ def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
                     st.success(f"{cnt} 件を {dest.name} へ書き出しました。")
                 except OSError as exc:
                     st.error(f"書き出しに失敗しました: {exc}")
-
-
-def _mark_download_clicked() -> None:
-    st.session_state["download_clicked"] = True
-
-
-def render_download_ready_screen(dl_info: dict[str, Any], logger: AuditLogger) -> None:
-    with st.container(border=True):
-        st.markdown(
-            render_complete_card(
-                exported_count=int(dl_info["count"]),
-                dest_label="ダウンロード準備完了",
-                title="準備できました",
-            ),
-            unsafe_allow_html=True,
-        )
-        with st.container(**container_align_kwargs(horizontal_alignment="center")):
-            st.download_button(
-                label=f"ファイルを保存する（{dl_info['name']}）",
-                data=dl_info["bytes"],
-                file_name=dl_info["name"],
-                mime=dl_info["mime"],
-                type="primary",
-                key="actual_download_btn",
-                on_click=_mark_download_clicked,
-            )
-        if not st.session_state.get("download_clicked", False):
-            st.markdown(
-                '<div class="cg-guide-warn" style="margin-top:12px;">'
-                "⚠️ 先に上の青い「ファイルを保存する」ボタンを押して、パソコンに保存してください。"
-                "</div>",
-                unsafe_allow_html=True,
-            )
-        else:
-            st.success("保存ボタンを押しました。パソコンの「ダウンロード」フォルダに保存されているか確認してください。")
-        st.write("")
-        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
-            if st.button(
-                "終了してログアウト（次のユーザーへ）",
-                key="dl_logout_btn",
-            ):
-                logout_and_lock(
-                    logger,
-                    action="LOGOUT",
-                    note="download_screen_lock",
-                    notice="作業を終了してログアウトしました。次のユーザーはログインしてください。",
-                )
-            if st.button("続けて別のファイルを処理する", key="next_after_dl_btn"):
-                st.session_state.pop("pending_download", None)
-                st.session_state["download_clicked"] = False
-                st.rerun()

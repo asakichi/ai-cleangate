@@ -312,7 +312,7 @@ def test_no_stretched_buttons_across_all_ui_screens() -> None:
                 if kw.arg == "width" and isinstance(kw.value, ast.Constant) and kw.value.value == "stretch":
                     stretched.append(f"{path.relative_to(root)}:{node.lineno} (width='stretch')")
 
-    assert total_buttons >= 40
+    assert total_buttons >= 35
     assert stretched == [], f"Stretched buttons found: {stretched}"
 
     # container_align_kwargs が現在の Streamlit シグネチャと整合し、旧シグネチャでも安全にフォールバックすること
@@ -347,6 +347,11 @@ def test_official_brand_logo_assets_and_rendering(tmp_path: Path) -> None:
 
     hero_html = render_auth_hero("ユーザーログイン", "PIN を入力してください。")
     assert app_icon_svg in hero_html
+    assert "cg-auth-sub" in hero_html
+
+    hero_no_sub = render_auth_hero("ユーザーログイン")
+    assert app_icon_svg in hero_no_sub
+    assert "cg-auth-sub" not in hero_no_sub
 
     root = Path(__file__).resolve().parent.parent
     desktop_raw = (root / "scripts" / "desktop" / "cleangate-ui.desktop").read_bytes()
@@ -667,7 +672,53 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     import_pos = ws_src.index("_usb_import_btn")
     assert reload_pos < select_vis_pos < clear_vis_pos < table_pos < import_pos
     assert "_usb_range_select_btn" in ws_src
-    assert 'st.tabs(["💾 USB メモリから選ぶ", "💻 ドラッグ＆ドロップ / PC から選ぶ"])' in ws_src
+    # UI 総点検 #1/#5: PC ダウンロード画面と PC ファイルアップロードタブが廃止され USB 専用であること
+    assert "render_download_ready_screen" not in ws_src
+    assert "fallback_download_btn" not in ws_src
+    assert "st.file_uploader(" not in ws_src
+    assert 'st.tabs(["💾 USB メモリから選ぶ"' not in ws_src
+
+    # UI 総点検 #8/#9/#11/#12: 監査結果日本語化・時計カード正常時簡素化・UI 用語統一を検証
+    from src.ui.helpers import format_audit_status_label
+    from src.ui_components import render_clock_status_card
+
+    assert format_audit_status_label("PASS") == "正常"
+    assert format_audit_status_label("WARN") == "注意"
+    assert format_audit_status_label("INFO") == "記録"
+    assert format_audit_status_label("BLOCKED") == "制限中"
+
+    ok_card = render_clock_status_card(
+        status_ok=True,
+        now_iso="2026-12-25T14:00:00+09:00",
+        trusted_latest_iso="2026-12-25T13:00:00+09:00",
+        last_check_iso="2026-12-20T09:00:00+09:00",
+        last_check_action="TIME_CHECK",
+        release_floor_text="2026-12-25T14:17:14+09:00",
+        helper_available=True,
+        helper_message="利用可能",
+    )
+    assert "2026年12月25日 14:00:00" in ok_card
+    assert "2026年12月20日 09:00:00" in ok_card
+    assert "+09:00" not in ok_card
+    assert "リリース下限日時" not in ok_card
+    assert "OS 時刻校正ヘルパー" not in ok_card
+
+    ng_card = render_clock_status_card(
+        status_ok=False,
+        now_iso="1970-01-01T09:00:00+09:00",
+        trusted_latest_iso="2026-12-25T13:00:00+09:00",
+        release_floor_text="2026-12-25T14:17:14+09:00",
+        helper_available=False,
+        helper_message="未設置",
+    )
+    assert "リリース下限日時" in ng_card
+    assert "OS 時刻校正ヘルパー" in ng_card
+
+    for ui_file in sorted((root / "src" / "ui").rglob("*.py")):
+        ui_txt = ui_file.read_text(encoding="utf-8")
+        assert "パスフレーズ" not in ui_txt, f"Unexpected 'パスフレーズ' in {ui_file}"
+        assert "エアギャップ" not in ui_txt, f"Forbidden term in {ui_file}"
+        assert "st.file_uploader(" not in ui_txt, f"Unexpected file_uploader in {ui_file}"
 
     launch_sh = root / "scripts" / "launch-cleangate-ui.sh"
     if launch_sh.is_file():

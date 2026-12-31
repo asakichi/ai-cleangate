@@ -78,6 +78,15 @@ AUDIT_ACTION_LABELS: dict[str, str] = {
     "CLOCK_ANOMALY": "時計の異常を検知",
 }
 
+AUDIT_STATUS_LABELS: dict[str, str] = {
+    "PASS": "正常",
+    "WARN": "注意",
+    "INFO": "記録",
+    "BLOCKED": "制限中",
+    "ERROR": "エラー",
+    "FAIL": "異常",
+}
+
 AUDIT_COLUMN_LABELS: dict[str, str] = {
     "id": "番号",
     "timestamp": "日時",
@@ -174,6 +183,12 @@ def build_dict_category_options(
 def format_audit_action_label(action: str) -> str:
     """監査ログの操作種別コードを平易な日本語へ変換する."""
     return AUDIT_ACTION_LABELS.get(action, action)
+
+
+def format_audit_status_label(status: str) -> str:
+    """監査ログの結果コードを平易な日本語へ変換する."""
+    cleaned = str(status or "").strip()
+    return AUDIT_STATUS_LABELS.get(cleaned, cleaned)
 
 
 def threshold_to_preset_key(threshold: float) -> str:

@@ -16,7 +16,7 @@ from src.ui.helpers import (
     normalize_pin_input,
     operator_kwargs,
 )
-from src.ui_components import ROLE_SUMMARY_CAPTION, render_role_comparison_html
+from src.ui_components import render_role_comparison_html
 
 
 def render_user_management_tab(
@@ -52,7 +52,6 @@ def render_user_management_tab(
         add_nonce = int(st.session_state.get("user_add_form_nonce", 0))
         with st.form(f"admin_add_user_form_{add_nonce}", clear_on_submit=False):
             st.markdown("**新規ユーザーの追加**")
-            st.caption(ROLE_SUMMARY_CAPTION)
             new_id = st.text_input("ユーザー ID（半角英数字・必須）", placeholder="例：emp001")
             new_name = st.text_input("氏名（必須）", placeholder="例：山田 太郎")
             new_role = st.selectbox(

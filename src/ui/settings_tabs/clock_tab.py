@@ -59,6 +59,11 @@ def render_clock_settings_tab(
         ),
         unsafe_allow_html=True,
     )
+    if clock_status.ok:
+        with st.expander("保守・技術詳細を見る", expanded=False):
+            st.caption(f"直前の信頼基準時刻：{clock_status.trusted_latest_iso or '記録なし'}")
+            st.caption(f"リリース下限日時：{floor_text}")
+            st.caption(f"OS 時刻校正ヘルパー：{helper_msg}")
 
     # 1. 定期点検（ズレなし確認 / 長期休業明け未来飛び解除）
     st.markdown("**① 定期時刻点検（ズレなし確認）**")
@@ -92,7 +97,7 @@ def render_clock_settings_tab(
                         )
                         st.session_state["last_activity_ts"] = time.time()
                         st.session_state["settings_focus_clock"] = True
-                        st.session_state["clock_flash_success"] = "時刻点検（TIME_CHECK）を監査ログへ記録しました。"
+                        st.session_state["clock_flash_success"] = "時計の点検を操作記録へ保存しました。"
                         st.rerun()
                     except (PermissionError, ValueError) as exc:
                         st.error(str(exc))
@@ -141,8 +146,8 @@ def render_clock_settings_tab(
     need_reason = requires_adjust_reason(preview_delta)
 
     st.caption(
-        f"校正プレビュー: {now_jst.isoformat(timespec='seconds')} → "
-        f"{target_dt.isoformat(timespec='seconds')}（差分目安: {format_delta_human(preview_delta)}）"
+        f"変更後の予定時刻：{now_jst.strftime('%Y年%m月%d日 %H:%M:%S')} → "
+        f"{target_dt.strftime('%Y年%m月%d日 %H:%M:%S')}（差分目安：{format_delta_human(preview_delta)}）"
     )
     if need_reason:
         st.warning(

@@ -42,7 +42,6 @@ def show_detail_dialog(
         return
 
     status = item_status(item)
-    conv_summary = str(item.get("conversion_summary") or "入力: UTF-8 / LF（変換なし）")
     st.markdown(
         f'<div class="cg-row-label" style="margin-bottom:6px;">'
         f'{render_status_badge(status)}'
@@ -147,7 +146,7 @@ def show_detail_dialog(
     else:
         st.markdown(
             f'<div class="cg-verdict-pass">{SVG_ICONS["check"]} '
-            '<span>自動チェック PASS（残存疑いなし）— 原文と見比べて問題なければ「✓ 確認OK（確定）」へ</span></div>',
+            '<span>自動チェック完了（残存疑いなし）— 原文と見比べて問題なければ「✓ 確認OK（確定）」へ</span></div>',
             unsafe_allow_html=True,
         )
 
@@ -160,14 +159,6 @@ def show_detail_dialog(
             key=f"confirm_warn_ok_{item_id}",
         )
 
-    with st.expander("隔離メモを添える・ファイル技術情報を見る（任意）"):
-        st.text_input(
-            "調査用メモ（隔離する場合に入力）",
-            key=f"qmemo_{item_id}",
-            placeholder="例：人名の検出漏れ / 誤変換あり",
-        )
-        st.caption(f"ファイル変換情報：{conv_summary}")
-
     confirm_q_key = f"confirm_quarantine_{item_id}"
     if st.session_state.get(confirm_q_key, False):
         st.markdown(
@@ -176,6 +167,11 @@ def show_detail_dialog(
             "隔離したファイルは USB の通常出力には含まれません（あとで「⚙️ 設定」から確認・書き出しできます）。"
             "</div>",
             unsafe_allow_html=True,
+        )
+        st.text_input(
+            "隔離メモ（任意）",
+            key=f"qmemo_{item_id}",
+            placeholder="例：人名の検出漏れ / 誤変換あり",
         )
         with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
             if st.button("やめる（元の画面に戻る）", type="primary", key=f"cancel_ng_{item_id}"):

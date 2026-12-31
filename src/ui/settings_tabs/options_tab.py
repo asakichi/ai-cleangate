@@ -13,7 +13,6 @@ from src.config import (
     IDLE_TIMEOUT_MIN_MINUTES,
     find_usb_mounts,
     format_app_version,
-    get_build_timestamp,
 )
 from src.network_status import NetworkStatus
 from src.pipeline import clear_error_files, export_quarantined_to_usb_root, list_error_files
@@ -46,18 +45,16 @@ def render_admin_options_tab(
     if clock_blocked:
         st.error("時刻異常を検知中のため、詳細オプションの変更は一時停止しています。")
 
-    st.markdown("**現在の通信状態**")
-    st.markdown(render_network_badge(net_status.is_isolated), unsafe_allow_html=True)
-    if net_status.is_isolated:
-        st.caption("インターネットおよび社内ネットワークから遮断された安全な状態です。")
-    else:
+    if not net_status.is_isolated:
+        st.markdown("**現在の通信状態**")
+        st.markdown(render_network_badge(False), unsafe_allow_html=True)
         detail_msg = " ／ ".join(net_status.reasons) if net_status.reasons else "通信可能なネットワークを検出しました"
         st.markdown(
             f'<div style="color:#DC2626;font-size:0.88rem;font-weight:700;margin-top:6px;">'
             f"外部と通信できる状態です（{html.escape(detail_msg)}）</div>",
             unsafe_allow_html=True,
         )
-    st.divider()
+        st.divider()
 
     _, opt_col, _ = st.columns(NARROW_FIELD_COLUMNS)
     with opt_col:
@@ -81,17 +78,6 @@ def render_admin_options_tab(
                 format_func=lambda k: preset_labels[k],
                 help="通常は「標準（おすすめ）」のままで問題ありません。",
             )
-            use_custom_threshold = st.checkbox(
-                "細かい数値で検出基準を指定する（上級者向け）",
-                value=False,
-            )
-            custom_threshold = st.slider(
-                "検出基準の数値（低いほど厳格・現在値）",
-                min_value=0.10,
-                max_value=0.95,
-                value=float(app_settings.score_threshold),
-                step=0.05,
-            )
             del_src = st.toggle(
                 "保存後、USB 内の元ファイルを自動削除する（既定：OFF）",
                 value=bool(app_settings.delete_usb_source),
@@ -102,9 +88,7 @@ def render_admin_options_tab(
                 type="primary",
                 disabled=clock_blocked,
             ):
-                final_threshold = (
-                    float(custom_threshold) if use_custom_threshold else preset_key_to_threshold(picked_preset)
-                )
+                final_threshold = preset_key_to_threshold(picked_preset)
                 try:
                     logger.assert_clock_safe(**operator_kwargs(current_user))
                     saved = auth_store.update_settings(
@@ -169,4 +153,4 @@ def render_admin_options_tab(
         st.caption("隔離されたファイルはありません。")
 
     st.divider()
-    st.caption(f"{format_app_version()} ｜ Built At: {get_build_timestamp()} ｜ Output: UTF-8 (LF)")
+    st.caption(format_app_version())

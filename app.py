@@ -39,7 +39,6 @@ from src.ui.workspace_views import (
     render_clock_blocked_screen,
     render_clock_reminder_bar,
     render_complete_screen,
-    render_download_ready_screen,
     render_initial_screen,
     render_list_screen,
     render_top_bar,
@@ -156,13 +155,10 @@ def main() -> None:
 
     # 6. 状態別メイン画面ルーティング
     completed_info = st.session_state.get("completed_info")
-    pending_download = st.session_state.get("pending_download")
     if pending_items:
         render_list_screen(pending_items, anonymizer, logger, current_user, app_settings)
     elif completed_info:
         render_complete_screen(completed_info, logger)
-    elif pending_download:
-        render_download_ready_screen(pending_download, logger)
     else:
         render_initial_screen(anonymizer, logger, current_user, app_settings)
 

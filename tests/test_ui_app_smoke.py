@@ -77,7 +77,7 @@ usb_root = Path(os.environ["CLEANGATE_USB_ROOT"])
 (usb_root / "日報" / "day_01.txt").write_text("テスト本文3です。\n", encoding="utf-8")
 at.run(timeout=60)
 assert not at.exception, f"USB picker render failed: {at.exception}"
-assert len(at.tabs) >= 2
+assert len(at.tabs) == 0
 assert at.button(key="init_usb_reload_btn") is not None
 assert at.button(key="init_usb_select_visible_btn") is not None
 assert at.button(key="init_usb_select_visible_btn").label == "すべて選択（3件）"
@@ -163,6 +163,12 @@ _click_by_label(at, "種類を追加")
 at.run(timeout=60)
 assert not at.exception
 assert "病名・疾患名" in list(at.selectbox(key="dict_add_cat_0").options)
+# 監査ログの絞り込み一覧に新規辞書種類操作が含まれていること
+audit_filter_sb = at.selectbox(key="audit_log_action_filter")
+assert "辞書の種類を追加" in list(audit_filter_sb.options)
+assert "辞書の種類を無効化" in list(audit_filter_sb.options)
+# 詳細オプションタブから細かい数値スライダーが削除され 3 段階プリセットへ一本化されていること
+assert not any("細かい数値で検出基準を指定" in cb.label for cb in at.checkbox)
 assert any(ta.label == "確認メモ（任意）" for ta in at.text_area)
 assert not any(b.key in {"clock_adj_hour_up", "clock_adj_min_up"} for b in at.button)
 

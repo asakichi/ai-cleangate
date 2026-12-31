@@ -37,9 +37,7 @@ from src.ui.helpers import (
     normalize_pin_input,
     operator_kwargs,
     render_chips,
-    sanitize_uploaded_filename,
     select_target_usb,
-    stage_uploaded_payloads,
 )
 from src.ui_components import render_sensitive_export_warning
 
@@ -145,7 +143,7 @@ def _render_dict_pack_import_section(
 ) -> None:
     """管理者専用：更新辞書 USB（月額／オプション）ワンクリック安全マージ."""
     with st.expander("📥 更新辞書 USB パックをワンクリック安全マージ（署名 .sha256 必須）"):
-        st.caption("※お客様育成語句（user_custom）や誤検出除外（無効化）設定は一切上書き・復活させません。")
+        st.caption("※この端末で追加登録した語句や除外設定は、一切上書き・復活させません。")
         detected_packs = discover_usb_dictionary_packs()
         if detected_packs:
             pack_map = {str(p.path): p for p in detected_packs}
@@ -180,39 +178,8 @@ def _render_dict_pack_import_section(
                     st.error(str(exc))
         else:
             st.caption("USB 内に署名付き更新辞書パック（.json ＋ .json.sha256）は検出されませんでした。")
-
-        st.markdown("**またはファイルを選択して取込（.json ＋ .sha256 必須）**")
-        up_pack = st.file_uploader("更新辞書パック (.json)", type=["json"], key="dict_pack_file_up")
-        up_sha = st.file_uploader("署名チェックサム (.sha256)", type=["sha256", "txt"], key="dict_pack_sha_up")
-        if st.button(
-            "アップロードした更新辞書パックを取り込む",
-            disabled=clock_blocked or (up_pack is None) or (up_sha is None),
-            key="dict_pack_upload_btn",
-        ):
-            assert up_pack is not None and up_sha is not None
-            safe_pack_name = sanitize_uploaded_filename(up_pack.name, "update_pack.json")
-            with stage_uploaded_payloads(
-                [
-                    (safe_pack_name, up_pack.getvalue()),
-                    (f"{safe_pack_name}.sha256", up_sha.getvalue()),
-                ],
-                prefix="cleangate_pack_up_",
-            ) as staged_paths:
-                try:
-                    imp_res = import_signed_dictionary_pack(
-                        anonymizer.dictionary,
-                        staged_paths[0],
-                        logger,
-                        auth_store=auth_store,
-                        **operator_kwargs(current_user),
-                    )
-                    if imp_res.ok:
-                        st.session_state["dict_flash_success"] = imp_res.message
-                        st.rerun()
-                    else:
-                        st.error(imp_res.message)
-                except (PermissionError, ClockAnomalyError) as exc:
-                    st.error(str(exc))
+        if st.button("🔄 USB を再読み込み", key="dict_pack_usb_reload_btn"):
+            st.rerun()
 
 
 def _render_dict_custom_import_section(
@@ -234,7 +201,7 @@ def _render_dict_custom_import_section(
                     format_func=lambda p: f"{p.parent.name}/{p.name}",
                 )
                 custom_pass = st.text_input(
-                    "暗号化ファイル（.cgdict）の復号パスフレーズ（.json / .csv は空欄で可）",
+                    "暗号化ファイル（.cgdict）の復号パスワード（.json / .csv は空欄で可）",
                     type="password",
                     autocomplete="off",
                 )
@@ -261,38 +228,8 @@ def _render_dict_custom_import_section(
                     st.error(str(exc))
         else:
             st.caption("USB 内に辞書ファイル（.json / .csv / .cgdict）は検出されませんでした。")
-
-        up_custom = st.file_uploader(
-            "またはファイルを選択（.json / .csv）",
-            type=["json", "csv"],
-            key="dict_custom_file_up",
-        )
-        if st.button(
-            "選択したファイルをマージ取込",
-            disabled=clock_blocked or (up_custom is None),
-            key="dict_custom_up_btn",
-        ):
-            assert up_custom is not None
-            safe_name = sanitize_uploaded_filename(up_custom.name, "custom_dict.json")
-            with stage_uploaded_payloads(
-                [(safe_name, up_custom.getvalue())],
-                prefix="cleangate_custom_up_",
-            ) as staged_paths:
-                try:
-                    res = import_custom_dictionary_file(
-                        anonymizer.dictionary,
-                        staged_paths[0],
-                        logger,
-                        auth_store=auth_store,
-                        **operator_kwargs(current_user),
-                    )
-                    if res.ok:
-                        st.session_state["dict_flash_success"] = res.message
-                        st.rerun()
-                    else:
-                        st.error(res.message)
-                except (PermissionError, ClockAnomalyError) as exc:
-                    st.error(str(exc))
+        if st.button("🔄 USB を再読み込み", key="dict_custom_usb_reload_btn"):
+            st.rerun()
 
         packs = anonymizer.dictionary.list_packs()
         if packs:

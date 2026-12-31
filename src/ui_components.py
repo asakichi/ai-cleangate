@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from functools import lru_cache
 import html
 from pathlib import Path
@@ -445,13 +446,14 @@ def render_minimal_brand(
     )
 
 
-def render_auth_hero(title: str, subtitle: str) -> str:
+def render_auth_hero(title: str, subtitle: str = "") -> str:
     """入口認証・初期管理者セットアップ画面のヘッダ（公式アプリアイコン使用）."""
+    sub_html = f'<div class="cg-auth-sub">{html.escape(subtitle)}</div>' if subtitle else ""
     return (
         '<div class="cg-auth-hero">'
         f'<div class="cg-auth-icon">{load_brand_app_icon_svg()}</div>'
         f'<div class="cg-auth-title">{html.escape(title)}</div>'
-        f'<div class="cg-auth-sub">{html.escape(subtitle)}</div>'
+        f"{sub_html}"
         "</div>"
     )
 
@@ -678,6 +680,18 @@ def render_clock_reminder_banner(
     )
 
 
+def _format_jst_human(iso_str: str) -> str:
+    """ISO 8601 文字列を平易な日本語日時（YYYY年MM月DD日 HH:MM:SS）へ整形する."""
+    raw = str(iso_str or "").strip()
+    if not raw:
+        return ""
+    try:
+        dt = datetime.fromisoformat(raw)
+        return dt.strftime("%Y年%m月%d日 %H:%M:%S")
+    except ValueError:
+        return raw
+
+
 def render_clock_status_card(
     *,
     status_ok: bool,
@@ -689,31 +703,42 @@ def render_clock_status_card(
     helper_available: bool = False,
     helper_message: str = "",
 ) -> str:
-    """設定モーダル「時刻点検・校正」タブ用の状態サマリーカード."""
+    """設定モーダル「時計の点検・合わせ」タブ用の状態サマリーカード.
+
+    正常時は平易な 3 行（状態・現在時刻・最終点検日）のみを表示し、
+    異常時のみ診断に必要な技術詳細（基準時刻・リリース下限・OS校正ヘルパー）を展開表示する。
+    """
     cls = "cg-clock-card" if status_ok else "cg-clock-card is-anomaly"
     verdict = (
         '<span style="color:#047857;font-weight:800;">● 正常（ブロックなし）</span>'
         if status_ok
         else '<span style="color:#DC2626;font-weight:800;">⚠️ 時刻異常検知中（業務処理一時停止）</span>'
     )
-    ref_display = html.escape(trusted_latest_iso) if trusted_latest_iso else "記録なし"
+    now_display = html.escape(_format_jst_human(now_iso))
     if last_check_iso:
-        act_label = "時刻校正" if last_check_action == "TIME_ADJUST" else "定期点検"
-        last_chk_display = f"{html.escape(last_check_iso)}（{act_label}）"
+        act_label = "時刻合わせ" if last_check_action == "TIME_ADJUST" else "定期点検"
+        last_chk_display = f"{html.escape(_format_jst_human(last_check_iso))}（{act_label}）"
     else:
         last_chk_display = "未実施（初回点検をおすすめします）"
-    floor_display = html.escape(release_floor_text) if release_floor_text else "参照対象なし"
-    helper_color = "#047857" if helper_available else "#B45309"
+
+    tech_html = ""
+    if not status_ok:
+        ref_display = html.escape(_format_jst_human(trusted_latest_iso)) if trusted_latest_iso else "記録なし"
+        floor_display = html.escape(release_floor_text) if release_floor_text else "参照対象なし"
+        helper_color = "#047857" if helper_available else "#B45309"
+        tech_html = (
+            f"<div><strong>直前の信頼基準時刻：</strong>{ref_display}</div>"
+            f"<div><strong>リリース下限日時：</strong>{floor_display}</div>"
+            f'<div style="color:{helper_color};font-size:0.82rem;margin-top:4px;">'
+            f"<strong>OS 時刻校正ヘルパー：</strong>{html.escape(helper_message)}</div>"
+        )
 
     return (
         f'<div class="{cls}">'
-        f"<div><strong>判定状態：</strong>{verdict}</div>"
-        f"<div><strong>現在の端末時刻（JST）：</strong><code>{html.escape(now_iso)}</code></div>"
-        f"<div><strong>直前の信頼基準時刻：</strong><code>{ref_display}</code></div>"
-        f"<div><strong>最終点検・校正日時：</strong>{last_chk_display}</div>"
-        f"<div><strong>リリース下限日時：</strong>{floor_display}</div>"
-        f'<div style="color:{helper_color};font-size:0.82rem;margin-top:4px;">'
-        f"<strong>OS 時刻校正ヘルパー：</strong>{html.escape(helper_message)}</div>"
+        f"<div><strong>時計の状態：</strong>{verdict}</div>"
+        f"<div><strong>現在の端末時刻：</strong>{now_display}</div>"
+        f"<div><strong>最終点検・合わせ日時：</strong>{last_chk_display}</div>"
+        f"{tech_html}"
         "</div>"
     )
 

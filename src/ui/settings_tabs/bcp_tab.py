@@ -45,9 +45,9 @@ def render_bcp_backup_tab(
 
     st.markdown(
         render_sensitive_export_warning(
-            "バックアップ用パスフレーズ厳重保管のお願い",
-            f"バックアップはパスフレーズ（{MIN_PASSPHRASE_LENGTH}文字以上）で暗号化されます。"
-            "パスフレーズを紛失すると一切復元できないため、USB 媒体とは別に金庫等でオフライン保管してください。",
+            "バックアップ用パスワード厳重保管のお願い",
+            f"バックアップはパスワード（{MIN_PASSPHRASE_LENGTH}文字以上）で暗号化されます。"
+            "パスワードを紛失すると一切復元できないため、USB 媒体とは別に金庫等でオフライン保管してください。",
         ),
         unsafe_allow_html=True,
     )
@@ -161,12 +161,8 @@ def render_bcp_backup_tab(
 
         with st.form("admin_bcp_restore_form", clear_on_submit=False):
             if verified_pw:
-                st.caption("✓ ①で確認済みのパスワードをそのまま使用できます（再入力は不要です）。")
-                rst_pass_input = st.text_input(
-                    "復号パスワード（確認済みのため空欄で可）",
-                    type="password",
-                    autocomplete="off",
-                )
+                st.caption("✓ ①で確認済みのパスワードを使用します。")
+                rst_pass_input = ""
             else:
                 rst_pass_input = st.text_input("復号パスワード（必須）", type="password", autocomplete="off")
             rst_pin = st.text_input(
