@@ -1,9 +1,6 @@
 # 個人情報・端末識別情報を含む実機生ログ（GitHub流出防止）
 docs/iiyama-note-PC_PC情報.txt
 
-# 隠し機能フラグ（契約端末のみ個別配置・標準配布物へ混入禁止）
-config/.custom_dict_categories
-
 # 秘密情報・環境変数
 .env
 .env.*

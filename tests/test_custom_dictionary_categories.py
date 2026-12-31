@@ -71,10 +71,33 @@ def test_hidden_flag_double_guard_conditions(tmp_path: Path) -> None:
     )
     assert load_custom_dict_categories_feature(flag_file) == (True, CUSTOM_DICT_CATEGORIES_DEFAULT_MAX)
 
-    # 7. リポジトリ・標準配布物にフラグファイルが存在せず .gitignore で保護されていること
-    assert not CUSTOM_DICT_CATEGORIES_FLAG_PATH.exists()
-    gitignore_text = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
-    assert "config/.custom_dict_categories" in gitignore_text
+    # 7. 開発リポジトリでの管理状態および cleangate-install.sh のオプション制御を検証
+    if (PROJECT_ROOT / ".git").exists():
+        assert CUSTOM_DICT_CATEGORIES_FLAG_PATH.is_file()
+        raw_cfg = CUSTOM_DICT_CATEGORIES_FLAG_PATH.read_bytes()
+        assert not raw_cfg.startswith(b"\xef\xbb\xbf")
+        assert b"\r\n" not in raw_cfg
+        assert load_custom_dict_categories_feature(CUSTOM_DICT_CATEGORIES_FLAG_PATH) == (
+            True,
+            CUSTOM_DICT_CATEGORIES_DEFAULT_MAX,
+        )
+        gitignore_text = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
+        assert "config/.custom_dict_categories" not in gitignore_text
+
+        bundle_text = (PROJECT_ROOT / "scripts" / "cleangate-bundle.ps1").read_text(encoding="utf-8-sig")
+        assert '"config/.custom_dict_categories"' in bundle_text
+        assert '"tests/test_custom_dictionary_categories.py"' in bundle_text
+
+    install_sh = PROJECT_ROOT / "cleangate-install.sh"
+    assert install_sh.is_file()
+    raw_sh = install_sh.read_bytes()
+    assert not raw_sh.startswith(b"\xef\xbb\xbf"), "cleangate-install.sh must not have UTF-8 BOM"
+    assert b"\r\n" not in raw_sh, "cleangate-install.sh must use LF line endings"
+    sh_text = raw_sh.decode("utf-8")
+    assert 'CUSTOM_CATEGORIES_MODE="keep"' in sh_text
+    assert "--with-custom-categories" in sh_text
+    assert "--without-custom-categories" in sh_text
+    assert 'CUSTOM_CAT_DST="$APP_DIR/config/.custom_dict_categories"' in sh_text
 
 
 def test_custom_categories_admin_guard_lifecycle_and_anonymize(tmp_path: Path) -> None:

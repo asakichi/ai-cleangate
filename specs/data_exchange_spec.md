@@ -95,7 +95,7 @@ Ubuntu 内のローカル作業ディレクトリ（例：`~/ai-cleangate/DATA/`
    # 変更をコミットした状態で実行（pwsh 7.x 優先・PowerShell 5.1 フォールバック。接続中 USB 自動検出、-WithBenchmarks 指定可）
    .\cleangate-bundle.bat
    ```
-   標準ホワイトリスト（44 項目／`-WithBenchmarks` 指定時 49 項目）をアーカイブ化し、USB の `UPDATE/` フォルダへ以下の 4 ファイルが出力される：
+   標準ホワイトリスト（46 項目／`-WithBenchmarks` 指定時 51 項目）をアーカイブ化し、USB の `UPDATE/` フォルダへ以下の 4 ファイルが出力される：
    - `cleangate-release.tar.gz`（ホワイトリスト配布本体）
    - `cleangate-release.tar.gz.sha256`（改ざん・破損検知用 SHA-256）
    - `cleangate-install.sh`（初回導入・初回移行時に USB から直接実行するための最新インストーラ）

@@ -4,13 +4,48 @@
 #   通常更新: bash ~/ai-cleangate/cleangate-install.sh
 #   初回移行: bash /run/media/$USER/<USB名>/UPDATE/cleangate-install.sh
 #   明示指定: bash ~/ai-cleangate/cleangate-install.sh /path/to/cleangate-release.tar.gz
+#   オプション:
+#     --with-custom-categories     カスタム辞書カテゴリ機能を有効化して配置する
+#     --without-custom-categories  カスタム辞書カテゴリ機能を無効化する（既存設定を削除）
 
 set -euo pipefail
 
 APP_DIR="$HOME/ai-cleangate"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ARCHIVE_NAME="cleangate-release.tar.gz"
-ARCHIVE_PATH="${1:-}"
+ARCHIVE_PATH=""
+CUSTOM_CATEGORIES_MODE="keep"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --with-custom-categories)
+      CUSTOM_CATEGORIES_MODE="enable"
+      shift
+      ;;
+    --without-custom-categories)
+      CUSTOM_CATEGORIES_MODE="disable"
+      shift
+      ;;
+    -h|--help)
+      echo "Usage: bash cleangate-install.sh [OPTIONS] [/path/to/cleangate-release.tar.gz]"
+      echo "  --with-custom-categories     カスタム辞書カテゴリ設定を配置して有効化（既定：新規配置なし）"
+      echo "  --without-custom-categories  既存のカスタム辞書カテゴリ設定を削除して無効化"
+      exit 0
+      ;;
+    --*)
+      echo "[ERROR] 不明なオプションです: $1" >&2
+      exit 1
+      ;;
+    *)
+      if [ -n "$ARCHIVE_PATH" ]; then
+        echo "[ERROR] アーカイブパスは 1 つだけ指定してください: $1" >&2
+        exit 1
+      fi
+      ARCHIVE_PATH="$1"
+      shift
+      ;;
+  esac
+done
 
 # 1. 配布アーカイブの検出（引数 → 同ディレクトリ → USB 自動探索）
 if [ -n "$ARCHIVE_PATH" ]; then
@@ -133,6 +168,30 @@ if [ -f "$STAGE_DIR/config/plan_policy.json" ]; then
   else
     cp "$STAGE_DIR/config/plan_policy.json" "$APP_DIR/config/plan_policy.json"
     echo "      初期保持ポリシー $APP_DIR/config/plan_policy.json を配置しました。"
+  fi
+fi
+
+# カスタム辞書カテゴリ設定（オプション：デフォルト新規配置なし・契約端末の既存設定は更新時保持）
+CUSTOM_CAT_SRC="$STAGE_DIR/config/.custom_dict_categories"
+CUSTOM_CAT_DST="$APP_DIR/config/.custom_dict_categories"
+if [ "$CUSTOM_CATEGORIES_MODE" = "enable" ]; then
+  if [ -f "$CUSTOM_CAT_SRC" ]; then
+    cp "$CUSTOM_CAT_SRC" "$CUSTOM_CAT_DST"
+    echo "      オプション設定 $CUSTOM_CAT_DST を配置しました（有効化）。"
+  else
+    echo "[ERROR] アーカイブ内に config/.custom_dict_categories が見つかりません。" >&2
+    exit 1
+  fi
+elif [ "$CUSTOM_CATEGORIES_MODE" = "disable" ]; then
+  if [ -f "$CUSTOM_CAT_DST" ]; then
+    rm -f "$CUSTOM_CAT_DST"
+    echo "      オプション設定 $CUSTOM_CAT_DST を削除しました（無効化）。"
+  else
+    echo "      オプション設定 $CUSTOM_CAT_DST は未配置のため変更なし。"
+  fi
+else
+  if [ -f "$CUSTOM_CAT_DST" ]; then
+    echo "      既存のオプション設定 $CUSTOM_CAT_DST を保持しました。"
   fi
 fi
 
