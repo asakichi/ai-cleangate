@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
 import re
 
-APP_VERSION = "1.13"
-APP_BUILD_NUMBER = "2026123106"
-BUILD_TIMESTAMP = "2026-12-31 19:00 JST"
+APP_VERSION = "1.14"
+APP_BUILD_NUMBER = "2026123107"
+BUILD_TIMESTAMP = "2026-12-31 19:18 JST"
 _BUILD_AT_LINE_RE = re.compile(r"^\s*Built\s+At\s*:\s*(.+?)\s*$", re.IGNORECASE)
 _BUILD_NO_LINE_RE = re.compile(r"^\s*Build\s+No\s*:\s*([0-9]{10})\s*$", re.IGNORECASE)
 
@@ -24,6 +25,12 @@ LOCAL_DICT_PATH = PROJECT_ROOT / "config" / "local_dictionary.json"
 
 # プラン別監査ログ保持ポリシー設定（納品時固定・UI 変更不可）
 PLAN_POLICY_PATH = PROJECT_ROOT / "config" / "plan_policy.json"
+
+# 隠し機能フラグ：管理者向けカスタム辞書カテゴリ管理
+# （ファイル存在 ＋ JSON 内 "allow_custom_dictionary_categories": true の二重条件で有効化）
+CUSTOM_DICT_CATEGORIES_FLAG_PATH = PROJECT_ROOT / "config" / ".custom_dict_categories"
+CUSTOM_DICT_CATEGORIES_DEFAULT_MAX = 12
+CUSTOM_DICT_CATEGORIES_HARD_MAX = 50
 
 # 対応拡張子（MVP 段階）
 SUPPORTED_EXTENSIONS = {".txt", ".csv", ".docx", ".xlsx", ".pdf"}
@@ -157,6 +164,46 @@ def get_build_number(release_info_path: Path = LOCAL_RELEASE_INFO_PATH) -> str:
 def format_app_version(release_info_path: Path = LOCAL_RELEASE_INFO_PATH) -> str:
     """アプリケーションのバージョン＋ビルド番号表記（例: Version 1.01 (Build 2026122701)）を返す."""
     return f"Version {APP_VERSION} (Build {get_build_number(release_info_path)})"
+
+
+def resolve_custom_dict_categories_flag_path() -> Path:
+    """カスタム辞書カテゴリ隠し機能フラグファイルのパスを返す（環境変数上書き対応）."""
+    override = os.environ.get("CLEANGATE_CUSTOM_CATEGORIES_FLAG_PATH", "").strip()
+    if override:
+        return Path(override)
+    return CUSTOM_DICT_CATEGORIES_FLAG_PATH
+
+
+def load_custom_dict_categories_feature(
+    flag_path: Path | None = None,
+) -> tuple[bool, int]:
+    """カスタム辞書カテゴリ管理の有効状態と追加上限数を返す.
+
+    以下の二重条件を両方満たす場合のみ True を返す（それ以外は安全側 False）:
+      1. 対象フラグファイル（既定: config/.custom_dict_categories）が存在すること
+      2. ファイル内容が JSON オブジェクトであり、
+         "allow_custom_dictionary_categories" が厳密に boolean True であること
+    """
+    path = Path(flag_path) if flag_path is not None else resolve_custom_dict_categories_flag_path()
+    if not path.is_file():
+        return False, CUSTOM_DICT_CATEGORIES_DEFAULT_MAX
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False, CUSTOM_DICT_CATEGORIES_DEFAULT_MAX
+    if not isinstance(raw, dict):
+        return False, CUSTOM_DICT_CATEGORIES_DEFAULT_MAX
+    if raw.get("allow_custom_dictionary_categories") is not True:
+        return False, CUSTOM_DICT_CATEGORIES_DEFAULT_MAX
+
+    max_val = raw.get("max_categories", CUSTOM_DICT_CATEGORIES_DEFAULT_MAX)
+    if (
+        isinstance(max_val, bool)
+        or not isinstance(max_val, int)
+        or not (1 <= max_val <= CUSTOM_DICT_CATEGORIES_HARD_MAX)
+    ):
+        max_val = CUSTOM_DICT_CATEGORIES_DEFAULT_MAX
+    return True, max_val
 
 
 def ensure_data_dirs() -> None:

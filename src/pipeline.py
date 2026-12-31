@@ -11,6 +11,7 @@ from typing import Any
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger, ClockAnomalyError
+from src.auth import AuthStore, has_permission
 from src.common import (
     OperatorContext,
     compute_bytes_sha256,
@@ -29,8 +30,9 @@ from src.config import (
     USB_ERROR_DIRNAME,
     USB_OUTPUT_DIRNAME,
     DataPaths,
+    load_custom_dict_categories_feature,
 )
-from src.dictionary import LocalDictionary
+from src.dictionary import CustomDictionaryCategory, LocalDictionary
 from src.loaders import extract_text_with_info, write_utf8_lf
 from src.rechecker import RecheckWarning, recheck_anonymized_text
 
@@ -1124,6 +1126,131 @@ def enable_dictionary_term_with_audit(
             status="INFO",
             dictionary_sha256=dictionary.dictionary_sha256,
             note=f"category={category}; count=1; reactivated=1; dictionary_sha256={dictionary.dictionary_sha256}",
+            operator=op,
+        )
+    return enabled
+
+
+def _assert_custom_category_admin(
+    op: OperatorContext,
+    *,
+    auth_store: AuthStore | None = None,
+    flag_path: Path | None = None,
+) -> int:
+    """隠しフラグ（ファイル存在＋JSON フラグ true）と管理者権限を二重検証し上限数を返す."""
+    enabled, max_categories = load_custom_dict_categories_feature(flag_path)
+    if not enabled:
+        raise PermissionError("この端末では辞書の種類追加機能は有効化されていません。")
+    if not has_permission(op.operator_role, "manage_settings"):
+        raise PermissionError("辞書の種類管理は管理者のみ実行できます。")
+    if auth_store is not None:
+        user = auth_store.get_user(op.operator_id)
+        if user is None or not user.is_active or not has_permission(user.role, "manage_settings"):
+            raise PermissionError("辞書の種類管理は有効な管理者アカウントのみ実行できます。")
+    return max_categories
+
+
+def add_dictionary_category_with_audit(
+    dictionary: LocalDictionary,
+    display_label: str,
+    logger: AuditLogger,
+    *,
+    category_key: str = "",
+    short_label: str = "",
+    auth_store: AuthStore | None = None,
+    flag_path: Path | None = None,
+    operator: OperatorContext | None = None,
+    operator_id: str = "SYSTEM",
+    operator_name: str = "システム",
+    operator_role: str = "system",
+) -> CustomDictionaryCategory:
+    """隠し設定有効時かつ管理者のみ、カスタム辞書カテゴリを追加し DICT_CATEGORY_ADD を記録する."""
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
+    )
+    max_categories = _assert_custom_category_admin(op, auth_store=auth_store, flag_path=flag_path)
+    logger.assert_clock_safe(operator=op)
+    created = dictionary.add_custom_category(
+        display_label,
+        category_key=category_key,
+        short_label=short_label,
+        created_by=op.operator_id,
+        max_categories=max_categories,
+    )
+    logger.log_event(
+        action="DICT_CATEGORY_ADD",
+        status="INFO",
+        dictionary_sha256=dictionary.dictionary_sha256,
+        note=f"category_key={created.category_key}",
+        operator=op,
+    )
+    return created
+
+
+def disable_dictionary_category_with_audit(
+    dictionary: LocalDictionary,
+    category_key: str,
+    logger: AuditLogger,
+    *,
+    auth_store: AuthStore | None = None,
+    flag_path: Path | None = None,
+    operator: OperatorContext | None = None,
+    operator_id: str = "SYSTEM",
+    operator_name: str = "システム",
+    operator_role: str = "system",
+) -> bool:
+    """隠し設定有効時かつ管理者のみ、カスタム辞書カテゴリを論理無効化し DICT_CATEGORY_DISABLE を記録する."""
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
+    )
+    _assert_custom_category_admin(op, auth_store=auth_store, flag_path=flag_path)
+    logger.assert_clock_safe(operator=op)
+    disabled = dictionary.disable_custom_category(category_key)
+    if disabled:
+        logger.log_event(
+            action="DICT_CATEGORY_DISABLE",
+            status="INFO",
+            dictionary_sha256=dictionary.dictionary_sha256,
+            note=f"category_key={str(category_key).strip().upper()}",
+            operator=op,
+        )
+    return disabled
+
+
+def enable_dictionary_category_with_audit(
+    dictionary: LocalDictionary,
+    category_key: str,
+    logger: AuditLogger,
+    *,
+    auth_store: AuthStore | None = None,
+    flag_path: Path | None = None,
+    operator: OperatorContext | None = None,
+    operator_id: str = "SYSTEM",
+    operator_name: str = "システム",
+    operator_role: str = "system",
+) -> bool:
+    """隠し設定有効時かつ管理者のみ、無効化済みカスタム辞書カテゴリを再有効化し監査ログを記録する."""
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
+    )
+    max_categories = _assert_custom_category_admin(op, auth_store=auth_store, flag_path=flag_path)
+    logger.assert_clock_safe(operator=op)
+    enabled = dictionary.enable_custom_category(category_key, max_categories=max_categories)
+    if enabled:
+        logger.log_event(
+            action="DICT_CATEGORY_ADD",
+            status="INFO",
+            dictionary_sha256=dictionary.dictionary_sha256,
+            note=f"category_key={str(category_key).strip().upper()}; reactivated=1",
             operator=op,
         )
     return enabled

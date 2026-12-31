@@ -11,7 +11,11 @@ import streamlit as st
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger, ClockAnomalyError
 from src.auth import AuthStore, AuthUser, has_permission
-from src.config import MIN_PASSPHRASE_LENGTH, USB_DICT_EXPORT_DIRNAME
+from src.config import (
+    MIN_PASSPHRASE_LENGTH,
+    USB_DICT_EXPORT_DIRNAME,
+    load_custom_dict_categories_feature,
+)
 from src.dict_transfer import (
     discover_usb_custom_dictionaries,
     discover_usb_dictionary_packs,
@@ -20,8 +24,11 @@ from src.dict_transfer import (
     import_signed_dictionary_pack,
 )
 from src.pipeline import (
+    add_dictionary_category_with_audit,
     add_dictionary_term_with_audit,
+    disable_dictionary_category_with_audit,
     disable_dictionary_term_with_audit,
+    enable_dictionary_category_with_audit,
     enable_dictionary_term_with_audit,
 )
 from src.ui.helpers import (
@@ -299,6 +306,133 @@ def _render_dict_custom_import_section(
             st.dataframe(p_df[p_cols], use_container_width=True, hide_index=True)
 
 
+def _render_custom_categories_section(
+    anonymizer: JapaneseAnonymizer,
+    logger: AuditLogger,
+    auth_store: AuthStore,
+    current_user: AuthUser,
+    *,
+    max_categories: int,
+    clock_blocked: bool,
+) -> None:
+    """管理者専用（隠し機能フラグ有効時のみ表示）：辞書の種類（カテゴリ）の追加・無効化・再有効化."""
+    all_custom = anonymizer.dictionary.list_custom_categories(include_inactive=True)
+    active_custom = [c for c in all_custom if c.is_active]
+    inactive_custom = [c for c in all_custom if not c.is_active]
+
+    with st.expander(f"⚙️ 辞書の種類（カテゴリ）を追加・管理（追加済 {len(active_custom)} / {max_categories} 種類）"):
+        st.caption(
+            "標準 8 種類に加えて、この端末専用の辞書の種類を追加できます。"
+            "匿名化タグ名を空欄にすると自動で番号（CUSTOM_01 等）が割り当てられます。"
+        )
+        cat_nonce = int(st.session_state.get("dict_cat_add_nonce", 0))
+        with st.form(f"admin_dict_cat_add_form_{cat_nonce}", clear_on_submit=False):
+            cc1, cc2, cc3 = st.columns([1.8, 1.3, 1.0])
+            with cc1:
+                cat_label_in = st.text_input(
+                    "種類の名前（必須・日本語可）",
+                    placeholder="例：病名・疾患名 / 物件名",
+                    max_chars=30,
+                    key=f"dict_cat_label_{cat_nonce}",
+                )
+            with cc2:
+                cat_key_in = st.text_input(
+                    "匿名化タグ名（任意・英大文字）",
+                    placeholder="空欄で自動採番（例：LOCAL_DISEASE）",
+                    max_chars=24,
+                    key=f"dict_cat_key_{cat_nonce}",
+                )
+            with cc3:
+                cat_short_in = st.text_input(
+                    "短縮ラベル（任意）",
+                    placeholder="例：病名",
+                    max_chars=6,
+                    key=f"dict_cat_short_{cat_nonce}",
+                )
+            add_cat_sub = st.form_submit_button(
+                "種類を追加",
+                type="primary",
+                disabled=clock_blocked or (len(active_custom) >= max_categories),
+            )
+
+        if add_cat_sub:
+            try:
+                created = add_dictionary_category_with_audit(
+                    anonymizer.dictionary,
+                    cat_label_in,
+                    logger,
+                    category_key=cat_key_in,
+                    short_label=cat_short_in,
+                    auth_store=auth_store,
+                    **operator_kwargs(current_user),
+                )
+                st.session_state["dict_cat_add_nonce"] = cat_nonce + 1
+                st.session_state["dict_flash_success"] = (
+                    f"種類を追加しました：{created.display_label}（タグ：[{created.category_key}_001]）"
+                )
+                st.rerun()
+            except (ValueError, PermissionError, ClockAnomalyError, RuntimeError) as exc:
+                st.error(str(exc))
+
+        if active_custom:
+            st.markdown("**追加済みの種類（有効）**")
+            render_chips(
+                [f"{c.display_label}（{c.category_key}）" for c in active_custom],
+                icon="🗂️",
+            )
+            dis_cat = st.selectbox(
+                "無効化する種類（新規追加の選択肢から外します／登録済み語句は保護されます）",
+                options=[c.category_key for c in active_custom],
+                format_func=lambda k: f"{anonymizer.dictionary.custom_categories[k].display_label}（{k}）",
+                key="dict_cat_disable_select",
+            )
+            if st.button(
+                "選択した種類を無効化する",
+                key="dict_cat_disable_btn",
+                disabled=clock_blocked,
+            ):
+                try:
+                    changed = disable_dictionary_category_with_audit(
+                        anonymizer.dictionary,
+                        dis_cat,
+                        logger,
+                        auth_store=auth_store,
+                        **operator_kwargs(current_user),
+                    )
+                    if changed:
+                        st.session_state["dict_flash_success"] = f"種類「{dis_cat}」を無効化しました。"
+                        st.rerun()
+                except (ValueError, PermissionError, ClockAnomalyError, RuntimeError) as exc:
+                    st.error(str(exc))
+
+        if inactive_custom:
+            st.markdown("**無効化済みの種類（元に戻せます）**")
+            en_cat = st.selectbox(
+                "元に戻す種類",
+                options=[c.category_key for c in inactive_custom],
+                format_func=lambda k: f"{anonymizer.dictionary.custom_categories[k].display_label}（{k}）",
+                key="dict_cat_enable_select",
+            )
+            if st.button(
+                "選択した種類を元に戻す（再有効化）",
+                key="dict_cat_enable_btn",
+                disabled=clock_blocked or (len(active_custom) >= max_categories),
+            ):
+                try:
+                    changed = enable_dictionary_category_with_audit(
+                        anonymizer.dictionary,
+                        en_cat,
+                        logger,
+                        auth_store=auth_store,
+                        **operator_kwargs(current_user),
+                    )
+                    if changed:
+                        st.session_state["dict_flash_success"] = f"種類「{en_cat}」を元に戻しました。"
+                        st.rerun()
+                except (ValueError, PermissionError, ClockAnomalyError, RuntimeError) as exc:
+                    st.error(str(exc))
+
+
 def render_dictionary_settings_tab(
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
@@ -316,7 +450,19 @@ def render_dictionary_settings_tab(
         st.error("時刻異常を検知中のため、辞書の追加・削除・出力・取込は一時停止しています。")
 
     categories = anonymizer.dictionary.categories
-    ordered_cat_options = build_dict_category_options(list(categories.keys()))
+    custom_cats = anonymizer.dictionary.custom_categories
+    active_custom_keys = [c.category_key for c in custom_cats.values() if c.is_active]
+    inactive_custom_keys = {c.category_key for c in custom_cats.values() if not c.is_active}
+    add_cat_options = build_dict_category_options(
+        list(categories.keys()),
+        active_custom_categories=active_custom_keys,
+        inactive_custom_categories=inactive_custom_keys,
+    )
+    display_cat_options = build_dict_category_options(
+        list(categories.keys()),
+        active_custom_categories=active_custom_keys,
+    )
+    cat_label_fn = lambda c: format_dict_category_label(c, custom_cats)
     st.caption("ここへ登録した施設名・団体名・地域名・人名・商品名などの固有名詞は、自動的に隠されるようになります。")
 
     add_nonce = int(st.session_state.get("dict_add_form_nonce", 0))
@@ -326,8 +472,8 @@ def render_dictionary_settings_tab(
         with c1:
             new_cat = st.selectbox(
                 "種類（必須）",
-                options=ordered_cat_options,
-                format_func=format_dict_category_label,
+                options=add_cat_options,
+                format_func=cat_label_fn,
                 key=f"dict_add_cat_{add_nonce}",
             )
         with c2:
@@ -367,12 +513,12 @@ def render_dictionary_settings_tab(
         placeholder="例：市役所 / 駅（空欄ですべて表示）",
         key="dict_search_kw",
     ).strip()
-    for cat in ordered_cat_options:
+    for cat in display_cat_options:
         terms = categories.get(cat, [])
         if not terms:
             continue
         filtered = [t for t in terms if (not search_kw) or (search_kw.lower() in t.lower())]
-        cat_label = format_dict_category_label(cat)
+        cat_label = cat_label_fn(cat)
         expanded_default = bool(search_kw) or (len(filtered) <= 15)
         with st.expander(f"{cat_label}（{len(filtered)}件）", expanded=expanded_default):
             if filtered:
@@ -380,14 +526,14 @@ def render_dictionary_settings_tab(
             else:
                 st.caption("該当する語句はありません。")
 
-    non_empty_cats = [cat for cat in ordered_cat_options if categories.get(cat)]
+    non_empty_cats = [cat for cat in display_cat_options if categories.get(cat)]
     if non_empty_cats:
         st.divider()
         st.markdown("**語句を辞書から除外する（あとで元に戻せます）**")
         del_cat = st.selectbox(
             "除外する種類",
             options=non_empty_cats,
-            format_func=format_dict_category_label,
+            format_func=cat_label_fn,
             key="dict_del_cat",
         )
         del_terms = categories.get(del_cat, [])
@@ -424,7 +570,7 @@ def render_dictionary_settings_tab(
             picked_inact = st.selectbox(
                 "元に戻す語句",
                 options=inact_options,
-                format_func=lambda pair: f"[{format_dict_category_label(pair[0])}] {pair[1]}",
+                format_func=lambda pair: f"[{cat_label_fn(pair[0])}] {pair[1]}",
                 key="dict_reenable_select",
             )
             if st.button(
@@ -451,6 +597,16 @@ def render_dictionary_settings_tab(
     if auth_store is not None and has_permission(current_user.role, "manage_dictionary_transfer"):
         st.divider()
         st.markdown("**管理者専用：辞書の USB 書き出し・取り込み**")
+        custom_cat_enabled, custom_cat_max = load_custom_dict_categories_feature()
+        if custom_cat_enabled and has_permission(current_user.role, "manage_settings"):
+            _render_custom_categories_section(
+                anonymizer,
+                logger,
+                auth_store,
+                current_user,
+                max_categories=custom_cat_max,
+                clock_blocked=clock_blocked,
+            )
         _render_dict_export_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)
         _render_dict_pack_import_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)
         _render_dict_custom_import_section(anonymizer, logger, auth_store, current_user, clock_blocked=clock_blocked)

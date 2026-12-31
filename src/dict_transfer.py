@@ -361,6 +361,7 @@ def import_custom_dictionary_file(
         return DictTransferImportResult(ok=False, message=f"取込対象ファイルが見つかりません: {path.name}")
 
     suffix = path.suffix.lower()
+    category_metadata: list[dict[str, Any]] = []
     try:
         if suffix == ".cgdict":
             with tempfile.TemporaryDirectory(prefix="cleangate_dict_imp_") as tmp_str:
@@ -377,6 +378,8 @@ def import_custom_dictionary_file(
                     raise ValueError("暗号化辞書アーカイブ内に JSON ファイルが見つかりません。")
                 payload = json.loads(json_candidates[0].read_text(encoding="utf-8"))
                 terms_by_cat = _extract_terms_from_json_payload(payload)
+                if isinstance(payload, dict) and isinstance(payload.get("category_metadata"), list):
+                    category_metadata = payload["category_metadata"]
             src_format = "cgdict"
         elif suffix == ".json":
             input_sha256, _ = verify_sha256_sidecar(path, required=False)
@@ -390,6 +393,8 @@ def import_custom_dictionary_file(
                     "「更新辞書 USB パックをワンクリック安全マージ」から取り込んでください。"
                 )
             terms_by_cat = _extract_terms_from_json_payload(payload)
+            if isinstance(payload, dict) and isinstance(payload.get("category_metadata"), list):
+                category_metadata = payload["category_metadata"]
             src_format = "json"
         elif suffix == ".csv":
             input_sha256 = compute_file_sha256(path)
@@ -410,6 +415,9 @@ def import_custom_dictionary_file(
             message="取り込み可能な語句が 1 件も見つかりませんでした。",
             source_format=src_format,
         )
+
+    if category_metadata:
+        dictionary.import_custom_category_metadata(category_metadata, imported_by=operator_id)
 
     pack_res = dictionary.import_custom_terms(
         terms_by_cat,

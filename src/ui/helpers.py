@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date
 import html
@@ -31,6 +31,7 @@ from src.config import (
     USB_OUTPUT_DIRNAME,
     find_usb_mounts,
 )
+from src.dictionary import STANDARD_DICTIONARY_CATEGORY_LABELS
 from src.pipeline import ingest_uploaded_file, item_needs_attention, list_pending_reviews
 from src.ui_components import render_bcp_inspect_card
 
@@ -42,16 +43,7 @@ USB_ALL_FOLDERS_KEY = "__ALL__"
 NARROW_FIELD_COLUMNS: tuple[float, float, float] = (2.6, 4.8, 2.6)
 
 # 地元辞書カテゴリの平易な日本語ラベル（DB 内部キーを一般ユーザーへ直接露出しない）
-DICT_CATEGORY_LABELS: dict[str, str] = {
-    "LOCAL_FACILITY": "施設名（病院・役所・駅など）",
-    "LOCAL_ORG": "団体・企業名",
-    "LOCAL_AREA": "地域名（市区町村・町名など）",
-    "PERSON": "人名（氏名・通称・職員名など）",
-    "LOCAL_PRODUCT": "商品名・サービス名",
-    "LOCAL_PROJECT": "プロジェクト・案件名",
-    "LOCAL_DEPT": "部署・チーム名",
-    "LOCAL_OTHER": "その他（社内用語・固有語句）",
-}
+DICT_CATEGORY_LABELS: dict[str, str] = dict(STANDARD_DICTIONARY_CATEGORY_LABELS)
 
 # 監査ログ操作種別の平易な日本語ラベル
 AUDIT_ACTION_LABELS: dict[str, str] = {
@@ -63,6 +55,8 @@ AUDIT_ACTION_LABELS: dict[str, str] = {
     "DISCARD": "作業をやり直し（破棄）",
     "DICT_ADD": "辞書へ語句を追加",
     "DICT_DELETE": "辞書から語句を除外",
+    "DICT_CATEGORY_ADD": "辞書の種類を追加",
+    "DICT_CATEGORY_DISABLE": "辞書の種類を無効化",
     "DICT_EXPORT": "辞書の USB 書き出し",
     "DICT_IMPORT": "他拠点辞書の取込",
     "DICT_PACK_IMPORT": "更新辞書パックの取込",
@@ -135,18 +129,43 @@ def normalize_id_input(raw: str) -> str:
     return unicodedata.normalize("NFKC", str(raw or "")).strip()
 
 
-def format_dict_category_label(category: str) -> str:
-    """地元辞書の内部カテゴリキーを平易な日本語へ変換する."""
-    return DICT_CATEGORY_LABELS.get(category, category)
+def format_dict_category_label(
+    category: str,
+    custom_categories: Mapping[str, Any] | None = None,
+) -> str:
+    """地元辞書の内部カテゴリキーを平易な日本語へ変換する（カスタムカテゴリ対応）."""
+    if category in DICT_CATEGORY_LABELS:
+        return DICT_CATEGORY_LABELS[category]
+    if custom_categories and category in custom_categories:
+        meta = custom_categories[category]
+        label = getattr(meta, "display_label", None)
+        if isinstance(label, str) and label.strip():
+            return label.strip()
+        if isinstance(meta, Mapping):
+            raw_lbl = str(meta.get("display_label", "")).strip()
+            if raw_lbl:
+                return raw_lbl
+    return category
 
 
-def build_dict_category_options(existing_categories: Sequence[str] = ()) -> list[str]:
-    """辞書追加フォーム用の種類一覧を構築する（標準定義順＋DB 上の未知カテゴリ）."""
+def build_dict_category_options(
+    existing_categories: Sequence[str] = (),
+    *,
+    active_custom_categories: Sequence[str] = (),
+    inactive_custom_categories: Collection[str] = (),
+) -> list[str]:
+    """辞書フォーム／一覧用の種類キー一覧を構築する（標準定義順＋有効カスタム＋未知カテゴリ）."""
+    inactive_set = {str(c).strip() for c in inactive_custom_categories if str(c).strip()}
     options = list(DICT_CATEGORY_LABELS.keys())
     seen = set(options)
+    for cat in active_custom_categories:
+        cleaned = str(cat).strip()
+        if cleaned and cleaned not in seen and cleaned not in inactive_set:
+            options.append(cleaned)
+            seen.add(cleaned)
     for cat in existing_categories:
         cleaned = str(cat).strip()
-        if cleaned and cleaned not in seen:
+        if cleaned and cleaned not in seen and cleaned not in inactive_set:
             options.append(cleaned)
             seen.add(cleaned)
     return options

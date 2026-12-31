@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from src.common import (
     JST,
@@ -21,11 +21,79 @@ from src.common import (
     parse_sha256_sidecar_text,
     write_utf8_lf,
 )
-from src.config import LOCAL_DICT_PATH
+from src.config import CUSTOM_DICT_CATEGORIES_DEFAULT_MAX, LOCAL_DICT_PATH
 
 SQLITE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
 VALID_SOURCES = ("vendor_master", "option_pack", "user_custom")
 VALID_PACK_TYPES = ("vendor_master", "option_pack", "custom_import")
+
+# 標準辞書カテゴリ定義（SSOT：UI 表示ラベルおよび予約キー保護の基準）
+STANDARD_DICTIONARY_CATEGORY_LABELS: dict[str, str] = {
+    "LOCAL_FACILITY": "施設名（病院・役所・駅など）",
+    "LOCAL_ORG": "団体・企業名",
+    "LOCAL_AREA": "地域名（市区町村・町名など）",
+    "PERSON": "人名（氏名・通称・職員名など）",
+    "LOCAL_PRODUCT": "商品名・サービス名",
+    "LOCAL_PROJECT": "プロジェクト・案件名",
+    "LOCAL_DEPT": "部署・チーム名",
+    "LOCAL_OTHER": "その他（社内用語・固有語句）",
+}
+STANDARD_DICTIONARY_CATEGORY_KEYS: tuple[str, ...] = tuple(STANDARD_DICTIONARY_CATEGORY_LABELS.keys())
+RESERVED_ENTITY_KEYS: frozenset[str] = frozenset(
+    {
+        *STANDARD_DICTIONARY_CATEGORY_KEYS,
+        "JP_PHONE",
+        "EMAIL_ADDRESS",
+        "JP_POSTAL_CODE",
+        "JP_ADDRESS",
+        "JP_MY_NUMBER",
+        "JP_DATE",
+        "DATE_TIME",
+        "LOCATION",
+        "ORG",
+        "ORGANIZATION",
+        "PII",
+        "ALL",
+    }
+)
+CUSTOM_CATEGORY_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,23}$")
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+# WCAG AA コントラスト比を満たすカスタム種類用パステルパレット (背景色, 文字色)
+CUSTOM_CATEGORY_COLOR_PALETTE: tuple[tuple[str, str], ...] = (
+    ("#FFE4E6", "#9F1239"),
+    ("#FEF3C7", "#92400E"),
+    ("#E0F2FE", "#075985"),
+    ("#F3E8FF", "#6B21A8"),
+    ("#D1FAE5", "#065F46"),
+    ("#FFEDD5", "#9A3412"),
+    ("#FAE8FF", "#86198F"),
+    ("#ECFEFF", "#155E75"),
+)
+
+
+@dataclass(frozen=True)
+class CustomDictionaryCategory:
+    """管理者が隠し機能で追加したカスタム辞書カテゴリ定義."""
+
+    category_key: str
+    display_label: str
+    short_label: str
+    bg_color: str
+    fg_color: str
+    is_active: bool
+    created_by: str
+    created_at: str
+    updated_at: str
+
+    def to_metadata_dict(self) -> dict[str, Any]:
+        return {
+            "category_key": self.category_key,
+            "display_label": self.display_label,
+            "short_label": self.short_label,
+            "bg_color": self.bg_color,
+            "fg_color": self.fg_color,
+            "is_active": 1 if self.is_active else 0,
+        }
 
 _CHARCLASS_ESCAPE = str.maketrans(
     {
@@ -159,6 +227,7 @@ class LocalDictionary:
         self.is_sqlite: bool = _is_sqlite_path(self.path)
         self.description: str = ""
         self.categories: dict[str, list[str]] = {}
+        self.custom_categories: dict[str, CustomDictionaryCategory] = {}
         self._compiled: dict[str, re.Pattern[str]] = {}
         self._dictionary_sha256: str = compute_normalized_dictionary_sha256(())
 
@@ -202,6 +271,18 @@ class LocalDictionary:
                     added_count INTEGER NOT NULL DEFAULT 0,
                     updated_count INTEGER NOT NULL DEFAULT 0,
                     skipped_count INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS dictionary_categories (
+                    category_key TEXT PRIMARY KEY,
+                    display_label TEXT NOT NULL,
+                    short_label TEXT NOT NULL,
+                    bg_color TEXT NOT NULL,
+                    fg_color TEXT NOT NULL,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
                 """
             )
@@ -282,16 +363,39 @@ class LocalDictionary:
                     ORDER BY category ASC, id ASC
                     """
                 ).fetchall()
+                cat_rows = conn.execute(
+                    """
+                    SELECT category_key, display_label, short_label, bg_color, fg_color,
+                           is_active, created_by, created_at, updated_at
+                    FROM dictionary_categories
+                    ORDER BY created_at ASC, category_key ASC
+                    """
+                ).fetchall()
 
             cleaned: dict[str, list[str]] = {}
             for row in rows:
                 cleaned.setdefault(str(row["category"]), []).append(str(row["term"]))
+            self.custom_categories = {
+                str(r["category_key"]): CustomDictionaryCategory(
+                    category_key=str(r["category_key"]),
+                    display_label=str(r["display_label"]),
+                    short_label=str(r["short_label"]),
+                    bg_color=str(r["bg_color"]),
+                    fg_color=str(r["fg_color"]),
+                    is_active=bool(int(r["is_active"])),
+                    created_by=str(r["created_by"]),
+                    created_at=str(r["created_at"]),
+                    updated_at=str(r["updated_at"]),
+                )
+                for r in cat_rows
+            }
             if not self.description:
                 self.description = "AI CleanGate 地元固有表現・要注意語句辞書（SQLite）"
             self._compile_categories(cleaned)
             return
 
         # 後方互換：レガシー JSON モード
+        self.custom_categories = {}
         if not self.path.exists():
             self.description = ""
             self._compile_categories({})
@@ -320,6 +424,209 @@ class LocalDictionary:
 
     def compiled_patterns(self) -> dict[str, re.Pattern[str]]:
         return self._compiled
+
+    def list_custom_categories(self, *, include_inactive: bool = False) -> list[CustomDictionaryCategory]:
+        """登録済みカスタム辞書カテゴリ一覧を返す."""
+        items = list(self.custom_categories.values())
+        if include_inactive:
+            return items
+        return [c for c in items if c.is_active]
+
+    def entity_style_map(self) -> dict[str, tuple[str, str, str]]:
+        """カスタム辞書カテゴリ用のハイライト配色マップ {category_key: (bg, fg, short_label)} を返す."""
+        return {
+            key: (cat.bg_color, cat.fg_color, cat.short_label)
+            for key, cat in self.custom_categories.items()
+        }
+
+    def next_custom_category_key(self) -> str:
+        """未使用の自動採番カテゴリキー（CUSTOM_01, CUSTOM_02, ...）を返す."""
+        used = set(self.custom_categories.keys()) | set(self.categories.keys()) | set(RESERVED_ENTITY_KEYS)
+        idx = 1
+        while True:
+            cand = f"CUSTOM_{idx:02d}"
+            if cand not in used:
+                return cand
+            idx += 1
+
+    def add_custom_category(
+        self,
+        display_label: str,
+        *,
+        category_key: str = "",
+        short_label: str = "",
+        created_by: str = "SYSTEM",
+        max_categories: int = CUSTOM_DICT_CATEGORIES_DEFAULT_MAX,
+    ) -> CustomDictionaryCategory:
+        """カスタム辞書カテゴリを追加して SQLite へ永続化する."""
+        if not self.is_sqlite:
+            raise RuntimeError("カスタム種類の追加は SQLite モードでのみ利用可能です。")
+
+        label_clean = str(display_label or "").strip()
+        if not label_clean or len(label_clean) > 30:
+            raise ValueError("種類の名前は 1〜30 文字で入力してください。")
+
+        existing_labels = {v.strip() for v in STANDARD_DICTIONARY_CATEGORY_LABELS.values()} | {
+            c.display_label.strip() for c in self.custom_categories.values()
+        }
+        if label_clean in existing_labels:
+            raise ValueError(f"種類の名前「{label_clean}」はすでに登録されています。")
+
+        key_clean = str(category_key or "").strip().upper()
+        if not key_clean:
+            key_clean = self.next_custom_category_key()
+        elif not CUSTOM_CATEGORY_KEY_RE.match(key_clean):
+            raise ValueError("匿名化タグ名は英大文字で始まり、英大文字・数字・アンダースコア 2〜24 文字で入力してください。")
+
+        if key_clean in RESERVED_ENTITY_KEYS:
+            raise ValueError(f"匿名化タグ名「{key_clean}」は標準予約名のため使用できません。")
+
+        if key_clean in self.custom_categories:
+            existing_cat = self.custom_categories[key_clean]
+            if existing_cat.is_active:
+                raise ValueError(f"匿名化タグ名「{key_clean}」はすでに登録されています。")
+            raise ValueError(
+                f"匿名化タグ名「{key_clean}」は無効化済みとして存在します。「無効化済みの種類を元に戻す」から再有効化してください。"
+            )
+
+        active_count = sum(1 for c in self.custom_categories.values() if c.is_active)
+        if active_count >= max(1, int(max_categories)):
+            raise ValueError(f"追加できるカスタム種類の上限（{max_categories}種類）に達しています。")
+
+        short_clean = str(short_label or "").strip()
+        if not short_clean:
+            short_clean = label_clean[:4]
+        elif len(short_clean) > 6:
+            raise ValueError("ハイライト短ラベルは 6 文字以内で入力してください。")
+
+        bg_color, fg_color = CUSTOM_CATEGORY_COLOR_PALETTE[
+            len(self.custom_categories) % len(CUSTOM_CATEGORY_COLOR_PALETTE)
+        ]
+        now = _now_jst_iso()
+        with closing(self._connect()) as conn:
+            conn.execute(
+                """
+                INSERT INTO dictionary_categories (
+                    category_key, display_label, short_label, bg_color, fg_color,
+                    is_active, created_by, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+                """,
+                (key_clean, label_clean, short_clean, bg_color, fg_color, created_by, now, now),
+            )
+            conn.commit()
+        self.reload()
+        return self.custom_categories[key_clean]
+
+    def disable_custom_category(self, category_key: str) -> bool:
+        """カスタム辞書カテゴリを論理無効化（is_active=0）する。標準カテゴリは拒否する."""
+        if not self.is_sqlite:
+            raise RuntimeError("カスタム種類の無効化は SQLite モードでのみ利用可能です。")
+        key_clean = str(category_key or "").strip().upper()
+        if key_clean in RESERVED_ENTITY_KEYS:
+            raise ValueError("標準の種類は無効化できません。")
+        now = _now_jst_iso()
+        with closing(self._connect()) as conn:
+            cur = conn.execute(
+                """
+                UPDATE dictionary_categories
+                SET is_active = 0, updated_at = ?
+                WHERE category_key = ? AND is_active = 1
+                """,
+                (now, key_clean),
+            )
+            changed = cur.rowcount > 0
+            conn.commit()
+        if changed:
+            self.reload()
+        return changed
+
+    def enable_custom_category(
+        self,
+        category_key: str,
+        *,
+        max_categories: int = CUSTOM_DICT_CATEGORIES_DEFAULT_MAX,
+    ) -> bool:
+        """論理無効化されたカスタム辞書カテゴリを再有効化（is_active=1）する."""
+        if not self.is_sqlite:
+            raise RuntimeError("カスタム種類の再有効化は SQLite モードでのみ利用可能です。")
+        key_clean = str(category_key or "").strip().upper()
+        existing = self.custom_categories.get(key_clean)
+        if existing is None or existing.is_active:
+            return False
+        active_count = sum(1 for c in self.custom_categories.values() if c.is_active)
+        if active_count >= max(1, int(max_categories)):
+            raise ValueError(f"有効なカスタム種類の上限（{max_categories}種類）に達しています。")
+        now = _now_jst_iso()
+        with closing(self._connect()) as conn:
+            cur = conn.execute(
+                """
+                UPDATE dictionary_categories
+                SET is_active = 1, updated_at = ?
+                WHERE category_key = ? AND is_active = 0
+                """,
+                (now, key_clean),
+            )
+            changed = cur.rowcount > 0
+            conn.commit()
+        if changed:
+            self.reload()
+        return changed
+
+    def import_custom_category_metadata(
+        self,
+        metadata_rows: Sequence[dict[str, Any]],
+        *,
+        imported_by: str = "SYSTEM",
+    ) -> int:
+        """他拠点エクスポート JSON の category_metadata から未登録カスタム種類定義を非破壊復元する."""
+        if not self.is_sqlite or not metadata_rows:
+            return 0
+        now = _now_jst_iso()
+        added = 0
+        existing_labels = {v.strip() for v in STANDARD_DICTIONARY_CATEGORY_LABELS.values()} | {
+            c.display_label.strip() for c in self.custom_categories.values()
+        }
+        palette_offset = len(self.custom_categories)
+
+        with closing(self._connect()) as conn:
+            for row in metadata_rows:
+                if not isinstance(row, dict):
+                    continue
+                key_clean = str(row.get("category_key", "")).strip().upper()
+                label_clean = str(row.get("display_label", "")).strip()
+                if (
+                    not key_clean
+                    or not CUSTOM_CATEGORY_KEY_RE.match(key_clean)
+                    or key_clean in RESERVED_ENTITY_KEYS
+                    or key_clean in self.custom_categories
+                    or not label_clean
+                    or len(label_clean) > 30
+                    or label_clean in existing_labels
+                ):
+                    continue
+                short_clean = str(row.get("short_label", "")).strip()[:6] or label_clean[:4]
+                bg_raw = str(row.get("bg_color", "")).strip()
+                fg_raw = str(row.get("fg_color", "")).strip()
+                if not (_HEX_COLOR_RE.match(bg_raw) and _HEX_COLOR_RE.match(fg_raw)):
+                    bg_raw, fg_raw = CUSTOM_CATEGORY_COLOR_PALETTE[
+                        (palette_offset + added) % len(CUSTOM_CATEGORY_COLOR_PALETTE)
+                    ]
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO dictionary_categories (
+                        category_key, display_label, short_label, bg_color, fg_color,
+                        is_active, created_by, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+                    """,
+                    (key_clean, label_clean, short_clean, bg_raw, fg_raw, imported_by, now, now),
+                )
+                if cur.rowcount > 0:
+                    added += 1
+                    existing_labels.add(label_clean)
+            conn.commit()
+        if added > 0:
+            self.reload()
+        return added
 
     def add_term(
         self,
@@ -692,6 +999,13 @@ class LocalDictionary:
             if int(row["is_active"]) == 1 or scope == "all":
                 categories.setdefault(str(row["category"]), []).append(str(row["term"]))
 
+        exported_cat_keys = set(categories.keys())
+        category_metadata = [
+            cat.to_metadata_dict()
+            for key, cat in self.custom_categories.items()
+            if (scope == "all") or (key in exported_cat_keys) or cat.is_active
+        ]
+
         return {
             "scope": scope,
             "exported_at": _now_jst_iso(),
@@ -699,6 +1013,7 @@ class LocalDictionary:
             "term_count": len(rows),
             "categories": categories,
             "terms": rows,
+            "category_metadata": category_metadata,
         }
 
     def export_terms_csv_rows(self, *, scope: str = "all_active") -> list[dict[str, Any]]:

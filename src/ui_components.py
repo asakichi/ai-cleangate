@@ -152,7 +152,12 @@ def render_stepper(
     return "".join(parts)
 
 
-def render_highlighted_original(text: str, matches: list[dict[str, Any]]) -> str:
+def render_highlighted_original(
+    text: str,
+    matches: list[dict[str, Any]],
+    *,
+    extra_entity_styles: dict[str, tuple[str, str, str]] | None = None,
+) -> str:
     """原文の検出箇所をカテゴリ別の色付きハイライト HTML に変換する（XSS 安全）."""
     if not text:
         return '<div class="cg-preview-box">(空)</div>'
@@ -172,7 +177,10 @@ def render_highlighted_original(text: str, matches: list[dict[str, Any]]) -> str
             chunks.append(html.escape(text[cursor:start]))
 
         ent = str(m.get("entity_type", "PII"))
-        bg, fg, label = ENTITY_STYLES.get(ent, ("#E2E8F0", "#1E293B", ent))
+        style = ENTITY_STYLES.get(ent)
+        if style is None and extra_entity_styles:
+            style = extra_entity_styles.get(ent)
+        bg, fg, label = style if style is not None else ("#E2E8F0", "#1E293B", ent)
         snippet = html.escape(text[start:end])
         chunks.append(
             f'<mark class="cg-hl" style="background:{bg};color:{fg};">'
@@ -238,13 +246,20 @@ def render_highlighted_anonymized(text: str, warnings: list[Any]) -> str:
     return f'<div class="cg-preview-box">{"".join(chunks)}</div>'
 
 
-def render_legend_chips(entity_counts: dict[str, int]) -> str:
+def render_legend_chips(
+    entity_counts: dict[str, int],
+    *,
+    extra_entity_styles: dict[str, tuple[str, str, str]] | None = None,
+) -> str:
     """検出されたエンティティ種別のカラー凡例チップを描画する."""
     if not entity_counts:
         return ""
     chips: list[str] = ['<div class="cg-chip-wrap">']
     for ent, cnt in entity_counts.items():
-        bg, fg, label = ENTITY_STYLES.get(ent, ("#E2E8F0", "#1E293B", ent))
+        style = ENTITY_STYLES.get(ent)
+        if style is None and extra_entity_styles:
+            style = extra_entity_styles.get(ent)
+        bg, fg, label = style if style is not None else ("#E2E8F0", "#1E293B", ent)
         chips.append(
             f'<span style="background:{bg};color:{fg};border-radius:999px;'
             f'padding:4px 12px;font-size:0.86rem;font-weight:800;">'

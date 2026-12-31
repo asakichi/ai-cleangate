@@ -148,6 +148,21 @@ assert dict_cat_sb is not None
 assert list(dict_cat_sb.options)[:8] == list(DICT_CATEGORY_LABELS.values()), (
     f"Unexpected dict category options: {dict_cat_sb.options}"
 )
+# 通常（隠しフラグファイル未配置）ではカスタム種類追加 UI は管理者にも非表示であること
+assert not any(ti.key == "dict_cat_label_0" for ti in at.text_input)
+
+# 隠しフラグファイル（ファイル存在＋JSON フラグ true）配置時のみ管理者へ表示され、追加が即反映されること
+custom_flag_path = Path(os.environ["CLEANGATE_CUSTOM_CATEGORIES_FLAG_PATH"])
+custom_flag_path.write_text('{"allow_custom_dictionary_categories": true}\n', encoding="utf-8")
+at.run(timeout=60)
+assert not at.exception
+assert any(ti.key == "dict_cat_label_0" for ti in at.text_input)
+at.text_input(key="dict_cat_label_0").input("病名・疾患名")
+at.text_input(key="dict_cat_key_0").input("LOCAL_DISEASE")
+_click_by_label(at, "種類を追加")
+at.run(timeout=60)
+assert not at.exception
+assert "病名・疾患名" in list(at.selectbox(key="dict_add_cat_0").options)
 assert any(ta.label == "確認メモ（任意）" for ta in at.text_area)
 assert not any(b.key in {"clock_adj_hour_up", "clock_adj_min_up"} for b in at.button)
 
@@ -231,6 +246,8 @@ assert op_user is not None and op_user.operator_id == "emp001"
 at.button(key="open_settings_btn").click()
 at.run(timeout=60)
 assert not at.exception, f"Operator settings dialog failed: {at.exception}"
+# 隠しフラグ有効時でも一般ユーザーにはカスタム種類管理 UI が非表示であること
+assert not any(ti.key and ti.key.startswith("dict_cat_label_") for ti in at.text_input)
 assert at.button(key="settings_switch_account_btn") is not None
 at.button(key="settings_switch_account_btn").click()
 at.run(timeout=60)
@@ -257,6 +274,7 @@ def test_streamlit_app_ui_smoke_isolated_lifecycle(tmp_path: Path) -> None:
     env = os.environ.copy()
     env["CLEANGATE_DATA_DIR"] = str(tmp_data)
     env["CLEANGATE_USB_ROOT"] = str(tmp_usb)
+    env["CLEANGATE_CUSTOM_CATEGORIES_FLAG_PATH"] = str(tmp_path / ".custom_dict_categories")
     env["PYTHONUTF8"] = "1"
 
     proc = subprocess.run(

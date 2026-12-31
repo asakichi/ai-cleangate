@@ -55,7 +55,11 @@ def show_detail_dialog(
     if st.session_state.get(draft_restored_key):
         st.info("💾 前回の手動修正の途中内容を復元しました。続きから編集・確定できます。")
 
-    legend_html = render_legend_chips(item.get("entity_counts", {}))
+    custom_entity_styles = anonymizer.dictionary.entity_style_map()
+    legend_html = render_legend_chips(
+        item.get("entity_counts", {}),
+        extra_entity_styles=custom_entity_styles,
+    )
     if legend_html:
         st.markdown(legend_html, unsafe_allow_html=True)
 
@@ -72,7 +76,11 @@ def show_detail_dialog(
     with left_col:
         st.markdown("**原文（色付き箇所が自動で隠された部分）**")
         st.markdown(
-            render_highlighted_original(item["original_text"], item.get("matches", [])),
+            render_highlighted_original(
+                item["original_text"],
+                item.get("matches", []),
+                extra_entity_styles=custom_entity_styles,
+            ),
             unsafe_allow_html=True,
         )
 
