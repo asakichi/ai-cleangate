@@ -8,13 +8,17 @@ from pathlib import Path
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger
+from src.auth import AuthStore
 from src.config import LOCAL_DICT_PATH, USB_ERROR_DIRNAME, USB_OUTPUT_DIRNAME, DataPaths, find_usb_mounts
 from src.dictionary import LocalDictionary
 from src.loaders import extract_text, extract_text_with_info, write_utf8_lf
 from src.network_status import _check_linux_status, check_network_status
 from src.pipeline import (
+    add_recheck_exclusion_with_audit,
     approve_to_clean,
+    disable_recheck_exclusion_with_audit,
     discard_pending_items,
+    enable_recheck_exclusion_with_audit,
     export_clean_to_usb,
     export_errors_to_usb,
     export_quarantined_to_usb_root,
@@ -649,3 +653,153 @@ def test_same_filename_across_subfolders_no_collision(tmp_path: Path) -> None:
     assert len(list(out_dir.glob("report_安全化*.txt"))) == 2
     assert list(paths.processing.glob("*_raw.*")) == []
     assert list(paths.processing.glob("*.meta.json")) == []
+
+
+def test_recheck_exclusions_exact_match_admin_audit_and_pending_sync(tmp_path: Path) -> None:
+    """敬称チェック誤検出の除外リストが完全一致・管理者専用・平文非記録・保留中警告同期を満たすことを検証."""
+    import pytest
+
+    paths = DataPaths(tmp_path / "LOCAL_DATA")
+    paths.ensure_dirs()
+    auth_store = AuthStore(paths.audit_db)
+    admin_user = auth_store.create_initial_admin("admin01", "管理 太郎", "1234")
+    op_user = auth_store.add_user("emp001", "業務 花子", "operator", "5678", actor_id="admin01")
+    logger = AuditLogger(paths.audit_db, enforce_clock_guard=False)
+    engine = JapaneseAnonymizer(paths.dictionary_db, use_presidio=False, seed_json_path=LOCAL_DICT_PATH)
+
+    # 1. 一般ユーザーおよびロール偽装呼び出しは管理者権限ガードで拒否されること
+    with pytest.raises(PermissionError):
+        add_recheck_exclusion_with_audit(
+            engine.dictionary,
+            "同様",
+            logger,
+            auth_store=auth_store,
+            operator=op_user.to_context(),
+        )
+    with pytest.raises(PermissionError):
+        add_recheck_exclusion_with_audit(
+            engine.dictionary,
+            "同様",
+            logger,
+            auth_store=auth_store,
+            operator_id="emp001",
+            operator_name="業務 花子",
+            operator_role="admin",
+        )
+
+    # 2. 保留中ファイル投入時は「同様」が要確認として検出されること
+    outcome = ingest_uploaded_file(
+        "memo_doyo.txt",
+        "前回と同様に対応します。\n".encode("utf-8"),
+        engine,
+        logger,
+        paths=paths,
+        operator=admin_user.to_context(),
+    )
+    assert outcome.success is True
+    assert [w.matched_text for w in outcome.recheck_warnings] == ["同様"]
+    pending_before = list_pending_reviews(paths)
+    assert len(pending_before) == 1
+    assert item_needs_attention(pending_before[0]) is True
+
+    # 3. 管理者が「同様」「一様」を除外登録すると保留中ファイルの警告が即時解消すること
+    assert (
+        add_recheck_exclusion_with_audit(
+            engine.dictionary,
+            "同様",
+            logger,
+            auth_store=auth_store,
+            paths=paths,
+            operator=admin_user.to_context(),
+        )
+        is True
+    )
+    assert (
+        add_recheck_exclusion_with_audit(
+            engine.dictionary,
+            "一様",
+            logger,
+            auth_store=auth_store,
+            paths=paths,
+            operator=admin_user.to_context(),
+        )
+        is True
+    )
+    pending_after_add = list_pending_reviews(paths)
+    assert pending_after_add[0]["recheck_warnings"] == []
+    assert item_needs_attention(pending_after_add[0]) is False
+
+    # 4. 完全一致と安全境界：
+    #    - 「同様」「一様」は抑止
+    #    - 「前回同様」は完全一致ではないため残る
+    #    - 「太一様」「健一様」「誠一様」は末尾が「一様」でも実在人名として必ず残る
+    #    - 電話・メール・住所・地元辞書・匿名化本体は一切抑止されない
+    boundary_text = (
+        "前回と同様に処理し、一様に配布した。"
+        "なお前回同様の件で太一様・健一様・誠一様へ連絡: "
+        "090-1234-5678 / test@example.jp / 東京都新宿区 / 宝塚市役所"
+    )
+    warns = recheck_anonymized_text(boundary_text, engine.dictionary)
+    honorific_hits = [w.matched_text for w in warns if w.rule_name == "REMAINING_HONORIFIC_NAME"]
+    assert "同様" not in honorific_hits
+    assert "一様" not in honorific_hits
+    assert "前回同様" in honorific_hits
+    assert {"太一様", "健一様", "誠一様"}.issubset(set(honorific_hits))
+
+    rule_names = {w.rule_name for w in warns}
+    assert "REMAINING_PHONE" in rule_names
+    assert "REMAINING_EMAIL" in rule_names
+    assert "REMAINING_PREFECTURE_CITY" in rule_names
+    assert any(r.startswith("REMAINING_LOCAL_DICT") for r in rule_names)
+
+    # 匿名化本体（LocalDictionary）および REMAINING_LOCAL_DICT 警告は除外リストの影響を受けないこと
+    assert engine.dictionary.add_term("PERSON", "同様", added_by="admin01") is True
+    anon_res = engine.anonymize("同様の記載")
+    assert "[PERSON_001]" in anon_res.anonymized_text
+    local_dict_warns = recheck_anonymized_text("同様の記載", engine.dictionary)
+    assert [w.rule_name for w in local_dict_warns] == ["REMAINING_LOCAL_DICT(PERSON)"]
+    assert engine.dictionary.disable_term("PERSON", "同様", operator_id="admin01") is True
+
+    # 5. 除外解除 → 保留中ファイルの警告が再び立ち上がり、再有効化で再び解消すること
+    assert (
+        disable_recheck_exclusion_with_audit(
+            engine.dictionary,
+            "同様",
+            logger,
+            auth_store=auth_store,
+            paths=paths,
+            operator=admin_user.to_context(),
+        )
+        is True
+    )
+    pending_after_disable = list_pending_reviews(paths)
+    assert any(w["matched_text"] == "同様" for w in pending_after_disable[0]["recheck_warnings"])
+    assert item_needs_attention(pending_after_disable[0]) is True
+
+    assert (
+        enable_recheck_exclusion_with_audit(
+            engine.dictionary,
+            "同様",
+            logger,
+            auth_store=auth_store,
+            paths=paths,
+            operator=admin_user.to_context(),
+        )
+        is True
+    )
+    pending_after_enable = list_pending_reviews(paths)
+    assert pending_after_enable[0]["recheck_warnings"] == []
+
+    # 6. 監査ログのハッシュチェーン健全性および語句本文の平文非保存を検証
+    assert logger.verify_chain(record_audit=False).ok is True
+    excl_logs = [
+        row for row in logger.fetch_recent(30) if row["action"] in {"RECHECK_EXCL_ADD", "RECHECK_EXCL_DELETE"}
+    ]
+    assert len(excl_logs) == 4
+    assert any(r["action"] == "RECHECK_EXCL_DELETE" for r in excl_logs)
+    assert any("reactivated=1" in str(r["note"]) for r in excl_logs)
+    for row in excl_logs:
+        joined = " ".join(str(v) for v in row.values())
+        assert "同様" not in joined
+        assert "一様" not in joined
+        assert "exclusions_sha256=" in str(row["note"])

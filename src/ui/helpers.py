@@ -57,6 +57,8 @@ AUDIT_ACTION_LABELS: dict[str, str] = {
     "DICT_DELETE": "辞書から語句を除外",
     "DICT_CATEGORY_ADD": "辞書の種類を追加",
     "DICT_CATEGORY_DISABLE": "辞書の種類を無効化",
+    "RECHECK_EXCL_ADD": "誤検出除外リストへ追加",
+    "RECHECK_EXCL_DELETE": "誤検出除外リストから解除",
     "DICT_EXPORT": "辞書の USB 書き出し",
     "DICT_IMPORT": "他拠点辞書の取込",
     "DICT_PACK_IMPORT": "更新辞書パックの取込",

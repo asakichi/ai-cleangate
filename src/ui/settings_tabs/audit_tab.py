@@ -166,6 +166,8 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
             "DICT_DELETE",
             "DICT_CATEGORY_ADD",
             "DICT_CATEGORY_DISABLE",
+            "RECHECK_EXCL_ADD",
+            "RECHECK_EXCL_DELETE",
             "DICT_EXPORT",
             "DICT_IMPORT",
             "DICT_PACK_IMPORT",

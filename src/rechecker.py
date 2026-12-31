@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.dictionary import LocalDictionary
+from src.dictionary import RECHECK_HONORIFIC_TERM_PATTERN, LocalDictionary
 
 
 @dataclass
@@ -42,7 +42,7 @@ RECHECK_PATTERNS: list[tuple[str, str, str]] = [
     ),
     (
         "REMAINING_HONORIFIC_NAME",
-        r"(?<!\])[一-龥々]{1,5}(?:[ \u3000][一-龥々]{1,4})?[ \u3000]?(?:様|さん|氏|くん|ちゃん)",
+        rf"(?<!\]){RECHECK_HONORIFIC_TERM_PATTERN}",
         "敬称付きの未マスク人名疑いが残存しています。",
     ),
     (
@@ -66,24 +66,29 @@ def recheck_anonymized_text(
     if not text:
         return []
 
+    dictionary = (
+        local_dict_source
+        if isinstance(local_dict_source, LocalDictionary)
+        else LocalDictionary(local_dict_source)
+    )
+    honorific_exclusions = dictionary.recheck_exclusion_terms
+
     warnings: list[RecheckWarning] = []
     for rule_name, pattern, msg in _COMPILED_RECHECK_PATTERNS:
         for m in pattern.finditer(text):
+            matched = m.group(0)
+            if rule_name == "REMAINING_HONORIFIC_NAME" and matched in honorific_exclusions:
+                continue
             warnings.append(
                 RecheckWarning(
                     rule_name=rule_name,
-                    matched_text=m.group(0),
+                    matched_text=matched,
                     start=m.start(),
                     end=m.end(),
                     message=msg,
                 )
             )
 
-    dictionary = (
-        local_dict_source
-        if isinstance(local_dict_source, LocalDictionary)
-        else LocalDictionary(local_dict_source)
-    )
     for cat, pattern in dictionary.compiled_patterns().items():
         for m in pattern.finditer(text):
             warnings.append(

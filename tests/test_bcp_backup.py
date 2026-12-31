@@ -697,3 +697,102 @@ def test_bcp_restore_clock_guard_on_running_pc_and_partial_failure_rollback(
     assert any(r["filename"] == "keep_me.txt" for r in logger.fetch_recent(20, action="ANONYMIZE"))
     assert "退避で守るべき最新語句" in LocalDictionary(paths.dictionary_db, seed_json_path=None).categories["LOCAL_ORG"]
 
+
+def test_bcp_backup_preserves_recheck_exclusions_and_restores_legacy_db(
+    tmp_path: Path,
+    make_jst,
+    terminal_factory,
+) -> None:
+    """BCP バックアップ／復元で recheck_exclusions が引き継がれ、旧スキーマ DB も互換復元できることを検証."""
+    from src.rechecker import recheck_anonymized_text
+
+    src_paths, src_logger, src_auth, src_dict, src_policy, src_seed = _make_bcp_terminal(
+        terminal_factory,
+        tmp_path / "bcp_excl_src",
+    )
+    t0 = make_jst(2026, 12, 15, 10, 0)
+    src_auth.create_initial_admin("admin01", "管理 太郎", "1234", now=t0)
+    assert src_dict.add_recheck_exclusion("同様", added_by="admin01") is True
+    assert src_dict.add_recheck_exclusion("仕様", added_by="admin01") is True
+    assert src_dict.disable_recheck_exclusion("仕様", operator_id="admin01") is True
+
+    usb = tmp_path / "usb_excl"
+    usb.mkdir()
+    pw = "Bcp-Exclusions-Key-2026!"
+    exp = create_bcp_backup(
+        usb,
+        src_logger,
+        src_auth,
+        passphrase=pw,
+        admin_pin="1234",
+        operator_id="admin01",
+        operator_name="管理 太郎",
+        operator_role="admin",
+        paths=src_paths,
+        plan_policy_path=src_policy,
+        local_dict_path=src_seed,
+        now=t0 + timedelta(minutes=5),
+    )
+    assert exp.ok is True and exp.archive_path is not None
+
+    # 1. 新規端末へ復元すると有効・無効の双方の除外状態が忠実に復元されること
+    dst_paths, _, _, _, dst_policy, dst_seed = _make_bcp_terminal(
+        terminal_factory,
+        tmp_path / "bcp_excl_dst",
+    )
+    rst = restore_bcp_backup(
+        exp.archive_path,
+        pw,
+        admin_operator_id="admin01",
+        admin_pin="1234",
+        is_initial_setup=True,
+        paths=dst_paths,
+        plan_policy_path=dst_policy,
+        local_dict_path=dst_seed,
+        local_release_info=None,
+        now=t0 + timedelta(hours=1),
+    )
+    assert rst.ok is True
+    restored_dict = LocalDictionary(dst_paths.dictionary_db, seed_json_path=None)
+    assert restored_dict.recheck_exclusion_terms == frozenset({"同様"})
+    rows = {r["term"]: r["is_active"] for r in restored_dict.list_recheck_exclusions(include_inactive=True)}
+    assert rows == {"同様": 1, "仕様": 0}
+    warns = [w.matched_text for w in recheck_anonymized_text("前回と同様の仕様です。", restored_dict)]
+    assert "同様" not in warns and "仕様" in warns
+
+    # 2. 旧版バックアップ（dictionary.db に recheck_exclusions テーブルが存在しない）も互換復元できること
+    legacy_stage = tmp_path / "legacy_stage"
+    decrypt_archive_to_directory(exp.archive_path, legacy_stage, pw, expected_archive_type="bcp_backup")
+    with closing(sqlite3.connect(str(legacy_stage / "db" / "dictionary.db"))) as conn:
+        conn.execute("DROP TABLE recheck_exclusions")
+        conn.commit()
+    manifest_p = legacy_stage / "backup_manifest.json"
+    m_obj = json.loads(manifest_p.read_text(encoding="utf-8"))
+    m_obj["files"]["db/dictionary.db"]["sha256"] = compute_file_sha256(legacy_stage / "db" / "dictionary.db")
+    m_obj["files"]["db/dictionary.db"]["size"] = (legacy_stage / "db" / "dictionary.db").stat().st_size
+    manifest_p.write_text(json.dumps(m_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    legacy_archive = tmp_path / "legacy_no_excl.cgbackup"
+    encrypt_directory_to_archive(legacy_stage, legacy_archive, pw, archive_type="bcp_backup")
+
+    legacy_dst, _, _, _, legacy_policy, legacy_seed = _make_bcp_terminal(
+        terminal_factory,
+        tmp_path / "bcp_legacy_dst",
+    )
+    insp_legacy = inspect_bcp_backup(legacy_archive, pw, local_plan_policy_path=legacy_policy)
+    assert insp_legacy.ok is True
+    rst_legacy = restore_bcp_backup(
+        legacy_archive,
+        pw,
+        admin_operator_id="admin01",
+        admin_pin="1234",
+        is_initial_setup=True,
+        paths=legacy_dst,
+        plan_policy_path=legacy_policy,
+        local_dict_path=legacy_seed,
+        local_release_info=None,
+        now=t0 + timedelta(hours=2),
+    )
+    assert rst_legacy.ok is True
+    assert LocalDictionary(legacy_dst.dictionary_db, seed_json_path=None).recheck_exclusion_terms == frozenset()
+

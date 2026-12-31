@@ -58,6 +58,14 @@ RESERVED_ENTITY_KEYS: frozenset[str] = frozenset(
 )
 CUSTOM_CATEGORY_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,23}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+# 敬称チェック（src/rechecker.py の REMAINING_HONORIFIC_NAME）と同一の語句パターン（SSOT）
+RECHECK_HONORIFIC_TERM_PATTERN = (
+    r"[一-龥々]{1,5}(?:[ \u3000][一-龥々]{1,4})?[ \u3000]?(?:様|さん|氏|くん|ちゃん)"
+)
+RECHECK_HONORIFIC_TERM_RE = re.compile(RECHECK_HONORIFIC_TERM_PATTERN)
+RECHECK_EXCLUSION_MIN_LEN = 2
+RECHECK_EXCLUSION_MAX_LEN = 30
+_NUMERIC_SYMBOL_ONLY_RE = re.compile(r"^[\d０-９\-ー−\s〒・.,/+()（）]+$")
 # WCAG AA コントラスト比を満たすカスタム種類用パステルパレット (背景色, 文字色)
 CUSTOM_CATEGORY_COLOR_PALETTE: tuple[tuple[str, str], ...] = (
     ("#FFE4E6", "#9F1239"),
@@ -130,6 +138,41 @@ def compute_normalized_dictionary_sha256(pairs: Iterable[tuple[str, str]]) -> st
     ordered = sorted({(str(cat), str(term)) for cat, term in pairs if str(cat) and str(term)})
     canonical = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def compute_normalized_recheck_exclusions_sha256(terms: Iterable[str]) -> str:
+    """有効な誤検出除外語句集合から決定論的な正規化 SHA-256 を算出する."""
+    ordered = sorted({str(t).strip() for t in terms if str(t).strip()})
+    canonical = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def validate_recheck_exclusion_term(term: str) -> str:
+    """敬称チェック誤検出の除外語句を検証して正規化済み文字列を返す."""
+    raw = str(term or "")
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) < RECHECK_EXCLUSION_MIN_LEN or len(cleaned) > RECHECK_EXCLUSION_MAX_LEN:
+        raise ValueError(
+            f"誤検出の除外語句は {RECHECK_EXCLUSION_MIN_LEN}〜{RECHECK_EXCLUSION_MAX_LEN} 文字で入力してください。"
+        )
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("誤検出の除外語句に改行や制御文字は含められません。")
+    if "@" in cleaned:
+        raise ValueError("メールアドレス形式の語句は安全のため除外リストへ登録できません。")
+    if _NUMERIC_SYMBOL_ONLY_RE.fullmatch(cleaned):
+        raise ValueError("数字・記号のみの語句は安全のため除外リストへ登録できません。")
+    if RECHECK_HONORIFIC_TERM_RE.fullmatch(cleaned) is None:
+        sub_match = RECHECK_HONORIFIC_TERM_RE.search(cleaned)
+        if sub_match is not None:
+            raise ValueError(
+                f"「{cleaned}」のうち敬称チェックで赤枠になる部分は「{sub_match.group(0)}」です。"
+                f"確認画面の赤枠に表示された「{sub_match.group(0)}」を登録してください。"
+            )
+        raise ValueError(
+            "敬称チェック（〜様・〜さん・〜氏・〜くん・〜ちゃん）で検出される形式の語句を入力してください"
+            "（例：同様 / 仕様 / 模様）。"
+        )
+    return cleaned
 
 
 def build_flat_regex(terms: Iterable[str]) -> re.Pattern[str]:
@@ -230,6 +273,8 @@ class LocalDictionary:
         self.custom_categories: dict[str, CustomDictionaryCategory] = {}
         self._compiled: dict[str, re.Pattern[str]] = {}
         self._dictionary_sha256: str = compute_normalized_dictionary_sha256(())
+        self._recheck_exclusions: frozenset[str] = frozenset()
+        self._recheck_exclusions_sha256: str = compute_normalized_recheck_exclusions_sha256(())
 
         if self.is_sqlite:
             self._init_sqlite()
@@ -284,6 +329,18 @@ class LocalDictionary:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS recheck_exclusions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    term TEXT NOT NULL UNIQUE,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    added_by TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_recheck_excl_active ON recheck_exclusions(is_active);
                 """
             )
             term_count = int(conn.execute("SELECT COUNT(*) FROM dictionary_terms").fetchone()[0])
@@ -371,6 +428,14 @@ class LocalDictionary:
                     ORDER BY created_at ASC, category_key ASC
                     """
                 ).fetchall()
+                excl_rows = conn.execute(
+                    """
+                    SELECT term
+                    FROM recheck_exclusions
+                    WHERE is_active = 1
+                    ORDER BY id ASC
+                    """
+                ).fetchall()
 
             cleaned: dict[str, list[str]] = {}
             for row in rows:
@@ -389,6 +454,8 @@ class LocalDictionary:
                 )
                 for r in cat_rows
             }
+            self._recheck_exclusions = frozenset(str(r["term"]) for r in excl_rows if str(r["term"]).strip())
+            self._recheck_exclusions_sha256 = compute_normalized_recheck_exclusions_sha256(self._recheck_exclusions)
             if not self.description:
                 self.description = "AI CleanGate 地元固有表現・要注意語句辞書（SQLite）"
             self._compile_categories(cleaned)
@@ -396,6 +463,8 @@ class LocalDictionary:
 
         # 後方互換：レガシー JSON モード
         self.custom_categories = {}
+        self._recheck_exclusions = frozenset()
+        self._recheck_exclusions_sha256 = compute_normalized_recheck_exclusions_sha256(())
         if not self.path.exists():
             self.description = ""
             self._compile_categories({})
@@ -424,6 +493,128 @@ class LocalDictionary:
 
     def compiled_patterns(self) -> dict[str, re.Pattern[str]]:
         return self._compiled
+
+    @property
+    def recheck_exclusion_terms(self) -> frozenset[str]:
+        """有効な敬称チェック誤検出の除外語句集合（完全一致判定用）を返す."""
+        return self._recheck_exclusions
+
+    @property
+    def recheck_exclusions_sha256(self) -> str:
+        """有効な誤検出除外語句集合の正規化 SHA-256 を返す."""
+        return self._recheck_exclusions_sha256
+
+    def add_recheck_exclusion(
+        self,
+        term: str,
+        *,
+        added_by: str = "SYSTEM",
+        note: str = "",
+    ) -> bool:
+        """敬称チェックの誤検出除外語句を追加（または無効化済み語句を再有効化）して永続化する."""
+        if not self.is_sqlite:
+            raise RuntimeError("誤検出の除外リストは SQLite モードでのみ利用可能です。")
+
+        cleaned = validate_recheck_exclusion_term(term)
+        now = _now_jst_iso()
+        with closing(self._connect()) as conn:
+            existing = conn.execute(
+                "SELECT id, is_active FROM recheck_exclusions WHERE term = ?",
+                (cleaned,),
+            ).fetchone()
+            if existing is not None:
+                if int(existing["is_active"]) == 1:
+                    return False
+                conn.execute(
+                    """
+                    UPDATE recheck_exclusions
+                    SET is_active = 1,
+                        added_by = ?,
+                        note = CASE WHEN ? != '' THEN ? ELSE note END,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (added_by, note, note, now, int(existing["id"])),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO recheck_exclusions (
+                        term, is_active, added_by, note, created_at, updated_at
+                    ) VALUES (?, 1, ?, ?, ?, ?)
+                    """,
+                    (cleaned, added_by, note, now, now),
+                )
+            conn.commit()
+
+        self.reload()
+        return True
+
+    def disable_recheck_exclusion(self, term: str, *, operator_id: str = "SYSTEM") -> bool:
+        """敬称チェックの誤検出除外語句を論理無効化（is_active=0）する."""
+        _ = operator_id
+        if not self.is_sqlite:
+            raise RuntimeError("誤検出の除外リストは SQLite モードでのみ利用可能です。")
+        cleaned = str(term or "").strip()
+        if not cleaned:
+            return False
+
+        now = _now_jst_iso()
+        with closing(self._connect()) as conn:
+            cur = conn.execute(
+                """
+                UPDATE recheck_exclusions
+                SET is_active = 0, updated_at = ?
+                WHERE term = ? AND is_active = 1
+                """,
+                (now, cleaned),
+            )
+            changed = cur.rowcount > 0
+            conn.commit()
+
+        if changed:
+            self.reload()
+        return changed
+
+    def enable_recheck_exclusion(self, term: str, *, operator_id: str = "SYSTEM") -> bool:
+        """論理無効化された敬称チェックの誤検出除外語句を再有効化（is_active=1）する."""
+        _ = operator_id
+        if not self.is_sqlite:
+            raise RuntimeError("誤検出の除外リストは SQLite モードでのみ利用可能です。")
+        cleaned = str(term or "").strip()
+        if not cleaned:
+            return False
+
+        now = _now_jst_iso()
+        with closing(self._connect()) as conn:
+            cur = conn.execute(
+                """
+                UPDATE recheck_exclusions
+                SET is_active = 1, updated_at = ?
+                WHERE term = ? AND is_active = 0
+                """,
+                (now, cleaned),
+            )
+            changed = cur.rowcount > 0
+            conn.commit()
+
+        if changed:
+            self.reload()
+        return changed
+
+    def list_recheck_exclusions(self, *, include_inactive: bool = False) -> list[dict[str, Any]]:
+        """登録済みの誤検出除外語句明細一覧を返す."""
+        if not self.is_sqlite:
+            return []
+        where_sql = "" if include_inactive else "WHERE is_active = 1"
+        sql = f"""
+            SELECT id, term, is_active, added_by, note, created_at, updated_at
+            FROM recheck_exclusions
+            {where_sql}
+            ORDER BY term ASC
+        """
+        with closing(self._connect()) as conn:
+            return [dict(r) for r in conn.execute(sql).fetchall()]
 
     def list_custom_categories(self, *, include_inactive: bool = False) -> list[CustomDictionaryCategory]:
         """登録済みカスタム辞書カテゴリ一覧を返す."""

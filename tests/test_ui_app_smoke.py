@@ -346,10 +346,39 @@ _click_by_label(at, "種類を追加")
 at.run(timeout=60)
 assert not at.exception
 assert "病名・疾患名" in list(at.selectbox(key="dict_add_cat_0").options)
-# 監査ログの絞り込み一覧に新規辞書種類操作が含まれていること
+# 監査ログの絞り込み一覧に新規辞書種類操作・誤検出除外操作が含まれていること
 audit_filter_sb = at.selectbox(key="audit_log_action_filter")
 assert "辞書の種類を追加" in list(audit_filter_sb.options)
 assert "辞書の種類を無効化" in list(audit_filter_sb.options)
+assert "誤検出除外リストへ追加" in list(audit_filter_sb.options)
+assert "誤検出除外リストから解除" in list(audit_filter_sb.options)
+
+# 管理者専用：誤検出の除外リスト（必須表記・誤入力保持・追加→解除→再有効化・平文非記録）を検証
+excl_input = at.text_input(key="recheck_excl_add_term_0")
+assert excl_input is not None and "必須" in excl_input.label
+excl_input.input("お客様")
+_click_by_label(at, "除外リストに追加")
+at.run(timeout=60)
+assert not at.exception
+assert any("客様" in e.value for e in at.error)
+assert at.text_input(key="recheck_excl_add_term_0").value == "お客様"
+
+at.text_input(key="recheck_excl_add_term_0").input("同様")
+_click_by_label(at, "除外リストに追加")
+at.run(timeout=60)
+assert not at.exception
+assert at.text_input(key="recheck_excl_add_term_1") is not None
+assert "同様" in list(at.selectbox(key="recheck_excl_disable_select").options)
+
+at.button(key="recheck_excl_disable_btn").click()
+at.run(timeout=60)
+assert not at.exception
+assert "同様" in list(at.selectbox(key="recheck_excl_enable_select").options)
+
+at.button(key="recheck_excl_enable_btn").click()
+at.run(timeout=60)
+assert not at.exception
+assert "同様" in list(at.selectbox(key="recheck_excl_disable_select").options)
 # 詳細オプションタブからドラッグ必須のスライダーが廃止され、セレクトボックス＋3段階プリセットへ一本化されていること
 assert len(at.slider) == 0, f"Unexpected slider widgets: {at.slider}"
 idle_sb = next((sb for sb in at.selectbox if "自動ロック" in sb.label), None)
@@ -438,8 +467,9 @@ assert op_user is not None and op_user.operator_id == "emp001"
 at.button(key="open_settings_btn").click()
 at.run(timeout=60)
 assert not at.exception, f"Operator settings dialog failed: {at.exception}"
-# 隠しフラグ有効時でも一般ユーザーにはカスタム種類管理 UI が非表示であること
+# 隠しフラグ有効時でも一般ユーザーにはカスタム種類管理・誤検出除外リスト UI が非表示であること
 assert not any(ti.key and ti.key.startswith("dict_cat_label_") for ti in at.text_input)
+assert not any(ti.key and ti.key.startswith("recheck_excl_add_term_") for ti in at.text_input)
 assert at.button(key="settings_switch_account_btn") is not None
 at.button(key="settings_switch_account_btn").click()
 at.run(timeout=60)
@@ -451,8 +481,12 @@ assert at.session_state["preselected_login_user_id"] is None
 logger = AuditLogger(AUDIT_DB_PATH, enforce_clock_guard=False)
 verify = logger.verify_chain(record_audit=False)
 assert verify.ok is True and verify.tampered_ids == ()
-actions = {row["action"] for row in logger.fetch_recent(20)}
-assert {"USER_ADD", "LOGIN_OK", "LOGOUT", "LOGIN_FAIL"}.issubset(actions)
+actions = {row["action"] for row in logger.fetch_recent(30)}
+assert {"USER_ADD", "LOGIN_OK", "LOGOUT", "LOGIN_FAIL", "RECHECK_EXCL_ADD", "RECHECK_EXCL_DELETE"}.issubset(actions)
+for row in logger.fetch_recent(30):
+    if row["action"] in {"RECHECK_EXCL_ADD", "RECHECK_EXCL_DELETE"}:
+        assert "同様" not in str(row.get("note", ""))
+        assert "exclusions_sha256=" in str(row.get("note", ""))
 print("UI_APPTEST_SMOKE_OK")
 """
 

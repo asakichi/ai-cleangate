@@ -486,6 +486,8 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     assert "その他" in format_dict_category_label("LOCAL_OTHER")
     assert format_audit_action_label("ANONYMIZE") == "匿名化の実行"
     assert format_audit_action_label("APPROVE_EXPORT") == "USB へ保存"
+    assert format_audit_action_label("RECHECK_EXCL_ADD") == "誤検出除外リストへ追加"
+    assert format_audit_action_label("RECHECK_EXCL_DELETE") == "誤検出除外リストから解除"
     assert "DATE_TIME" in ENTITY_STYLES and ENTITY_STYLES["DATE_TIME"][2] == "日時"
     for cat_key, expected_short in (
         ("PERSON", "氏名"),

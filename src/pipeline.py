@@ -32,7 +32,7 @@ from src.config import (
     DataPaths,
     load_custom_dict_categories_feature,
 )
-from src.dictionary import CustomDictionaryCategory, LocalDictionary
+from src.dictionary import CustomDictionaryCategory, LocalDictionary, validate_recheck_exclusion_term
 from src.loaders import extract_text_with_info, write_utf8_lf
 from src.rechecker import RecheckWarning, recheck_anonymized_text
 
@@ -1253,4 +1253,187 @@ def enable_dictionary_category_with_audit(
             note=f"category_key={str(category_key).strip().upper()}; reactivated=1",
             operator=op,
         )
+    return enabled
+
+
+def _assert_recheck_exclusion_admin(
+    op: OperatorContext,
+    *,
+    auth_store: AuthStore | None = None,
+) -> None:
+    """誤検出除外リスト管理の管理者権限および DB 上の有効管理者を二重検証する."""
+    if not has_permission(op.operator_role, "manage_settings"):
+        raise PermissionError("誤検出の除外リスト管理は管理者のみ実行できます。")
+    if auth_store is not None:
+        user = auth_store.get_user(op.operator_id)
+        if user is None or not user.is_active or not has_permission(user.role, "manage_settings"):
+            raise PermissionError("誤検出の除外リスト管理は有効な管理者アカウントのみ実行できます。")
+
+
+def refresh_pending_recheck_warnings(
+    local_dict_source: Path | LocalDictionary,
+    *,
+    paths: DataPaths = DEFAULT_PATHS,
+) -> int:
+    """保留中ファイルの再検査警告一覧を最新の辞書・誤検出除外リストで再同期する."""
+    if not paths.processing.is_dir():
+        return 0
+    dictionary = (
+        local_dict_source
+        if isinstance(local_dict_source, LocalDictionary)
+        else LocalDictionary(local_dict_source)
+    )
+    updated = 0
+    for meta_file in sorted(paths.processing.glob("*.meta.json")):
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        item_id = str(meta.get("item_id", "")).strip()
+        if not item_id:
+            continue
+        anon_file = _anonymized_path(item_id, paths)
+        if not anon_file.is_file():
+            continue
+        try:
+            anon_text = anon_file.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        warnings = recheck_anonymized_text(anon_text, dictionary)
+        new_serialized = [
+            {
+                "rule_name": w.rule_name,
+                "matched_text": w.matched_text,
+                "message": w.message,
+            }
+            for w in warnings
+        ]
+        if meta.get("recheck_warnings") != new_serialized:
+            meta["recheck_warnings"] = new_serialized
+            write_utf8_lf(meta_file, json.dumps(meta, ensure_ascii=False, indent=2))
+            updated += 1
+    return updated
+
+
+def add_recheck_exclusion_with_audit(
+    dictionary: LocalDictionary,
+    term: str,
+    logger: AuditLogger,
+    *,
+    note: str = "",
+    auth_store: AuthStore | None = None,
+    paths: DataPaths | None = None,
+    operator: OperatorContext | None = None,
+    operator_id: str = "SYSTEM",
+    operator_name: str = "システム",
+    operator_role: str = "system",
+) -> bool:
+    """管理者のみ敬称チェックの誤検出除外語句を追加し、語句本文を平文保存せずに監査ログへ記録する."""
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
+    )
+    _assert_recheck_exclusion_admin(op, auth_store=auth_store)
+    logger.assert_clock_safe(operator=op)
+    cleaned = validate_recheck_exclusion_term(term)
+    was_inactive = any(
+        str(r["term"]) == cleaned and int(r.get("is_active", 1)) == 0
+        for r in dictionary.list_recheck_exclusions(include_inactive=True)
+    )
+    added = dictionary.add_recheck_exclusion(cleaned, added_by=op.operator_id, note=note)
+    if added:
+        note_parts = [
+            "rule=REMAINING_HONORIFIC_NAME",
+            "count=1",
+            f"exclusions_sha256={dictionary.recheck_exclusions_sha256}",
+        ]
+        if was_inactive:
+            note_parts.append("reactivated=1")
+        logger.log_event(
+            action="RECHECK_EXCL_ADD",
+            status="INFO",
+            dictionary_sha256=dictionary.dictionary_sha256,
+            note="; ".join(note_parts),
+            operator=op,
+        )
+        if paths is not None:
+            refresh_pending_recheck_warnings(dictionary, paths=paths)
+    return added
+
+
+def disable_recheck_exclusion_with_audit(
+    dictionary: LocalDictionary,
+    term: str,
+    logger: AuditLogger,
+    *,
+    auth_store: AuthStore | None = None,
+    paths: DataPaths | None = None,
+    operator: OperatorContext | None = None,
+    operator_id: str = "SYSTEM",
+    operator_name: str = "システム",
+    operator_role: str = "system",
+) -> bool:
+    """管理者のみ敬称チェックの誤検出除外語句を論理無効化し、語句本文を平文保存せずに監査ログへ記録する."""
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
+    )
+    _assert_recheck_exclusion_admin(op, auth_store=auth_store)
+    logger.assert_clock_safe(operator=op)
+    disabled = dictionary.disable_recheck_exclusion(term, operator_id=op.operator_id)
+    if disabled:
+        logger.log_event(
+            action="RECHECK_EXCL_DELETE",
+            status="INFO",
+            dictionary_sha256=dictionary.dictionary_sha256,
+            note=(
+                "rule=REMAINING_HONORIFIC_NAME; count=1; "
+                f"exclusions_sha256={dictionary.recheck_exclusions_sha256}"
+            ),
+            operator=op,
+        )
+        if paths is not None:
+            refresh_pending_recheck_warnings(dictionary, paths=paths)
+    return disabled
+
+
+def enable_recheck_exclusion_with_audit(
+    dictionary: LocalDictionary,
+    term: str,
+    logger: AuditLogger,
+    *,
+    auth_store: AuthStore | None = None,
+    paths: DataPaths | None = None,
+    operator: OperatorContext | None = None,
+    operator_id: str = "SYSTEM",
+    operator_name: str = "システム",
+    operator_role: str = "system",
+) -> bool:
+    """管理者のみ論理無効化済みの誤検出除外語句を再有効化し、語句本文を平文保存せずに監査ログへ記録する."""
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
+    )
+    _assert_recheck_exclusion_admin(op, auth_store=auth_store)
+    logger.assert_clock_safe(operator=op)
+    enabled = dictionary.enable_recheck_exclusion(term, operator_id=op.operator_id)
+    if enabled:
+        logger.log_event(
+            action="RECHECK_EXCL_ADD",
+            status="INFO",
+            dictionary_sha256=dictionary.dictionary_sha256,
+            note=(
+                "rule=REMAINING_HONORIFIC_NAME; count=1; reactivated=1; "
+                f"exclusions_sha256={dictionary.recheck_exclusions_sha256}"
+            ),
+            operator=op,
+        )
+        if paths is not None:
+            refresh_pending_recheck_warnings(dictionary, paths=paths)
     return enabled

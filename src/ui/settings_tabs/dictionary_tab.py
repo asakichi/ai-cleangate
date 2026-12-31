@@ -12,10 +12,12 @@ from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger, ClockAnomalyError
 from src.auth import AuthStore, AuthUser, has_permission
 from src.config import (
+    DEFAULT_PATHS,
     MIN_PASSPHRASE_LENGTH,
     USB_DICT_EXPORT_DIRNAME,
     load_custom_dict_categories_feature,
 )
+from src.dictionary import RECHECK_EXCLUSION_MAX_LEN
 from src.dict_transfer import (
     discover_usb_custom_dictionaries,
     discover_usb_dictionary_packs,
@@ -26,10 +28,13 @@ from src.dict_transfer import (
 from src.pipeline import (
     add_dictionary_category_with_audit,
     add_dictionary_term_with_audit,
+    add_recheck_exclusion_with_audit,
     disable_dictionary_category_with_audit,
     disable_dictionary_term_with_audit,
+    disable_recheck_exclusion_with_audit,
     enable_dictionary_category_with_audit,
     enable_dictionary_term_with_audit,
+    enable_recheck_exclusion_with_audit,
 )
 from src.ui.helpers import (
     build_dict_category_options,
@@ -372,6 +377,132 @@ def _render_custom_categories_section(
                     st.error(str(exc))
 
 
+def _render_recheck_exclusions_section(
+    anonymizer: JapaneseAnonymizer,
+    logger: AuditLogger,
+    auth_store: AuthStore,
+    current_user: AuthUser,
+    *,
+    clock_blocked: bool,
+) -> None:
+    """管理者専用：敬称チェック誤検出の除外リスト（「要確認」を出さない語句）."""
+    all_rows = anonymizer.dictionary.list_recheck_exclusions(include_inactive=True)
+    active_terms = [str(r["term"]) for r in all_rows if int(r.get("is_active", 1)) == 1]
+    inactive_terms = [str(r["term"]) for r in all_rows if int(r.get("is_active", 1)) == 0]
+
+    st.divider()
+    st.markdown("**管理者専用：誤検出の除外リスト（「要確認」を出さない語句）**")
+    with st.expander(
+        f"🛡️ 敬称チェックの誤検出を除外する（登録済 {len(active_terms)} 件）",
+        expanded=False,
+    ):
+        st.caption(
+            "「同様」「仕様」「模様」など、個人情報ではないのに敬称チェック（〜様・〜さん等）で"
+            "「要確認」の赤枠が出てしまう語句を登録します。"
+            "自動匿名化そのものは解除されず、確認画面の赤枠に表示された語句と完全一致する場合のみ警告を抑止します。"
+        )
+
+        excl_nonce = int(st.session_state.get("recheck_excl_add_nonce", 0))
+        with st.form(f"admin_recheck_excl_add_form_{excl_nonce}", clear_on_submit=False):
+            excl_term_in = st.text_input(
+                "赤枠を出さない語句（必須・例：同様 / 仕様 / 模様）",
+                placeholder="確認画面の赤枠に表示された語句をそのまま入力（2〜30文字）",
+                max_chars=RECHECK_EXCLUSION_MAX_LEN,
+                key=f"recheck_excl_add_term_{excl_nonce}",
+            )
+            add_excl_sub = st.form_submit_button(
+                "除外リストに追加",
+                disabled=clock_blocked,
+            )
+
+        if add_excl_sub:
+            try:
+                added = add_recheck_exclusion_with_audit(
+                    anonymizer.dictionary,
+                    excl_term_in,
+                    logger,
+                    auth_store=auth_store,
+                    paths=DEFAULT_PATHS,
+                    **operator_kwargs(current_user),
+                )
+            except (ValueError, PermissionError, ClockAnomalyError, RuntimeError) as exc:
+                st.error(str(exc))
+            else:
+                if added:
+                    st.session_state["recheck_excl_add_nonce"] = excl_nonce + 1
+                    st.session_state["dict_flash_success"] = (
+                        f"誤検出の除外リストに追加しました：{excl_term_in.strip()}"
+                    )
+                    st.rerun()
+                else:
+                    st.warning("すでに誤検出の除外リストへ登録されています。")
+
+        if active_terms:
+            st.markdown(f"**登録済みの除外語句（{len(active_terms)}件）**")
+            render_chips(active_terms, icon="🛡️")
+            dis_term = st.selectbox(
+                "除外を解除する語句（再び「要確認」の対象に戻します）",
+                options=active_terms,
+                key="recheck_excl_disable_select",
+            )
+            if st.button(
+                "選択した語句の除外を解除する",
+                key="recheck_excl_disable_btn",
+                disabled=clock_blocked,
+            ):
+                try:
+                    changed = disable_recheck_exclusion_with_audit(
+                        anonymizer.dictionary,
+                        dis_term,
+                        logger,
+                        auth_store=auth_store,
+                        paths=DEFAULT_PATHS,
+                        **operator_kwargs(current_user),
+                    )
+                except (ValueError, PermissionError, ClockAnomalyError, RuntimeError) as exc:
+                    st.error(str(exc))
+                else:
+                    if changed:
+                        st.session_state["dict_flash_success"] = (
+                            f"「{dis_term}」の誤検出除外を解除しました（下の欄からいつでも元に戻せます）。"
+                        )
+                        st.rerun()
+                    else:
+                        st.warning("対象の語句はすでに解除されています。")
+        else:
+            st.caption("現在、誤検出の除外リストに語句は登録されていません。")
+
+        if inactive_terms:
+            st.markdown(f"**解除済みの除外語句（元に戻せます・{len(inactive_terms)}件）**")
+            en_term = st.selectbox(
+                "再び除外リストへ戻す語句",
+                options=inactive_terms,
+                key="recheck_excl_enable_select",
+            )
+            if st.button(
+                "選択した語句を元に戻す（再有効化）",
+                key="recheck_excl_enable_btn",
+                disabled=clock_blocked,
+            ):
+                try:
+                    changed = enable_recheck_exclusion_with_audit(
+                        anonymizer.dictionary,
+                        en_term,
+                        logger,
+                        auth_store=auth_store,
+                        paths=DEFAULT_PATHS,
+                        **operator_kwargs(current_user),
+                    )
+                except (ValueError, PermissionError, ClockAnomalyError, RuntimeError) as exc:
+                    st.error(str(exc))
+                else:
+                    if changed:
+                        st.session_state["dict_flash_success"] = (
+                            f"誤検出の除外リストへ戻しました：{en_term}"
+                        )
+                        st.rerun()
+
+
 def render_dictionary_settings_tab(
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
@@ -531,6 +662,16 @@ def render_dictionary_settings_tab(
                 if enabled:
                     st.session_state["dict_flash_success"] = f"元に戻しました：{picked_inact[1]}"
                     st.rerun()
+
+    # 管理者専用：敬称チェック誤検出の除外リスト（「要確認」を出さない語句）
+    if auth_store is not None and has_permission(current_user.role, "manage_settings"):
+        _render_recheck_exclusions_section(
+            anonymizer,
+            logger,
+            auth_store,
+            current_user,
+            clock_blocked=clock_blocked,
+        )
 
     # 管理者専用：育成辞書の持ち出し・更新辞書 USB 安全マージ・他拠点辞書マージ（§8.4）
     if auth_store is not None and has_permission(current_user.role, "manage_dictionary_transfer"):

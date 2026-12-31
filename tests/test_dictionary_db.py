@@ -17,6 +17,8 @@ from src.dictionary import (
     build_flat_regex,
     build_trie_regex,
     compute_normalized_dictionary_sha256,
+    compute_normalized_recheck_exclusions_sha256,
+    validate_recheck_exclusion_term,
 )
 from src.rechecker import recheck_anonymized_text
 
@@ -280,3 +282,63 @@ def test_anonymizer_and_rechecker_with_sqlite_dictionary(tmp_path: Path) -> None
     engine.dictionary.disable_term("LOCAL_FACILITY", "さくら介護センター", operator_id="op01")
     res2 = engine.anonymize("さくら介護センターへ連絡")
     assert "さくら介護センター" in res2.anonymized_text
+
+
+def test_recheck_exclusions_crud_validation_and_sha256_isolation(tmp_path: Path) -> None:
+    """敬称チェック誤検出の除外リストの永続化・バリデーション・既存 dictionary_sha256 不変性を検証."""
+    db_path = tmp_path / "dictionary.db"
+    ld = LocalDictionary(db_path, seed_json_path=LOCAL_DICT_PATH)
+    base_dict_sha = ld.dictionary_sha256
+    empty_excl_sha = compute_normalized_recheck_exclusions_sha256(())
+    assert ld.recheck_exclusion_terms == frozenset()
+    assert ld.recheck_exclusions_sha256 == empty_excl_sha
+
+    # 1. 不正語句のバリデーション拒否（1文字・制御文字・メール・数字記号・非敬称・先頭ひらがな含む語）
+    for invalid in ("", "   ", "様", "氏", "同\n様", "test@example.jp", "090-1234-5678", "123456789012", "宝塚市役所"):
+        with pytest.raises(ValueError):
+            validate_recheck_exclusion_term(invalid)
+    with pytest.raises(ValueError, match="客様"):
+        validate_recheck_exclusion_term("お客様")
+    with pytest.raises(ValueError, match="担当者様"):
+        validate_recheck_exclusion_term("ご担当者様")
+
+    # 2. 正常追加・重複拒否・論理無効化・再有効化（dictionary_sha256 は一切変化しないこと）
+    assert ld.add_recheck_exclusion(" 同様 ", added_by="admin01") is True
+    assert ld.add_recheck_exclusion("同様", added_by="admin01") is False
+    assert ld.recheck_exclusion_terms == frozenset({"同様"})
+    assert ld.dictionary_sha256 == base_dict_sha
+    added_excl_sha = ld.recheck_exclusions_sha256
+    assert added_excl_sha == compute_normalized_recheck_exclusions_sha256(["同様"])
+    assert added_excl_sha != empty_excl_sha
+
+    # 再オープン後も永続保持されること
+    reopened = LocalDictionary(db_path, seed_json_path=LOCAL_DICT_PATH)
+    assert reopened.recheck_exclusion_terms == frozenset({"同様"})
+    assert reopened.recheck_exclusions_sha256 == added_excl_sha
+
+    # 論理無効化 → アクティブ集合から外れ、include_inactive=True でのみ残存
+    assert ld.disable_recheck_exclusion("同様", operator_id="admin01") is True
+    assert ld.disable_recheck_exclusion("同様", operator_id="admin01") is False
+    assert ld.recheck_exclusion_terms == frozenset()
+    assert ld.recheck_exclusions_sha256 == empty_excl_sha
+    assert ld.dictionary_sha256 == base_dict_sha
+    all_rows = ld.list_recheck_exclusions(include_inactive=True)
+    assert len(all_rows) == 1 and all_rows[0]["term"] == "同様" and all_rows[0]["is_active"] == 0
+
+    # enable_recheck_exclusion および add_recheck_exclusion の双方で再有効化できること
+    assert ld.enable_recheck_exclusion("同様", operator_id="admin01") is True
+    assert ld.enable_recheck_exclusion("同様", operator_id="admin01") is False
+    assert ld.recheck_exclusion_terms == frozenset({"同様"})
+    assert ld.recheck_exclusions_sha256 == added_excl_sha
+
+    assert ld.disable_recheck_exclusion("同様", operator_id="admin01") is True
+    assert ld.add_recheck_exclusion("同様", added_by="admin02", note="再登録") is True
+    row = ld.list_recheck_exclusions()[0]
+    assert row["added_by"] == "admin02" and row["note"] == "再登録"
+
+    # 3. JSON 互換モードでは読み取り空集合・書き込みは RuntimeError で安全保護
+    ld_json = LocalDictionary(LOCAL_DICT_PATH)
+    assert ld_json.recheck_exclusion_terms == frozenset()
+    assert ld_json.list_recheck_exclusions() == []
+    with pytest.raises(RuntimeError):
+        ld_json.add_recheck_exclusion("同様")
