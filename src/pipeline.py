@@ -391,6 +391,7 @@ def process_raw_file(
                 }
                 for w in warnings
             ],
+            "initial_warn": bool(warnings),
             "reviewed": False,
         }
         write_utf8_lf(_meta_path(item_id, paths), json.dumps(meta, ensure_ascii=False, indent=2))

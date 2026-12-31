@@ -391,9 +391,16 @@ def item_status(item: dict[str, Any]) -> str:
 
 
 def sort_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """要確認 → 自動チェック済（未確認） → 確認済の優先順、同順位はファイル名昇順で整列する."""
-    order = {"warn": 0, "auto": 1, "done": 2}
-    return sorted(items, key=lambda it: (order[item_status(it)], it.get("filename", "")))
+    """投入時の要確認有無とファイル名昇順で整列する（確認未／済の切替で並び順を変えない）."""
+
+    def _sort_key(it: dict[str, Any]) -> tuple[int, str, str]:
+        if "initial_warn" in it:
+            is_warn_group = bool(it.get("initial_warn"))
+        else:
+            is_warn_group = bool(it.get("recheck_warnings"))
+        return (0 if is_warn_group else 1, str(it.get("filename", "")), str(it.get("item_id", "")))
+
+    return sorted(items, key=_sort_key)
 
 
 def summarize_pending_counts(items: Sequence[dict[str, Any]]) -> tuple[int, int, int, int]:

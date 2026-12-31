@@ -70,24 +70,27 @@ def test_build_download_payload_single_and_zip() -> None:
 
 
 def test_item_status_and_sort_items_priority() -> None:
-    """warn → auto → done の優先順（警告あり確認済は done）および同順位のファイル名昇順を検証."""
-    it_done = {"filename": "a_done.txt", "reviewed": True, "recheck_warnings": []}
+    """投入時の要確認先頭＋ファイル名昇順を維持し、確認未／済で並び順が変わらないことを検証."""
+    it_done = {"filename": "a_done.txt", "reviewed": True, "recheck_warnings": [], "initial_warn": False}
     it_done_with_warn = {
         "filename": "z_done_warn.txt",
         "reviewed": True,
         "recheck_warnings": [{"rule": "JP_PHONE"}],
+        "initial_warn": True,
     }
-    it_auto_b = {"filename": "b_auto.txt", "reviewed": False, "recheck_warnings": []}
-    it_auto_a = {"filename": "a_auto.txt", "reviewed": False, "recheck_warnings": []}
+    it_auto_b = {"filename": "b_auto.txt", "reviewed": False, "recheck_warnings": [], "initial_warn": False}
+    it_auto_a = {"filename": "a_auto.txt", "reviewed": False, "recheck_warnings": [], "initial_warn": False}
     it_warn_b = {
         "filename": "z_warn.txt",
         "reviewed": False,
         "recheck_warnings": [{"rule": "JP_PHONE"}],
+        "initial_warn": True,
     }
     it_warn_a = {
         "filename": "a_warn.txt",
         "reviewed": False,
         "recheck_warnings": [{"rule": "LOCAL_DICT"}],
+        "initial_warn": True,
     }
 
     assert item_status(it_warn_a) == "warn"
@@ -97,26 +100,34 @@ def test_item_status_and_sort_items_priority() -> None:
     assert item_status(it_done_with_warn) == "done"
 
     ordered = sort_items([it_done_with_warn, it_done, it_auto_b, it_warn_b, it_auto_a, it_warn_a])
-    assert [it["filename"] for it in ordered] == [
+    expected_names = [
         "a_warn.txt",
+        "z_done_warn.txt",
         "z_warn.txt",
         "a_auto.txt",
-        "b_auto.txt",
         "a_done.txt",
-        "z_done_warn.txt",
+        "b_auto.txt",
     ]
+    assert [it["filename"] for it in ordered] == expected_names
+
+    # 要確認・自動チェック済のいずれを確認済にしても、並び順が一切変わらないこと（空間記憶保護）
+    it_warn_a["recheck_warnings"] = []
+    it_warn_a["reviewed"] = True
+    it_auto_a["reviewed"] = True
+    assert [it["filename"] for it in sort_items(ordered)] == expected_names
 
     # 100件すべて自動チェック済みのあと 1件目視確認しても、自動チェック済は 100件のまま・確認済が 1件になること
     hundred_items = [
-        {"filename": f"f_{i:03d}.txt", "reviewed": False, "recheck_warnings": []}
+        {"filename": f"f_{i:03d}.txt", "reviewed": False, "recheck_warnings": [], "initial_warn": False}
         for i in range(100)
     ]
     assert summarize_pending_counts(hundred_items) == (100, 0, 100, 0)
     hundred_items[0]["reviewed"] = True
     assert summarize_pending_counts(hundred_items) == (100, 0, 100, 1)
+    assert sort_items(hundred_items)[0]["filename"] == "f_000.txt"
 
     # 要確認・自動チェック済・確認済が混在していても独立軸で正しく集計されること
-    assert summarize_pending_counts(ordered) == (6, 2, 4, 2)
+    assert summarize_pending_counts(ordered) == (6, 1, 5, 4)
 
 
 def test_resolve_safe_clock_input_date_all_fallbacks(make_jst) -> None:
