@@ -466,13 +466,67 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     assert normalize_pin_input("０９８７６５") == "098765"
     assert normalize_id_input("　ａｄｍｉｎ＿０１ ") == "admin_01"
 
-    # 2. 平易日本語ラベルと DATE_TIME 定義
+    # 2. 平易日本語ラベルと DATE_TIME 定義・新規辞書カテゴリ（全8種）の検証
+    from src.anonymizer import JapaneseAnonymizer
+    from src.ui.helpers import build_dict_category_options
+    from src.ui_components import render_highlighted_anonymized, render_highlighted_original
+
     assert "施設" in format_dict_category_label("LOCAL_FACILITY")
     assert "団体" in format_dict_category_label("LOCAL_ORG")
     assert "地域" in format_dict_category_label("LOCAL_AREA")
+    assert "人名" in format_dict_category_label("PERSON")
+    assert "商品名" in format_dict_category_label("LOCAL_PRODUCT")
+    assert "プロジェクト" in format_dict_category_label("LOCAL_PROJECT")
+    assert "部署" in format_dict_category_label("LOCAL_DEPT")
+    assert "その他" in format_dict_category_label("LOCAL_OTHER")
     assert format_audit_action_label("ANONYMIZE") == "匿名化の実行"
     assert format_audit_action_label("APPROVE_EXPORT") == "USB へ保存"
     assert "DATE_TIME" in ENTITY_STYLES and ENTITY_STYLES["DATE_TIME"][2] == "日時"
+    for cat_key, expected_short in (
+        ("PERSON", "氏名"),
+        ("LOCAL_PRODUCT", "商品"),
+        ("LOCAL_PROJECT", "案件"),
+        ("LOCAL_DEPT", "部署"),
+        ("LOCAL_OTHER", "その他"),
+    ):
+        assert cat_key in ENTITY_STYLES and ENTITY_STYLES[cat_key][2] == expected_short
+
+    cat_opts = build_dict_category_options(["LOCAL_AREA", "CUSTOM_EXTRA"])
+    assert cat_opts[:8] == [
+        "LOCAL_FACILITY",
+        "LOCAL_ORG",
+        "LOCAL_AREA",
+        "PERSON",
+        "LOCAL_PRODUCT",
+        "LOCAL_PROJECT",
+        "LOCAL_DEPT",
+        "LOCAL_OTHER",
+    ]
+    assert cat_opts[-1] == "CUSTOM_EXTRA"
+
+    dict_db = tmp_path / "dict_cats_test.db"
+    anon = JapaneseAnonymizer(dict_db, use_presidio=False, seed_json_path=None)
+    assert anon.dictionary.add_term("PERSON", "難読 太郎", added_by="admin01") is True
+    assert anon.dictionary.add_term("LOCAL_PRODUCT", "クリーンゲートPro", added_by="admin01") is True
+    assert anon.dictionary.add_term("LOCAL_PROJECT", "次世代DX計画", added_by="admin01") is True
+    assert anon.dictionary.add_term("LOCAL_DEPT", "デジタル推進課", added_by="admin01") is True
+    assert anon.dictionary.add_term("LOCAL_OTHER", "暗号コードZ9", added_by="admin01") is True
+    res = anon.anonymize(
+        "デジタル推進課の難読 太郎が次世代DX計画でクリーンゲートProと暗号コードZ9を確認した。"
+    )
+    assert "[PERSON_001]" in res.anonymized_text
+    assert "[LOCAL_PRODUCT_001]" in res.anonymized_text
+    assert "[LOCAL_PROJECT_001]" in res.anonymized_text
+    assert "[LOCAL_DEPT_001]" in res.anonymized_text
+    assert "[LOCAL_OTHER_001]" in res.anonymized_text
+    hl_orig = render_highlighted_original(
+        res.original_text,
+        [{"start": m.start, "end": m.end, "entity_type": m.entity_type} for m in res.matches],
+    )
+    for label in ("氏名", "商品", "案件", "部署", "その他"):
+        assert label in hl_orig
+    hl_anon = render_highlighted_anonymized(res.anonymized_text, [])
+    assert "[PERSON_001]" in hl_anon and "[LOCAL_PROJECT_001]" in hl_anon
 
     # 3. 3段階感度プリセット相互変換
     assert threshold_to_preset_key(0.30) == "strict"

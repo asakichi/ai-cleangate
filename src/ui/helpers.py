@@ -46,6 +46,11 @@ DICT_CATEGORY_LABELS: dict[str, str] = {
     "LOCAL_FACILITY": "施設名（病院・役所・駅など）",
     "LOCAL_ORG": "団体・企業名",
     "LOCAL_AREA": "地域名（市区町村・町名など）",
+    "PERSON": "人名（氏名・通称・職員名など）",
+    "LOCAL_PRODUCT": "商品名・サービス名",
+    "LOCAL_PROJECT": "プロジェクト・案件名",
+    "LOCAL_DEPT": "部署・チーム名",
+    "LOCAL_OTHER": "その他（社内用語・固有語句）",
 }
 
 # 監査ログ操作種別の平易な日本語ラベル
@@ -133,6 +138,18 @@ def normalize_id_input(raw: str) -> str:
 def format_dict_category_label(category: str) -> str:
     """地元辞書の内部カテゴリキーを平易な日本語へ変換する."""
     return DICT_CATEGORY_LABELS.get(category, category)
+
+
+def build_dict_category_options(existing_categories: Sequence[str] = ()) -> list[str]:
+    """辞書追加フォーム用の種類一覧を構築する（標準定義順＋DB 上の未知カテゴリ）."""
+    options = list(DICT_CATEGORY_LABELS.keys())
+    seen = set(options)
+    for cat in existing_categories:
+        cleaned = str(cat).strip()
+        if cleaned and cleaned not in seen:
+            options.append(cleaned)
+            seen.add(cleaned)
+    return options
 
 
 def format_audit_action_label(action: str) -> str:

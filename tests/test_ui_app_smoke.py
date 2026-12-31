@@ -32,6 +32,7 @@ from streamlit.testing.v1 import AppTest
 from src.audit_log import AuditLogger
 from src.auth import AuthStore
 from src.config import AUDIT_DB_PATH, format_app_version
+from src.ui.helpers import DICT_CATEGORY_LABELS
 
 at = AppTest.from_file(str(project_root / "app.py"), default_timeout=60)
 
@@ -137,11 +138,16 @@ for p in list((usb_root / "相談記録").glob("*.txt")) + list((usb_root / "日
 at.run(timeout=60)
 assert not at.exception
 
-# 3. 設定ダイアログを開いて 6 タブが例外なく描画され、時刻点検メモ（text_area）と時・分・秒数値入力が動作すること
+# 3. 設定ダイアログを開いて 6 タブが例外なく描画され、辞書8カテゴリ・時刻点検メモ・時分秒入力が動作すること
 at.button(key="open_settings_btn").click()
 at.run(timeout=60)
 assert not at.exception, f"Settings dialog render failed: {at.exception}"
 assert at.session_state["show_settings"] is True
+dict_cat_sb = at.selectbox(key="dict_add_cat_0")
+assert dict_cat_sb is not None
+assert list(dict_cat_sb.options)[:8] == list(DICT_CATEGORY_LABELS.values()), (
+    f"Unexpected dict category options: {dict_cat_sb.options}"
+)
 assert any(ta.label == "確認メモ（任意）" for ta in at.text_area)
 assert not any(b.key in {"clock_adj_hour_up", "clock_adj_min_up"} for b in at.button)
 

@@ -25,6 +25,7 @@ from src.pipeline import (
     enable_dictionary_term_with_audit,
 )
 from src.ui.helpers import (
+    build_dict_category_options,
     format_dict_category_label,
     normalize_pin_input,
     operator_kwargs,
@@ -315,24 +316,24 @@ def render_dictionary_settings_tab(
         st.error("時刻異常を検知中のため、辞書の追加・削除・出力・取込は一時停止しています。")
 
     categories = anonymizer.dictionary.categories
-    st.caption("ここへ登録した地元の施設名・団体名・地域名は、自動的に隠されるようになります。")
+    ordered_cat_options = build_dict_category_options(list(categories.keys()))
+    st.caption("ここへ登録した施設名・団体名・地域名・人名・商品名などの固有名詞は、自動的に隠されるようになります。")
 
     add_nonce = int(st.session_state.get("dict_add_form_nonce", 0))
     with st.form(f"add_dict_term_modal_{add_nonce}", clear_on_submit=False):
         st.markdown("**語句を追加する**")
-        cat_options = list(categories.keys()) or ["LOCAL_FACILITY", "LOCAL_ORG", "LOCAL_AREA"]
         c1, c2 = st.columns([1.2, 1.8])
         with c1:
             new_cat = st.selectbox(
                 "種類（必須）",
-                options=cat_options,
+                options=ordered_cat_options,
                 format_func=format_dict_category_label,
                 key=f"dict_add_cat_{add_nonce}",
             )
         with c2:
             new_term = st.text_input(
                 "隠したい固有名詞（必須）",
-                placeholder="例：〇〇小学校 / △△クリニック",
+                placeholder="例：〇〇小学校 / 山田太郎 / 製品A / △△推進課",
                 key=f"dict_add_term_{add_nonce}",
             )
         if st.form_submit_button(
@@ -366,7 +367,10 @@ def render_dictionary_settings_tab(
         placeholder="例：市役所 / 駅（空欄ですべて表示）",
         key="dict_search_kw",
     ).strip()
-    for cat, terms in categories.items():
+    for cat in ordered_cat_options:
+        terms = categories.get(cat, [])
+        if not terms:
+            continue
         filtered = [t for t in terms if (not search_kw) or (search_kw.lower() in t.lower())]
         cat_label = format_dict_category_label(cat)
         expanded_default = bool(search_kw) or (len(filtered) <= 15)
@@ -376,7 +380,7 @@ def render_dictionary_settings_tab(
             else:
                 st.caption("該当する語句はありません。")
 
-    non_empty_cats = [cat for cat, terms in categories.items() if terms]
+    non_empty_cats = [cat for cat in ordered_cat_options if categories.get(cat)]
     if non_empty_cats:
         st.divider()
         st.markdown("**語句を辞書から除外する（あとで元に戻せます）**")
