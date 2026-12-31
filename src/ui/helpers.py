@@ -10,6 +10,7 @@ import inspect
 import io
 from pathlib import Path
 import tempfile
+import time
 import unicodedata
 import zipfile
 from typing import Any
@@ -34,6 +35,8 @@ from src.pipeline import ingest_uploaded_file, item_needs_attention, list_pendin
 from src.ui_components import render_bcp_inspect_card
 
 UPLOAD_TYPES = sorted(ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS)
+USB_PICKER_MAX_FILES = 1000
+USB_ALL_FOLDERS_KEY = "__ALL__"
 
 # 設定モーダル内の入力フィールド幅比率（ログイン画面 48% 幅と統一・中央配置）
 NARROW_FIELD_COLUMNS: tuple[float, float, float] = (2.6, 4.8, 2.6)
@@ -158,27 +161,30 @@ def preset_key_to_threshold(preset_key: str) -> float:
     return 0.50
 
 
-def discover_usb_input_files(
+def discover_usb_input_files_with_limit(
     *,
     usb_mounts: Sequence[Path] | None = None,
-    max_files: int = 200,
-) -> list[tuple[Path, Path]]:
-    """接続中 USB 内の対応ファイル一覧を (USBルート, ファイルパス) の組で安全に返す.
+    max_files: int = USB_PICKER_MAX_FILES,
+) -> tuple[list[tuple[Path, Path]], bool]:
+    """接続中 USB 内の対応ファイル一覧と上限超過フラグを安全に返す.
 
     出力先・隔離・監査・バックアップ等の管理フォルダおよび隠し要素・シンボリックリンクは除外する。
     """
     mounts = list(find_usb_mounts(require_writable=False)) if usb_mounts is None else list(usb_mounts)
+    limit = max(1, int(max_files))
     results: list[tuple[Path, Path]] = []
+    truncated = False
 
     def _walk(usb_root: Path, directory: Path, depth: int) -> None:
-        if len(results) >= max_files or depth > 5:
+        nonlocal truncated
+        if truncated or depth > 5:
             return
         try:
             entries = sorted(directory.iterdir(), key=lambda p: (not p.is_file(), p.name.lower()))
         except OSError:
             return
         for entry in entries:
-            if len(results) >= max_files:
+            if truncated:
                 return
             if entry.name.startswith(".") or entry.is_symlink():
                 continue
@@ -187,12 +193,151 @@ def discover_usb_input_files(
                     continue
                 _walk(usb_root, entry, depth + 1)
             elif entry.is_file() and entry.suffix.lower() in SUPPORTED_EXTENSIONS:
+                if len(results) >= limit:
+                    truncated = True
+                    return
                 results.append((usb_root, entry))
 
     for mount in mounts:
         if mount.is_dir():
             _walk(mount, mount, 0)
-    return results
+            if truncated:
+                break
+    return results, truncated
+
+
+def discover_usb_input_files(
+    *,
+    usb_mounts: Sequence[Path] | None = None,
+    max_files: int = USB_PICKER_MAX_FILES,
+) -> list[tuple[Path, Path]]:
+    """接続中 USB 内の対応ファイル一覧を (USBルート, ファイルパス) の組で安全に返す."""
+    files, _ = discover_usb_input_files_with_limit(usb_mounts=usb_mounts, max_files=max_files)
+    return files
+
+
+def build_usb_folder_options(
+    usb_files: Sequence[tuple[Path, Path]],
+) -> list[tuple[str, str, list[Path]]]:
+    """USB 内のフォルダ階層（サブフォルダ再帰含む）ごとの一括選択候補を返す.
+
+    戻り値は (folder_key, 表示ラベル, 対象ファイルパス一覧) のリスト。
+    """
+    all_paths = [fpath for _, fpath in usb_files]
+    options: list[tuple[str, str, list[Path]]] = [
+        (USB_ALL_FOLDERS_KEY, f"📁 すべてのフォルダ（{len(all_paths)}件）", all_paths)
+    ]
+    if not usb_files:
+        return options
+
+    unique_roots: list[Path] = []
+    seen_roots: set[Path] = set()
+    for root, _ in usb_files:
+        if root not in seen_roots:
+            seen_roots.add(root)
+            unique_roots.append(root)
+    multi_root = len(unique_roots) > 1
+
+    # (root_index, rel_posix, is_direct_only) -> list[Path]
+    folder_map: dict[tuple[Path, str, bool], list[Path]] = {}
+    root_has_subdirs: set[Path] = set()
+
+    for root, fpath in usb_files:
+        try:
+            rel_parent = fpath.parent.relative_to(root)
+            parts = rel_parent.parts
+        except ValueError:
+            parts = ()
+
+        if multi_root:
+            folder_map.setdefault((root, "", False), []).append(fpath)
+
+        if not parts:
+            folder_map.setdefault((root, "", True), []).append(fpath)
+        else:
+            root_has_subdirs.add(root)
+            for depth in range(1, len(parts) + 1):
+                rel_key = "/".join(parts[:depth])
+                folder_map.setdefault((root, rel_key, False), []).append(fpath)
+
+    ordered_keys = sorted(
+        folder_map.keys(),
+        key=lambda item: (item[0].name.lower(), item[2], item[1].lower()),
+    )
+    for root, rel_key, is_direct_only in ordered_keys:
+        paths = folder_map[(root, rel_key, is_direct_only)]
+        if is_direct_only:
+            # 単一 USB でサブフォルダが存在しない場合は「すべてのフォルダ」と完全重複するため省略
+            if not multi_root and root not in root_has_subdirs:
+                continue
+            label_prefix = f"{root.name} / " if multi_root else ""
+            key = f"direct::{root}"
+            label = f"📁 {label_prefix}(直下のみ)（{len(paths)}件）"
+        elif rel_key == "":
+            key = f"root::{root}"
+            label = f"📁 {root.name}（配下すべて：{len(paths)}件）"
+        else:
+            label_prefix = f"{root.name} / " if multi_root else ""
+            key = f"dir::{root}::{rel_key}"
+            label = f"📁 {label_prefix}{rel_key}（配下すべて：{len(paths)}件）"
+        options.append((key, label, paths))
+
+    return options
+
+
+def apply_usb_range_selection(
+    ordered_paths: Sequence[Path],
+    current_selected: set[str],
+    start_no: int,
+    end_no: int,
+    *,
+    select: bool = True,
+) -> set[str]:
+    """1 始まりの番号範囲（両端含む）で USB ファイル選択状態を一括追加または解除する."""
+    updated = set(current_selected)
+    total = len(ordered_paths)
+    if total == 0:
+        return updated
+
+    lo = max(1, min(int(start_no), int(end_no)))
+    hi = min(total, max(int(start_no), int(end_no)))
+    if lo > total or hi < 1:
+        return updated
+
+    for idx in range(lo - 1, hi):
+        key = str(ordered_paths[idx])
+        if select:
+            updated.add(key)
+        else:
+            updated.discard(key)
+    return updated
+
+
+def build_usb_picker_rows(
+    usb_files: Sequence[tuple[Path, Path]],
+    selected_keys: set[str],
+) -> list[dict[str, Any]]:
+    """USB 一覧テーブル（st.data_editor）向けの行データ一覧を構築する."""
+    multi_root = len({root for root, _ in usb_files}) > 1
+    rows: list[dict[str, Any]] = []
+    for idx, (root, fpath) in enumerate(usb_files, start=1):
+        try:
+            rel_parent = fpath.parent.relative_to(root).as_posix()
+        except ValueError:
+            rel_parent = "."
+        if rel_parent in ("", "."):
+            folder_disp = f"{root.name} / (直下)" if multi_root else "(直下)"
+        else:
+            folder_disp = f"{root.name} / {rel_parent}" if multi_root else rel_parent
+        rows.append(
+            {
+                "選択": str(fpath) in selected_keys,
+                "No.": idx,
+                "フォルダ": folder_disp,
+                "ファイル名": fpath.name,
+            }
+        )
+    return rows
 
 
 def container_align_kwargs(
@@ -211,14 +356,6 @@ def container_align_kwargs(
     if "vertical_alignment" in params:
         kwargs["vertical_alignment"] = vertical_alignment
     return kwargs
-
-
-def multiselect_no_filter_kwargs() -> dict[str, Any]:
-    """Streamlit バージョン差を吸収しつつ st.multiselect の文字検索無効化引数を返す."""
-    params = inspect.signature(st.multiselect).parameters
-    if "filter_mode" in params:
-        return {"filter_mode": None}
-    return {}
 
 
 def operator_kwargs(user: AuthUser) -> dict[str, str]:
@@ -418,6 +555,8 @@ def process_uploaded_files(
             return
         if not outcome.success:
             errors.append(f"{outcome.filename}（読み取り失敗：隔離済み）")
+        if st.session_state.get("last_activity_ts") is not None:
+            st.session_state["last_activity_ts"] = time.time()
         progress.progress((idx + 1) / total, text=f"匿名化しています…（{idx + 1} / {total}件）")
 
     progress.empty()
@@ -425,6 +564,8 @@ def process_uploaded_files(
         st.session_state["ingest_errors"] = errors
     st.session_state["uploader_nonce"] += 1
     st.session_state["show_add_uploader"] = False
+    if st.session_state.get("last_activity_ts") is not None:
+        st.session_state["last_activity_ts"] = time.time()
     st.session_state.pop("completed_info", None)
     st.session_state.pop("pending_download", None)
     st.session_state.pop("confirm_discard_all", None)
@@ -453,6 +594,8 @@ def process_usb_selected_files(
             payload = fpath.read_bytes()
         except OSError:
             errors.append(f"{fpath.name}（USB からの読み取りに失敗しました）")
+            if st.session_state.get("last_activity_ts") is not None:
+                st.session_state["last_activity_ts"] = time.time()
             progress.progress((idx + 1) / total, text=f"USB から取り込んで匿名化しています…（{idx + 1} / {total}件）")
             continue
         try:
@@ -471,6 +614,8 @@ def process_usb_selected_files(
             return
         if not outcome.success:
             errors.append(f"{outcome.filename}（読み取り失敗：隔離済み）")
+        if st.session_state.get("last_activity_ts") is not None:
+            st.session_state["last_activity_ts"] = time.time()
         progress.progress((idx + 1) / total, text=f"USB から取り込んで匿名化しています…（{idx + 1} / {total}件）")
 
     progress.empty()
@@ -478,6 +623,11 @@ def process_usb_selected_files(
         st.session_state["ingest_errors"] = errors
     st.session_state["uploader_nonce"] += 1
     st.session_state["show_add_uploader"] = False
+    for prefix in ("init", "addmore"):
+        st.session_state.pop(f"{prefix}_usb_selected_paths", None)
+        st.session_state.pop(f"{prefix}_usb_editor_nonce", None)
+    if st.session_state.get("last_activity_ts") is not None:
+        st.session_state["last_activity_ts"] = time.time()
     st.session_state.pop("completed_info", None)
     st.session_state.pop("pending_download", None)
     st.session_state.pop("confirm_discard_all", None)

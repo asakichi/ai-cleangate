@@ -6,8 +6,8 @@ import html
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger, ClockAnomalyError
@@ -26,11 +26,14 @@ from src.pipeline import (
 )
 from src.ui.helpers import (
     UPLOAD_TYPES,
+    USB_PICKER_MAX_FILES,
+    apply_usb_range_selection,
     build_download_payload,
+    build_usb_folder_options,
+    build_usb_picker_rows,
     container_align_kwargs,
-    discover_usb_input_files,
+    discover_usb_input_files_with_limit,
     item_status,
-    multiselect_no_filter_kwargs,
     operator_kwargs,
     process_uploaded_files,
     process_usb_selected_files,
@@ -84,98 +87,6 @@ def show_help_dialog() -> None:
         )
 
 
-def _inject_multiselect_outside_cancel_guard() -> None:
-    """プルダウン外クリック時にドロップダウンを閉じて非アクティブ化（初期状態復帰）する完全オフライン補助."""
-    components.html(
-        """
-        <script>
-        (function () {
-          try {
-            var frame = window.frameElement;
-            if (frame) {
-              var holder = frame.closest('[data-testid="stElementContainer"]') || frame.parentElement;
-              if (holder) {
-                holder.style.height = "0px";
-                holder.style.margin = "0px";
-                holder.style.padding = "0px";
-                holder.style.overflow = "hidden";
-                holder.style.position = "absolute";
-                holder.style.pointerEvents = "none";
-              }
-            }
-            var parentWin = window.parent;
-            var doc = parentWin && parentWin.document;
-            if (!doc || parentWin.__cgMultiselectOutsideGuardInstalled) return;
-            parentWin.__cgMultiselectOutsideGuardInstalled = true;
-
-            doc.addEventListener(
-              "pointerdown",
-              function (ev) {
-                var target = ev.target;
-                if (!target || typeof target.closest !== "function") return;
-                if (
-                  target.closest('[data-testid="stMultiSelect"]') ||
-                  target.closest('[data-baseweb="popover"]') ||
-                  target.closest('[data-baseweb="menu"]') ||
-                  target.closest('[role="listbox"]')
-                ) {
-                  return;
-                }
-
-                var widgets = doc.querySelectorAll('[data-testid="stMultiSelect"]');
-                widgets.forEach(function (widget) {
-                  var active = doc.activeElement;
-                  var hasFocus = Boolean(active && widget.contains(active));
-                  var expanded = widget.querySelector('[aria-expanded="true"]');
-                  if (!hasFocus && !expanded) return;
-
-                  var inputs = widget.querySelectorAll('input, [role="combobox"]');
-                  var escEv = new KeyboardEvent("keydown", {
-                    key: "Escape",
-                    code: "Escape",
-                    keyCode: 27,
-                    which: 27,
-                    bubbles: true,
-                    cancelable: true
-                  });
-                  (expanded || inputs[0] || widget).dispatchEvent(escEv);
-                  doc.dispatchEvent(escEv);
-
-                  inputs.forEach(function (el) {
-                    if (el.tagName === "INPUT" && el.value) {
-                      var setter = Object.getOwnPropertyDescriptor(
-                        parentWin.HTMLInputElement.prototype,
-                        "value"
-                      );
-                      if (setter && setter.set) {
-                        setter.set.call(el, "");
-                      } else {
-                        el.value = "";
-                      }
-                      el.dispatchEvent(new Event("input", { bubbles: true }));
-                    }
-                    if (typeof el.blur === "function") {
-                      el.blur();
-                    }
-                  });
-                  if (active && widget.contains(active) && typeof active.blur === "function") {
-                    active.blur();
-                  }
-                });
-              },
-              true
-            );
-          } catch (_err) {
-            /* ignore */
-          }
-        })();
-        </script>
-        """,
-        height=0,
-        scrolling=False,
-    )
-
-
 def _render_usb_direct_picker(
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
@@ -184,41 +95,166 @@ def _render_usb_direct_picker(
     *,
     key_prefix: str,
 ) -> None:
-    """接続中 USB 内の対応ファイルを画面上から直接選択して取り込む UI."""
-    usb_files = discover_usb_input_files()
+    """接続中 USB 内の対応ファイルをフォルダ一括・番号範囲・個別チェックで選択して取り込む UI."""
+    usb_files, is_truncated = discover_usb_input_files_with_limit()
     usb_mounts = find_usb_mounts(require_writable=False)
 
     if usb_files:
+        sel_key = f"{key_prefix}_usb_selected_paths"
+        editor_nonce_key = f"{key_prefix}_usb_editor_nonce"
+        option_paths = [fpath for _, fpath in usb_files]
+        valid_path_strs = {str(p) for p in option_paths}
+        total_files = len(option_paths)
+
+        st.session_state.setdefault(editor_nonce_key, 0)
+        raw_selected = st.session_state.get(sel_key)
+        selected_set: set[str] = (
+            {str(p) for p in raw_selected if str(p) in valid_path_strs}
+            if isinstance(raw_selected, (set, list, tuple))
+            else set()
+        )
+        st.session_state[sel_key] = selected_set
+
         head_l, head_r = st.columns([6.8, 3.2], vertical_alignment="center")
         with head_l:
             st.markdown("##### 💾 USB メモリ内のファイルから選んで取り込む（かんたん）")
         with head_r:
             with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
                 if st.button("🔄 USB を再読み込み", key=f"{key_prefix}_usb_reload_btn"):
+                    st.session_state[sel_key] = set()
+                    st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
                     st.rerun()
 
         st.caption(
-            "USB メモリを挿すだけで、対応ファイル（Word / Excel / PDF / テキスト）がここに表示されます。"
-            "選択をやめるときは枠の外をクリックしてください。"
+            "フォルダ指定や「すべて選択」、または一覧のチェック欄で複数ファイルをまとめて選べます"
+            "（対応ファイル：Word / Excel / PDF / テキスト）。"
         )
-        option_paths = [fpath for _, fpath in usb_files]
-        label_map: dict[Path, str] = {}
-        for root, fpath in usb_files:
-            try:
-                rel = fpath.relative_to(root).as_posix()
-            except ValueError:
-                rel = fpath.name
-            label_map[fpath] = f"{root.name} / {rel}"
 
-        picked = st.multiselect(
-            "取り込むファイルを選択（複数選択できます）",
-            options=option_paths,
-            format_func=lambda p: label_map.get(p, p.name),
-            placeholder="ここをクリックしてファイルを選ぶ…",
-            key=f"{key_prefix}_usb_file_pick_{st.session_state['uploader_nonce']}",
-            **multiselect_no_filter_kwargs(),
+        # 1. フォルダ一括選択バー（常時表示）
+        folder_options = build_usb_folder_options(usb_files)
+        folder_keys = [opt[0] for opt in folder_options]
+        folder_label_map = {opt[0]: opt[1] for opt in folder_options}
+        folder_paths_map = {opt[0]: opt[2] for opt in folder_options}
+
+        folder_select_key = f"{key_prefix}_usb_folder_select"
+        if st.session_state.get(folder_select_key) not in folder_label_map:
+            st.session_state[folder_select_key] = folder_keys[0]
+
+        f_col, f_btn_col = st.columns([6.4, 3.6], vertical_alignment="bottom")
+        with f_col:
+            chosen_folder_key = st.selectbox(
+                "フォルダでまとめて選ぶ（サブフォルダ配下も含みます）",
+                options=folder_keys,
+                format_func=lambda k: folder_label_map.get(k, k),
+                key=folder_select_key,
+            )
+        with f_btn_col:
+            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
+                if st.button("フォルダ配下を選択", key=f"{key_prefix}_usb_select_folder_btn"):
+                    for fpath in folder_paths_map.get(chosen_folder_key, []):
+                        selected_set.add(str(fpath))
+                    st.session_state[sel_key] = selected_set
+                    st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
+                    st.rerun()
+
+        # 2. 全選択 / 全解除バー（常時表示）
+        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
+            if st.button(f"すべて選択（{total_files}件）", key=f"{key_prefix}_usb_select_all_btn"):
+                st.session_state[sel_key] = set(valid_path_strs)
+                st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
+                st.rerun()
+            if st.button("すべて解除", key=f"{key_prefix}_usb_clear_all_btn"):
+                st.session_state[sel_key] = set()
+                st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
+                st.rerun()
+
+        # 3. 番号の範囲選択（折りたたみ：2件以上のとき表示）
+        if total_files >= 2:
+            with st.expander("🔢 番号の範囲でまとめて選ぶ（例：1番〜100番）", expanded=False):
+                start_key = f"{key_prefix}_usb_range_start"
+                end_key = f"{key_prefix}_usb_range_end"
+                cur_start = int(st.session_state.get(start_key, 1))
+                cur_end = int(st.session_state.get(end_key, min(100, total_files)))
+                st.session_state[start_key] = max(1, min(cur_start, total_files))
+                st.session_state[end_key] = max(1, min(cur_end, total_files))
+
+                r1, r2, r3 = st.columns([2.2, 2.2, 5.6], vertical_alignment="bottom")
+                with r1:
+                    range_start = st.number_input(
+                        "開始番号",
+                        min_value=1,
+                        max_value=total_files,
+                        step=1,
+                        key=start_key,
+                    )
+                with r2:
+                    range_end = st.number_input(
+                        "終了番号",
+                        min_value=1,
+                        max_value=total_files,
+                        step=1,
+                        key=end_key,
+                    )
+                with r3:
+                    with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
+                        if st.button("この範囲を選択", key=f"{key_prefix}_usb_range_select_btn"):
+                            st.session_state[sel_key] = apply_usb_range_selection(
+                                option_paths,
+                                selected_set,
+                                int(range_start),
+                                int(range_end),
+                                select=True,
+                            )
+                            st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
+                            st.rerun()
+                        if st.button("この範囲を解除", key=f"{key_prefix}_usb_range_deselect_btn"):
+                            st.session_state[sel_key] = apply_usb_range_selection(
+                                option_paths,
+                                selected_set,
+                                int(range_start),
+                                int(range_end),
+                                select=False,
+                            )
+                            st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
+                            st.rerun()
+
+        # 4. チェックボックス付きファイル一覧テーブル（個別微調整可・高さ固定スクロール）
+        rows = build_usb_picker_rows(usb_files, selected_set)
+        df = pd.DataFrame(rows)
+        table_height = min(320, max(110, 38 + len(rows) * 35))
+        table_key = f"{key_prefix}_usb_table_{st.session_state['uploader_nonce']}_{st.session_state[editor_nonce_key]}"
+        edited_df = st.data_editor(
+            df,
+            hide_index=True,
+            num_rows="fixed",
+            height=table_height,
+            disabled=["No.", "フォルダ", "ファイル名"],
+            column_config={
+                "選択": st.column_config.CheckboxColumn("選択", width="small"),
+                "No.": st.column_config.NumberColumn("No.", width="small", format="%d"),
+                "フォルダ": st.column_config.TextColumn("フォルダ", width="medium"),
+                "ファイル名": st.column_config.TextColumn("ファイル名", width="large"),
+            },
+            key=table_key,
         )
-        _inject_multiselect_outside_cancel_guard()
+
+        checked_flags = edited_df["選択"].tolist() if "選択" in edited_df else []
+        picked = [option_paths[i] for i, flag in enumerate(checked_flags) if i < total_files and bool(flag)]
+        st.session_state[sel_key] = {str(p) for p in picked}
+
+        # 5. 選択件数サマリー ＆ 上限超過注意表示
+        st.markdown(
+            f'<div class="cg-usb-sel-summary">選択中：<strong>{len(picked)} 件</strong> ／ 全 {total_files} 件</div>',
+            unsafe_allow_html=True,
+        )
+        if is_truncated:
+            st.markdown(
+                '<div class="cg-usb-limit-warn">'
+                f"⚠️ USB 内の対応ファイルが上限（{USB_PICKER_MAX_FILES}件）を超えているため、"
+                f"先頭 {USB_PICKER_MAX_FILES} 件のみ表示しています。フォルダを分けて取り込んでください。"
+                "</div>",
+                unsafe_allow_html=True,
+            )
 
         with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
             if st.button(

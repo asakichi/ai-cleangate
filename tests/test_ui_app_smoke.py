@@ -67,18 +67,57 @@ assert at.button(key="open_settings_btn") is not None
 assert at.button(key="open_settings_btn").label == "⚙️ 設定"
 assert any(expected_ver in m.value for m in at.markdown), f"Main footer version missing: {expected_ver}"
 
-# 2.5 USB メモリ内ファイル検出時の直接選択 UI（再読み込みボタンがプルダウンより前・匿名化ボタンが後で初期無効）
+# 2.5 USB メモリ内ファイル検出時の直接選択 UI（フォルダ一括選択・範囲選択・全選択/解除・匿名化ボタン連動）
 usb_root = Path(os.environ["CLEANGATE_USB_ROOT"])
-(usb_root / "sample_usb.txt").write_text("テスト本文です。\n", encoding="utf-8")
+(usb_root / "相談記録").mkdir(parents=True, exist_ok=True)
+(usb_root / "日報").mkdir(parents=True, exist_ok=True)
+(usb_root / "相談記録" / "case_01.txt").write_text("テスト本文1です。\n", encoding="utf-8")
+(usb_root / "相談記録" / "case_02.txt").write_text("テスト本文2です。\n", encoding="utf-8")
+(usb_root / "日報" / "day_01.txt").write_text("テスト本文3です。\n", encoding="utf-8")
 at.run(timeout=60)
 assert not at.exception, f"USB picker render failed: {at.exception}"
 assert at.button(key="init_usb_reload_btn") is not None
+assert at.button(key="init_usb_select_folder_btn") is not None
+assert at.button(key="init_usb_select_all_btn") is not None
+assert at.button(key="init_usb_clear_all_btn") is not None
+assert at.button(key="init_usb_range_select_btn") is not None
 assert at.button(key="init_usb_import_btn") is not None
 assert at.button(key="init_usb_import_btn").disabled is True
-assert len(at.multiselect) >= 1
 usb_btn_keys = [b.key for b in at.button]
-assert usb_btn_keys.index("init_usb_reload_btn") < usb_btn_keys.index("init_usb_import_btn")
-(usb_root / "sample_usb.txt").unlink()
+assert usb_btn_keys.index("init_usb_reload_btn") < usb_btn_keys.index("init_usb_select_folder_btn") < usb_btn_keys.index("init_usb_import_btn")
+
+# 「フォルダ配下を選択」で「相談記録」配下の 2 件を一括選択 → 匿名化ボタンが有効化されること
+folder_sb = at.selectbox(key="init_usb_folder_select")
+soudan_key = next(opt for opt in folder_sb.options if "相談記録" in str(opt))
+folder_sb.select(soudan_key)
+at.button(key="init_usb_select_folder_btn").click()
+at.run(timeout=60)
+assert not at.exception, f"USB folder bulk select failed: {at.exception}"
+assert at.button(key="init_usb_import_btn").disabled is False
+assert "2件" in at.button(key="init_usb_import_btn").label
+
+# 「すべて選択」→ 3件、「すべて解除」→ 再び無効化、番号範囲 1〜2 選択 → 2件
+at.button(key="init_usb_select_all_btn").click()
+at.run(timeout=60)
+assert not at.exception
+assert "3件" in at.button(key="init_usb_import_btn").label
+
+at.button(key="init_usb_clear_all_btn").click()
+at.run(timeout=60)
+assert not at.exception
+assert at.button(key="init_usb_import_btn").disabled is True
+
+at.number_input(key="init_usb_range_start").set_value(1)
+at.number_input(key="init_usb_range_end").set_value(2)
+at.button(key="init_usb_range_select_btn").click()
+at.run(timeout=60)
+assert not at.exception
+assert "2件" in at.button(key="init_usb_import_btn").label
+
+for p in list((usb_root / "相談記録").glob("*.txt")) + list((usb_root / "日報").glob("*.txt")):
+    p.unlink()
+(usb_root / "相談記録").rmdir()
+(usb_root / "日報").rmdir()
 at.run(timeout=60)
 assert not at.exception
 

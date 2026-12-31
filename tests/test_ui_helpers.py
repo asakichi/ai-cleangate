@@ -498,27 +498,75 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     assert "prefers-contrast" in MINIMAL_CSS
     assert "cg-confirm-box" in MINIMAL_CSS
     assert "cg-lock-warn-bar" in MINIMAL_CSS
-    assert '[data-testid="stMultiSelect"]' in MINIMAL_CSS
-    assert 'iframe[height="0"]' in MINIMAL_CSS
+    assert ".cg-usb-sel-summary" in MINIMAL_CSS
+    assert ".cg-usb-limit-warn" in MINIMAL_CSS
 
-    # 9. USB プルダウンの文字入力無効化ヘルパーおよびボタン配置順（再読み込みボタンがプルダウンより上）
-    from src.ui.helpers import multiselect_no_filter_kwargs
+    # 9. USB 一括選択（フォルダ再帰選択・番号範囲選択・上限超過検知・UI配置順）を検証
+    from src.ui.helpers import (
+        USB_ALL_FOLDERS_KEY,
+        USB_PICKER_MAX_FILES,
+        apply_usb_range_selection,
+        build_usb_folder_options,
+        build_usb_picker_rows,
+        discover_usb_input_files_with_limit,
+    )
 
-    assert multiselect_no_filter_kwargs() == {"filter_mode": None}
-    orig_ms = ui_helpers_mod.st.multiselect
-    try:
-        ui_helpers_mod.st.multiselect = lambda label, options=(): []  # type: ignore[assignment]
-        assert multiselect_no_filter_kwargs() == {}
-    finally:
-        ui_helpers_mod.st.multiselect = orig_ms  # type: ignore[assignment]
+    assert USB_PICKER_MAX_FILES == 1000
+
+    bulk_usb = tmp_path / "BULK_USB"
+    (bulk_usb / "日報" / "12月").mkdir(parents=True)
+    (bulk_usb / "相談記録").mkdir(parents=True)
+    (bulk_usb / "top.txt").write_text("top", encoding="utf-8")
+    for idx in range(1, 106):
+        (bulk_usb / "日報" / "12月" / f"DAY-{idx:03d}.txt").write_text(f"day {idx}", encoding="utf-8")
+    for idx in range(1, 16):
+        (bulk_usb / "相談記録" / f"CASE-{idx:03d}.txt").write_text(f"case {idx}", encoding="utf-8")
+
+    bulk_files, truncated_default = discover_usb_input_files_with_limit(usb_mounts=[bulk_usb])
+    assert len(bulk_files) == 121
+    assert truncated_default is False
+
+    limited_files, truncated_small = discover_usb_input_files_with_limit(usb_mounts=[bulk_usb], max_files=50)
+    assert len(limited_files) == 50
+    assert truncated_small is True
+
+    folder_opts = build_usb_folder_options(bulk_files)
+    opt_by_label = {label: paths for _, label, paths in folder_opts}
+    assert folder_opts[0][0] == USB_ALL_FOLDERS_KEY
+    assert len(folder_opts[0][2]) == 121
+    assert any("日報（配下すべて：105件）" in lbl and len(ps) == 105 for lbl, ps in opt_by_label.items())
+    assert any("日報/12月（配下すべて：105件）" in lbl and len(ps) == 105 for lbl, ps in opt_by_label.items())
+    assert any("相談記録（配下すべて：15件）" in lbl and len(ps) == 15 for lbl, ps in opt_by_label.items())
+    assert any("(直下のみ)（1件）" in lbl and len(ps) == 1 for lbl, ps in opt_by_label.items())
+
+    ordered_paths = [p for _, p in bulk_files]
+    sel_100 = apply_usb_range_selection(ordered_paths, set(), 1, 100, select=True)
+    assert len(sel_100) == 100
+    assert str(ordered_paths[0]) in sel_100
+    assert str(ordered_paths[99]) in sel_100
+    assert str(ordered_paths[100]) not in sel_100
+
+    # 開始 > 終了の逆順指定でも自動補正して解除できること
+    sel_after_deselect = apply_usb_range_selection(ordered_paths, sel_100, 10, 1, select=False)
+    assert len(sel_after_deselect) == 90
+    assert str(ordered_paths[0]) not in sel_after_deselect
+    assert str(ordered_paths[10]) in sel_after_deselect
+
+    picker_rows = build_usb_picker_rows(bulk_files, sel_100)
+    assert len(picker_rows) == 121
+    assert picker_rows[0]["No."] == 1
+    assert picker_rows[0]["選択"] is True
+    assert picker_rows[0]["フォルダ"] == "(直下)"
+    assert picker_rows[100]["選択"] is False
 
     root = Path(__file__).resolve().parent.parent
     ws_src = (root / "src" / "ui" / "workspace_views.py").read_text(encoding="utf-8")
     reload_pos = ws_src.index("_usb_reload_btn")
-    multiselect_pos = ws_src.index("st.multiselect(")
+    folder_btn_pos = ws_src.index("_usb_select_folder_btn")
+    table_pos = ws_src.index("st.data_editor(")
     import_pos = ws_src.index("_usb_import_btn")
-    assert reload_pos < multiselect_pos < import_pos
-    assert "_inject_multiselect_outside_cancel_guard()" in ws_src
+    assert reload_pos < folder_btn_pos < table_pos < import_pos
+    assert "_usb_range_select_btn" in ws_src
 
     launch_sh = root / "scripts" / "launch-cleangate-ui.sh"
     if launch_sh.is_file():

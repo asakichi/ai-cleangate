@@ -610,3 +610,42 @@ def test_cleangate_install_sh_has_venv_dep_check_and_lf_encoding() -> None:
     text = raw.decode("utf-8")
     assert "cryptography" in text
     assert "MISSING_DEPS" in text
+
+
+def test_same_filename_across_subfolders_no_collision(tmp_path: Path) -> None:
+    """サブフォルダ横断の同名ファイル（内容違い・内容同一）を同時投入しても衝突・上書きしないことを検証."""
+    paths = DataPaths(tmp_path / "LOCAL_DATA")
+    usb_mount = tmp_path / "USB"
+    usb_mount.mkdir()
+    engine = JapaneseAnonymizer(LOCAL_DICT_PATH, use_presidio=False)
+    logger = AuditLogger(paths.audit_db)
+
+    # 1. 同名・内容違い（report.txt × 2）と 同名・内容同一（report.txt × 1）の計 3 件を連続投入
+    o1 = ingest_uploaded_file("report.txt", "連絡先A: 090-1111-1111\n".encode("utf-8"), engine, logger, paths=paths)
+    o2 = ingest_uploaded_file("report.txt", "連絡先B: 090-2222-2222\n".encode("utf-8"), engine, logger, paths=paths)
+    o3 = ingest_uploaded_file("report.txt", "連絡先A: 090-1111-1111\n".encode("utf-8"), engine, logger, paths=paths)
+
+    assert o1.success and o2.success and o3.success
+    assert len({o1.item_id, o2.item_id, o3.item_id}) == 3
+
+    pending = list_pending_reviews(paths)
+    assert len(pending) == 3
+
+    # 2. 1件を隔離しても残り 2 件の生データコピーが消えず、隔離先にも正しい生データが保存されること
+    quarantine_item(o1.item_id, "同名ファイル隔離テスト", logger, paths=paths)
+    assert (paths.error / f"{o1.item_id}_raw.txt").read_text(encoding="utf-8") == "連絡先A: 090-1111-1111\n"
+
+    remaining = list_pending_reviews(paths)
+    assert len(remaining) == 2
+    for rem in remaining:
+        proc_name = rem.get("proc_filename", "")
+        assert proc_name and (paths.processing / proc_name).is_file()
+
+    # 3. 残り 2 件を USB へ一括保存すると連番で両方書き出され、一時ファイルが完全に消去されること
+    summary = finalize_and_export_to_usb(usb_mount, logger, local_dict_source=engine.dictionary, paths=paths)
+    assert summary.exported_count == 2
+    assert len(set(summary.exported_names)) == 2
+    out_dir = usb_mount / USB_OUTPUT_DIRNAME
+    assert len(list(out_dir.glob("report_安全化*.txt"))) == 2
+    assert list(paths.processing.glob("*_raw.*")) == []
+    assert list(paths.processing.glob("*.meta.json")) == []

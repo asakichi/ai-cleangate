@@ -75,6 +75,28 @@ def _draft_path(item_id: str, paths: DataPaths) -> Path:
     return paths.processing / f"{item_id}.draft.json"
 
 
+def _allocate_item_id(stem: str, file_hash: str, paths: DataPaths) -> str:
+    """同一ファイル名・同一ハッシュの重複投入でも item_id が衝突しないよう一意 ID を採番する."""
+    base = f"{stem}_{file_hash[:8]}"
+    candidate = base
+    seq = 2
+    while _meta_path(candidate, paths).exists() or _anonymized_path(candidate, paths).exists():
+        candidate = f"{base}_{seq}"
+        seq += 1
+    return candidate
+
+
+def _resolve_proc_file(meta: dict[str, Any], paths: DataPaths) -> Path | None:
+    """処理中の生データコピーのパスを返す（新形式 proc_filename 優先・旧形式 filename 互換）."""
+    proc_filename = str(meta.get("proc_filename", "")).strip()
+    if proc_filename:
+        return paths.processing / proc_filename
+    orig_filename = str(meta.get("filename", "")).strip()
+    if orig_filename:
+        return paths.processing / orig_filename
+    return None
+
+
 def save_item_draft(
     item_id: str,
     draft_text: str,
@@ -293,6 +315,7 @@ def process_raw_file(
     operator_id: str = "",
     operator_name: str = "",
     operator_role: str = "",
+    display_filename: str | None = None,
 ) -> ProcessOutcome:
     """01_RawData の 1 ファイルを匿名化し、03_Anonymized（または失敗時 05_Error_Files）へ送る."""
     op_raw = resolve_operator(
@@ -308,8 +331,12 @@ def process_raw_file(
     t0 = time.perf_counter()
     file_hash = compute_sha256(raw_path)
     dict_sha256 = anonymizer.dictionary.dictionary_sha256
-    item_id = f"{raw_path.stem}_{file_hash[:8]}"
-    proc_copy = paths.processing / raw_path.name
+    orig_filename = Path(display_filename).name if display_filename else raw_path.name
+    orig_stem = Path(orig_filename).stem or raw_path.stem
+    orig_suffix = Path(orig_filename).suffix or raw_path.suffix
+    item_id = _allocate_item_id(orig_stem, file_hash, paths)
+    proc_filename = f"{item_id}_raw{orig_suffix}"
+    proc_copy = paths.processing / proc_filename
 
     try:
         shutil.copy2(raw_path, proc_copy)
@@ -329,7 +356,8 @@ def process_raw_file(
         # 目視確認 UI 用のメタデータを 02_Processing へ保存
         meta = {
             "item_id": item_id,
-            "filename": raw_path.name,
+            "filename": orig_filename,
+            "proc_filename": proc_filename,
             "file_sha256": file_hash,
             "dictionary_sha256": dict_sha256,
             "initial_anonymized_sha256": initial_anon_sha256,
@@ -370,7 +398,7 @@ def process_raw_file(
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         status = "WARN" if warnings else "PASS"
         logger.log_event(
-            filename=raw_path.name,
+            filename=orig_filename,
             input_sha256=file_hash,
             dictionary_sha256=dict_sha256,
             action="ANONYMIZE",
@@ -384,7 +412,7 @@ def process_raw_file(
         # 監査記録完了後に 01_RawData から削除（02_Processing 内に処理中として保持、承認時に消去）
         raw_path.unlink(missing_ok=True)
         return ProcessOutcome(
-            filename=raw_path.name,
+            filename=orig_filename,
             item_id=item_id,
             success=True,
             recheck_warnings=warnings,
@@ -401,17 +429,19 @@ def process_raw_file(
         raise
     except Exception as exc:
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        err_dest = paths.error / raw_path.name
+        err_dest = paths.error / orig_filename
+        if err_dest.exists():
+            err_dest = unique_path(paths.error, orig_stem, orig_suffix)
         if raw_path.exists():
             shutil.move(str(raw_path), str(err_dest))
         proc_copy.unlink(missing_ok=True)
         _anonymized_path(item_id, paths).unlink(missing_ok=True)
         _mapping_path(item_id, paths).unlink(missing_ok=True)
         _meta_path(item_id, paths).unlink(missing_ok=True)
-        write_utf8_lf(paths.error / f"{raw_path.name}.error.txt", f"Error: {exc}\n")
+        write_utf8_lf(paths.error / f"{err_dest.name}.error.txt", f"Error: {exc}\n")
 
         logger.log_event(
-            filename=raw_path.name,
+            filename=orig_filename,
             input_sha256=file_hash,
             dictionary_sha256=dict_sha256,
             action="ANONYMIZE",
@@ -421,7 +451,7 @@ def process_raw_file(
             operator=op_norm,
         )
         return ProcessOutcome(
-            filename=raw_path.name,
+            filename=orig_filename,
             item_id=item_id,
             success=False,
             recheck_warnings=[],
@@ -468,7 +498,9 @@ def approve_to_clean(
     _anonymized_path(item_id, paths).unlink(missing_ok=True)
     _mapping_path(item_id, paths).unlink(missing_ok=True)
     _draft_path(item_id, paths).unlink(missing_ok=True)
-    (paths.processing / meta["filename"]).unlink(missing_ok=True)
+    proc_file = _resolve_proc_file(meta, paths)
+    if proc_file is not None:
+        proc_file.unlink(missing_ok=True)
     meta_file.unlink(missing_ok=True)
 
     logger.log_event(
@@ -513,9 +545,9 @@ def quarantine_item(
     orig_suffix = Path(orig_filename).suffix or ".txt"
 
     # 1. 処理前の生データ (RawData) を調査用として 05_Error_Files へ保存
-    proc_file = paths.processing / orig_filename
+    proc_file = _resolve_proc_file(meta, paths)
     raw_dest = paths.error / f"{item_id}_raw{orig_suffix}"
-    if proc_file.exists():
+    if proc_file is not None and proc_file.exists():
         shutil.move(str(proc_file), str(raw_dest))
     else:
         write_utf8_lf(paths.error / f"{item_id}_raw.txt", meta.get("original_text", ""))
@@ -588,6 +620,8 @@ def ingest_uploaded_file(
     if not safe_name or safe_name in {".", ".."}:
         safe_name = "uploaded.txt"
     raw_dest = paths.raw / safe_name
+    if raw_dest.exists():
+        raw_dest = unique_path(paths.raw, Path(safe_name).stem or "uploaded", Path(safe_name).suffix)
     raw_dest.write_bytes(data)
     return process_raw_file(
         raw_dest,
@@ -596,6 +630,7 @@ def ingest_uploaded_file(
         score_threshold=score_threshold,
         paths=paths,
         operator=op_raw,
+        display_filename=safe_name,
     )
 
 
@@ -751,7 +786,9 @@ def _prepare_and_cleanup_pending_item(
     _anonymized_path(item_id, paths).unlink(missing_ok=True)
     _mapping_path(item_id, paths).unlink(missing_ok=True)
     _draft_path(item_id, paths).unlink(missing_ok=True)
-    (paths.processing / orig_filename).unlink(missing_ok=True)
+    proc_file = _resolve_proc_file(item, paths)
+    if proc_file is not None:
+        proc_file.unlink(missing_ok=True)
     _meta_path(item_id, paths).unlink(missing_ok=True)
     return warnings, dict_sha256, manual_edited, reviewed_tag
 
@@ -967,8 +1004,9 @@ def discard_pending_items(
                 _anonymized_path(item_id, paths).unlink(missing_ok=True)
                 _mapping_path(item_id, paths).unlink(missing_ok=True)
                 _draft_path(item_id, paths).unlink(missing_ok=True)
-            if orig_filename:
-                (paths.processing / orig_filename).unlink(missing_ok=True)
+            proc_file = _resolve_proc_file(data, paths)
+            if proc_file is not None:
+                proc_file.unlink(missing_ok=True)
             meta_file.unlink(missing_ok=True)
             count += 1
         except OSError:
