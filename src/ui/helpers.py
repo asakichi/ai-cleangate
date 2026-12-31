@@ -391,9 +391,21 @@ def item_status(item: dict[str, Any]) -> str:
 
 
 def sort_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """要確認 → 自動チェック済 → 確認済の優先順、同順位はファイル名昇順で整列する."""
+    """要確認 → 自動チェック済（未確認） → 確認済の優先順、同順位はファイル名昇順で整列する."""
     order = {"warn": 0, "auto": 1, "done": 2}
     return sorted(items, key=lambda it: (order[item_status(it)], it.get("filename", "")))
+
+
+def summarize_pending_counts(items: Sequence[dict[str, Any]]) -> tuple[int, int, int, int]:
+    """処理待ち一覧の件数 (全件, 要確認, 自動チェック済, 確認済) を独立軸で集計する.
+
+    人間が目視確認（reviewed=True）しても自動チェック済の件数は減算しない。
+    """
+    total = len(items)
+    warn_count = sum(1 for it in items if item_needs_attention(it))
+    auto_count = total - warn_count
+    done_count = sum(1 for it in items if bool(it.get("reviewed", False)))
+    return total, warn_count, auto_count, done_count
 
 
 def build_download_payload(files: list[tuple[str, bytes]]) -> tuple[str, bytes, str]:

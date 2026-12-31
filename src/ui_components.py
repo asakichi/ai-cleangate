@@ -472,12 +472,17 @@ def render_pending_owner_guard_card(
 
 
 def render_status_badge(status: str) -> str:
-    """状態バッジ（warn / auto / done）を返す."""
+    """状態バッジ（左: 自動チェック状態 ／ 右: 目視確認状態）をペアで返す."""
     if status == "warn":
-        return '<span class="cg-badge cg-badge-warn">⚠️ 要確認</span>'
-    if status == "done":
-        return '<span class="cg-badge cg-badge-done">✓ 確認済</span>'
-    return '<span class="cg-badge cg-badge-auto">✓ 自動チェック済</span>'
+        left = '<span class="cg-badge cg-badge-warn">⚠️ 要確認</span>'
+        right = '<span class="cg-badge cg-badge-unreviewed">未確認</span>'
+    elif status == "done":
+        left = '<span class="cg-badge cg-badge-auto">✓ 自動チェック済</span>'
+        right = '<span class="cg-badge cg-badge-done">✓ 確認済</span>'
+    else:
+        left = '<span class="cg-badge cg-badge-auto">✓ 自動チェック済</span>'
+        right = '<span class="cg-badge cg-badge-unreviewed">未確認</span>'
+    return f'<span class="cg-badge-pair">{left}{right}</span>'
 
 
 def render_file_row_label(

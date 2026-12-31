@@ -230,6 +230,12 @@ html, body, [class*="css"] {
     word-break: break-all;
     letter-spacing: -0.01em;
 }
+.cg-badge-pair {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
 .cg-badge {
     display: inline-flex;
     align-items: center;
@@ -250,10 +256,15 @@ html, body, [class*="css"] {
     color: #065F46;
     border: 1px solid #A7F3D0;
 }
+.cg-badge-unreviewed {
+    background: var(--cg-surface-muted);
+    color: var(--cg-ink-muted);
+    border: 1px solid var(--cg-border-strong);
+}
 .cg-badge-done {
-    background: #D1FAE5;
-    color: #064E3B;
-    border: 1px solid var(--cg-safe-border);
+    background: #DBEAFE;
+    color: #1E40AF;
+    border: 1px solid #93C5FD;
 }
 .cg-row-warn-bar {
     border-left: 3.5px solid #F59E0B;
@@ -384,7 +395,7 @@ html, body, [class*="css"] {
     font-weight: 700;
 }
 .cg-sum-done {
-    color: #064E3B;
+    color: #1E40AF;
     font-weight: 700;
 }
 .cg-confirm-box {

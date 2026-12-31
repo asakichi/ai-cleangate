@@ -34,6 +34,7 @@ from src.ui.helpers import (
     sanitize_uploaded_filename,
     sort_items,
     stage_uploaded_payloads,
+    summarize_pending_counts,
 )
 from src.ui_components import (
     BRAND_APP_ICON_SVG_PATH,
@@ -104,6 +105,18 @@ def test_item_status_and_sort_items_priority() -> None:
         "a_done.txt",
         "z_done_warn.txt",
     ]
+
+    # 100件すべて自動チェック済みのあと 1件目視確認しても、自動チェック済は 100件のまま・確認済が 1件になること
+    hundred_items = [
+        {"filename": f"f_{i:03d}.txt", "reviewed": False, "recheck_warnings": []}
+        for i in range(100)
+    ]
+    assert summarize_pending_counts(hundred_items) == (100, 0, 100, 0)
+    hundred_items[0]["reviewed"] = True
+    assert summarize_pending_counts(hundred_items) == (100, 0, 100, 1)
+
+    # 要確認・自動チェック済・確認済が混在していても独立軸で正しく集計されること
+    assert summarize_pending_counts(ordered) == (6, 2, 4, 2)
 
 
 def test_resolve_safe_clock_input_date_all_fallbacks(make_jst) -> None:
@@ -458,9 +471,21 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     assert preset_key_to_threshold("standard") == 0.50
     assert preset_key_to_threshold("relaxed") == 0.70
 
-    # 4. 一覧行の既定表示から UTF-8/LF ノイズを排除しつつ、必要時は表示可能であること
+    # 4. 一覧行の 2 軸バッジ（左: 自動チェック状態 / 右: 未確認・確認済）と UTF-8/LF 表示制御
     plain_row = render_file_row_label("report.txt", "auto", "変換: CRLF → LF", converted=True)
     assert "CRLF" not in plain_row
+    assert "自動チェック済" in plain_row and "未確認" in plain_row
+    assert plain_row.index("自動チェック済") < plain_row.index("未確認")
+
+    done_row = render_file_row_label("report.txt", "done")
+    assert "自動チェック済" in done_row and "確認済" in done_row
+    assert done_row.index("自動チェック済") < done_row.index("確認済")
+    assert "未確認" not in done_row
+
+    warn_row = render_file_row_label("report.txt", "warn")
+    assert "要確認" in warn_row and "未確認" in warn_row
+    assert warn_row.index("要確認") < warn_row.index("未確認")
+
     tech_row = render_file_row_label("report.txt", "auto", "変換: CRLF → LF", converted=True, show_conversion=True)
     assert "CRLF" in tech_row
 

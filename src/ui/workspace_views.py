@@ -41,6 +41,7 @@ from src.ui.helpers import (
     process_usb_selected_files,
     select_target_usb,
     sort_items,
+    summarize_pending_counts,
 )
 from src.ui.session import close_help_dialog, dialog_kwargs, logout_and_lock
 from src.ui_components import (
@@ -532,15 +533,13 @@ def render_list_screen(
     app_settings: AppSettings,
 ) -> None:
     ordered = sort_items(pending_items)
-    warn_count = sum(1 for it in ordered if item_needs_attention(it))
-    done_count = sum(1 for it in ordered if item_status(it) == "done")
-    auto_count = len(ordered) - warn_count - done_count
+    total_count, warn_count, auto_count, done_count = summarize_pending_counts(ordered)
 
     with st.container(border=True):
-        # 全体サマリーバー（大量投入時でも進捗を一目で把握）
+        # 全体サマリーバー（自動チェック済と人間による確認済を独立軸で表示）
         st.markdown(
             '<div class="cg-summary-bar">'
-            f"<span>処理待ち <strong>全 {len(ordered)} 件</strong></span>"
+            f"<span>処理待ち <strong>全 {total_count} 件</strong></span>"
             f'<span class="cg-sum-sep">｜</span>'
             f'<span class="cg-sum-warn">⚠️ 要確認 {warn_count} 件</span>'
             f'<span class="cg-sum-auto">✓ 自動チェック済 {auto_count} 件</span>'
