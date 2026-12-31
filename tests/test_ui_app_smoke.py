@@ -41,11 +41,13 @@ def _click_by_label(app_test: AppTest, label: str) -> None:
     assert btn is not None, f"Button not found: {label} (available={[b.label for b in app_test.button]})"
     btn.click()
 
-# 1. 初回起動：初回セットアップ画面が表示され例外がないこと
+# 1. 初回起動：初回セットアップ画面が表示され例外がないこと（必須ラベル明記）
 at.run(timeout=60)
 assert not at.exception, f"Initial render failed: {at.exception}"
 assert at.session_state["auth_user"] is None
 assert len(at.text_input) >= 4
+setup_labels = [ti.label for ti in at.text_input[:4]]
+assert all("必須）" in lbl for lbl in setup_labels), f"Missing required label: {setup_labels}"
 assert at.button(key="open_help_btn") is not None
 expected_ver = format_app_version()
 assert any(expected_ver in m.value for m in at.markdown), f"Footer version missing: {expected_ver}"
@@ -181,6 +183,10 @@ assert not at.exception
 # 残存疑いチェック前は 2 つの確認OKボタンがいずれも無効化されていること
 assert at.button(key=f"ok_next_unreviewed_{first_id}").disabled is True
 assert at.button(key=f"ok_next_warn_{first_id}").disabled is True
+# 下部 1 行アクションバー（要確認残存時は無効化保存ボタン・追加・やり直しが順序通り存在）
+warn_footer_keys = [b.key for b in at.button]
+assert at.button(key="save_to_usb_disabled_btn").disabled is True
+assert warn_footer_keys.index("save_to_usb_disabled_btn") < warn_footer_keys.index("toggle_add_more") < warn_footer_keys.index("discard_all_btn")
 
 # 誤検出確認チェックを入れると 2 ボタンとも有効化され、「次の⚠️要確認へ」で warn_02 へ自動移動すること
 at.checkbox(key=f"confirm_warn_ok_{first_id}").check()
@@ -202,6 +208,20 @@ assert not at.exception
 assert at.button(key=f"ok_next_warn_{second_id}").disabled is True
 assert at.button(key=f"ok_next_unreviewed_{second_id}").disabled is False
 
+# 手動修正 ON → 一括マスクボタン押下でも StreamlitWidgetAlreadyInstantiatedError にならず置換完了すること
+at.toggle(key=f"toggle_edit_{second_id}").set_value(True)
+at.run(timeout=60)
+assert not at.exception
+assert at.button(key=f"bulk_mask_btn_{second_id}") is not None
+at.button(key=f"bulk_mask_btn_{second_id}").click()
+at.run(timeout=60)
+assert not at.exception, f"Bulk mask click crashed: {at.exception}"
+masked_val = at.text_area(key=f"edit_{second_id}").value
+assert "[マスク済]" in masked_val and "保護者様" not in masked_val
+assert 'data-cg-jump-bar="1"' not in "\n".join(m.value for m in at.markdown)
+assert at.button(key=f"ok_next_unreviewed_{second_id}").disabled is False
+assert at.button(key=f"ok_next_unreviewed_{second_id}").proto.type == "primary"
+
 # 「確認OK → 次の未確認へ」で自動チェック済の未確認ファイルへ自動移動し、USB 保存が有効化されること
 at.button(key=f"ok_next_unreviewed_{second_id}").click()
 at.run(timeout=60)
@@ -211,6 +231,65 @@ assert third_id is not None and third_id not in {first_id, second_id}
 assert 'data-cg-jump-bar="1"' not in "\n".join(m.value for m in at.markdown)
 assert at.button(key="save_to_usb_btn") is not None
 assert at.button(key="save_to_usb_btn").disabled is False
+# 未確認が残っている間は右ペイン「確認OK」のみが Primary、下部保存は Secondary（1画面1主アクション）
+assert at.button(key=f"ok_next_unreviewed_{third_id}").proto.type == "primary"
+assert at.button(key="save_to_usb_btn").proto.type == "secondary"
+assert [b.key for b in at.button if b.proto.type == "primary" and not b.disabled] == [
+    f"ok_next_unreviewed_{third_id}"
+]
+
+# 残りの未確認をすべて確定すると、右ペインが Secondary へ下がり下部「USB に保存」が唯一の Primary へ昇格すること
+for _ in range(10):
+    cur_id = at.session_state["active_detail_id"]
+    ok_btn = at.button(key=f"ok_next_unreviewed_{cur_id}")
+    if ok_btn.proto.type != "primary":
+        break
+    ok_btn.click()
+    at.run(timeout=60)
+    assert not at.exception
+last_id = at.session_state["active_detail_id"]
+assert at.button(key=f"ok_next_unreviewed_{last_id}").proto.type == "secondary"
+assert at.button(key="save_to_usb_btn").proto.type == "primary"
+assert [b.key for b in at.button if b.proto.type == "primary" and not b.disabled] == ["save_to_usb_btn"]
+
+# 下部 1 行アクションバーの並び順・追加とやり直し・隔離確認の3者相互排他と 1画面1Primary 維持
+ok_footer_keys = [b.key for b in at.button]
+assert ok_footer_keys.index("save_to_usb_btn") < ok_footer_keys.index("toggle_add_more") < ok_footer_keys.index("discard_all_btn")
+at.button(key="toggle_add_more").click()
+at.run(timeout=60)
+assert not at.exception
+assert at.session_state["show_add_uploader"] is True
+assert at.session_state["confirm_discard_all"] is False
+assert at.button(key="save_to_usb_btn").proto.type == "secondary"
+# 「＋ ファイルを追加」展開＋ファイル選択中も addmore 側のみが唯一の有効 Primary であること
+at.button(key="addmore_usb_select_visible_btn").click()
+at.run(timeout=60)
+assert not at.exception
+assert [b.key for b in at.button if b.proto.type == "primary" and not b.disabled] == ["addmore_usb_import_btn"]
+# 隔離確認を開くと追加パネルが自動閉鎖され、隔離キャンセルのみが唯一の Primary になること
+at.button(key=f"ng_{last_id}").click()
+at.run(timeout=60)
+assert not at.exception
+assert at.session_state["show_add_uploader"] is False
+assert at.session_state.get(f"confirm_quarantine_{last_id}") is True
+assert [b.key for b in at.button if b.proto.type == "primary" and not b.disabled] == [f"cancel_ng_{last_id}"]
+# 隔離確認中に「最初からやり直す」を押すと隔離確認が自動閉鎖され、全破棄キャンセルのみが唯一の Primary になること
+at.button(key="discard_all_btn").click()
+at.run(timeout=60)
+assert not at.exception
+assert at.session_state["confirm_discard_all"] is True
+assert at.session_state["show_add_uploader"] is False
+assert not at.session_state.get(f"confirm_quarantine_{last_id}", False)
+assert at.button(key="discard_all_btn").disabled is True
+assert at.button(key="cancel_discard_all_btn") is not None
+assert at.button(key="save_to_usb_btn").proto.type == "secondary"
+assert [b.key for b in at.button if b.proto.type == "primary" and not b.disabled] == ["cancel_discard_all_btn"]
+at.button(key="cancel_discard_all_btn").click()
+at.run(timeout=60)
+assert not at.exception
+assert at.session_state["confirm_discard_all"] is False
+assert at.button(key="discard_all_btn").disabled is False
+assert at.button(key="save_to_usb_btn").proto.type == "primary"
 
 # 絞り込み「要確認のみ」→ 0 件時は「すべて表示に戻す」ボタンで安全復帰できること
 at.selectbox(key="list_filter_mode").select("warn")
@@ -271,7 +350,10 @@ assert "病名・疾患名" in list(at.selectbox(key="dict_add_cat_0").options)
 audit_filter_sb = at.selectbox(key="audit_log_action_filter")
 assert "辞書の種類を追加" in list(audit_filter_sb.options)
 assert "辞書の種類を無効化" in list(audit_filter_sb.options)
-# 詳細オプションタブから細かい数値スライダーが削除され 3 段階プリセットへ一本化されていること
+# 詳細オプションタブからドラッグ必須のスライダーが廃止され、セレクトボックス＋3段階プリセットへ一本化されていること
+assert len(at.slider) == 0, f"Unexpected slider widgets: {at.slider}"
+idle_sb = next((sb for sb in at.selectbox if "自動ロック" in sb.label), None)
+assert idle_sb is not None and "3分（既定）" in list(idle_sb.options)
 assert not any("細かい数値で検出基準を指定" in cb.label for cb in at.checkbox)
 assert any(ta.label == "確認メモ（任意）" for ta in at.text_area)
 assert not any(b.key in {"clock_adj_hour_up", "clock_adj_min_up"} for b in at.button)

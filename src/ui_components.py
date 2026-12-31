@@ -386,8 +386,7 @@ def render_legend_chips(
             style = extra_entity_styles.get(ent)
         bg, fg, label = style if style is not None else ("#E2E8F0", "#1E293B", ent)
         chips.append(
-            f'<span style="background:{bg};color:{fg};border-radius:999px;'
-            f'padding:4px 12px;font-size:0.86rem;font-weight:800;">'
+            f'<span class="cg-legend-chip" style="background:{bg};color:{fg};">'
             f"{html.escape(label)} × {cnt}</span>"
         )
     chips.append("</div>")
@@ -558,7 +557,7 @@ def render_minimal_brand(
 ) -> str:
     """ヘッダの公式 AI CleanGate ロゴ・ユーザー表示・外部通信ステータスバッジ."""
     user_html = render_operator_pill(operator_name, operator_role)
-    right_group = f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">{user_html}{render_network_badge(is_isolated)}</div>'
+    right_group = f'<div class="cg-topbar-right">{user_html}{render_network_badge(is_isolated)}</div>'
     return (
         '<div class="cg-min-topbar">'
         '<div class="cg-min-brand">'
@@ -599,7 +598,7 @@ def render_pending_owner_guard_card(
         for name in filenames[:10]
     )
     extra = (
-        f'<div style="font-size:0.82rem;margin-top:4px;">…ほか {len(filenames) - 10} 件</div>'
+        f'<div class="cg-guard-extra">…ほか {len(filenames) - 10} 件</div>'
         if len(filenames) > 10
         else ""
     )
@@ -610,7 +609,7 @@ def render_pending_owner_guard_card(
         "他の方の作業途中のデータは、そのまま開けません。<br>"
         "前ユーザーに引き継ぐ場合は「キャンセルしてログイン画面へ戻る」を、破棄して新しく作業を始める場合は「前ユーザーの未保存作業を破棄して新規開始」を選択してください。"
         "</div>"
-        f'<div class="cg-chip-wrap" style="margin-top:10px;">{chips}</div>'
+        f'<div class="cg-chip-wrap cg-guard-chips">{chips}</div>'
         f"{extra}"
         "</div>"
     )
@@ -704,7 +703,7 @@ def render_audit_policy_card(
 ) -> str:
     """監査ログ保持ポリシーの読み取り専用表示カード."""
     warn_html = (
-        f'<div style="color:#B45309;font-size:0.8rem;margin-top:4px;font-weight:700;">'
+        f'<div class="cg-policy-warn">'
         f"⚠️ {html.escape(fallback_reason)}</div>"
         if fallback_reason
         else ""
@@ -737,7 +736,7 @@ def render_audit_verify_banner(
         return (
             f'<div class="cg-verdict-pass">{SVG_ICONS["check"]} '
             f'<div><div>PASS：改ざん検知 0 件（記録はすべて正しく保護されています）</div>'
-            f'<div style="font-size:0.84rem;font-weight:600;margin-top:2px;">{meta}</div></div></div>'
+            f'<div class="cg-verdict-meta">{meta}</div></div></div>'
         )
 
     ids_text = ", ".join(str(i) for i in tampered_ids[:20])
@@ -746,7 +745,7 @@ def render_audit_verify_banner(
     return (
         f'<div class="cg-verdict-danger">{SVG_ICONS["warn"]} '
         f'<div><div>FAIL：改ざんまたは記録の欠損を検知しました（{len(tampered_ids)} 件 / 該当 ID: {html.escape(ids_text)}）</div>'
-        f'<div style="font-size:0.84rem;font-weight:600;margin-top:2px;">{meta}</div></div></div>'
+        f'<div class="cg-verdict-meta">{meta}</div></div></div>'
     )
 
 
@@ -834,9 +833,9 @@ def render_clock_status_card(
     """
     cls = "cg-clock-card" if status_ok else "cg-clock-card is-anomaly"
     verdict = (
-        '<span style="color:#047857;font-weight:800;">● 正常（ブロックなし）</span>'
+        '<span class="cg-status-ok">● 正常（ブロックなし）</span>'
         if status_ok
-        else '<span style="color:#DC2626;font-weight:800;">⚠️ 時刻異常検知中（業務処理一時停止）</span>'
+        else '<span class="cg-status-danger">⚠️ 時刻異常検知中（業務処理一時停止）</span>'
     )
     now_display = html.escape(_format_jst_human(now_iso))
     if last_check_iso:
@@ -849,11 +848,11 @@ def render_clock_status_card(
     if not status_ok:
         ref_display = html.escape(_format_jst_human(trusted_latest_iso)) if trusted_latest_iso else "記録なし"
         floor_display = html.escape(release_floor_text) if release_floor_text else "参照対象なし"
-        helper_color = "#047857" if helper_available else "#B45309"
+        helper_cls = "cg-clock-helper is-ok" if helper_available else "cg-clock-helper is-warn"
         tech_html = (
             f"<div><strong>直前の信頼基準時刻：</strong>{ref_display}</div>"
             f"<div><strong>リリース下限日時：</strong>{floor_display}</div>"
-            f'<div style="color:{helper_color};font-size:0.82rem;margin-top:4px;">'
+            f'<div class="{helper_cls}">'
             f"<strong>OS 時刻校正ヘルパー：</strong>{html.escape(helper_message)}</div>"
         )
 
@@ -872,7 +871,7 @@ def render_sensitive_export_warning(title: str, body: str) -> str:
     return (
         '<div class="cg-secret-warn">'
         f"<div>⚠️ {html.escape(title)}</div>"
-        f'<div style="font-weight:600;margin-top:4px;">{html.escape(body)}</div>'
+        f'<div class="cg-secret-warn-body">{html.escape(body)}</div>'
         "</div>"
     )
 
@@ -890,16 +889,16 @@ def render_bcp_inspect_card(
 ) -> str:
     """BCP バックアップ事前検証（①〜④）PASS 時のプレビューカード."""
     policy_html = (
-        f'<div style="color:#92400E;font-weight:700;margin-top:6px;">⚠️ {html.escape(plan_policy_notice)}</div>'
+        f'<div class="cg-bcp-notice">⚠️ {html.escape(plan_policy_notice)}</div>'
         if plan_policy_notice
         else ""
     )
     return (
         '<div class="cg-bcp-card">'
-        f'<div style="font-weight:800;font-size:0.94rem;">✓ 整合性検証 PASS（改ざん 0 件）：{html.escape(archive_name)}</div>'
+        f'<div class="cg-bcp-title">✓ 整合性検証 PASS（改ざん 0 件）：{html.escape(archive_name)}</div>'
         f"<div>作成日時：{html.escape(created_at)} ｜ 作成管理者：{html.escape(created_by)}</div>"
         f"<div>収録件数：監査ログ {int(audit_rows)} 件 ／ 育成辞書 {int(dict_terms)} 語 ／ ユーザー {int(users_count)} 名</div>"
-        f'<div style="font-size:0.78rem;color:#047857;margin-top:2px;">SHA-256: <code>{html.escape(archive_sha256[:24])}…</code></div>'
+        f'<div class="cg-bcp-hash">SHA-256: <code>{html.escape(archive_sha256[:24])}…</code></div>'
         f"{policy_html}"
         "</div>"
     )

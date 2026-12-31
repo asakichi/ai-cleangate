@@ -43,13 +43,13 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
 
         with tab_new:
             with st.form("initial_admin_setup_form"):
-                admin_id = st.text_input("管理者 ID（半角英数字）", placeholder="例：admin01")
-                admin_name = st.text_input("管理者氏名", placeholder="例：管理 太郎")
+                admin_id = st.text_input("管理者 ID（半角英数字・必須）", placeholder="例：admin01")
+                admin_name = st.text_input("管理者氏名（必須）", placeholder="例：管理 太郎")
                 c1, c2 = st.columns(2)
                 with c1:
-                    pin1 = st.text_input("初期 PIN（4〜6桁数字）", type="password", max_chars=6, autocomplete="off")
+                    pin1 = st.text_input("初期 PIN（4〜6桁数字・必須）", type="password", max_chars=6, autocomplete="off")
                 with c2:
-                    pin2 = st.text_input("初期 PIN（確認）", type="password", max_chars=6, autocomplete="off")
+                    pin2 = st.text_input("初期 PIN（確認・必須）", type="password", max_chars=6, autocomplete="off")
                 submitted = st.form_submit_button(
                     "管理者を登録して開始する",
                     type="primary",
@@ -108,7 +108,7 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
                 st.session_state.pop("_init_verified_bcp_path", None)
 
             with st.form("init_bcp_inspect_form", clear_on_submit=False):
-                insp_pass = st.text_input("バックアップ用パスワード（事前確認）", type="password", autocomplete="off")
+                insp_pass = st.text_input("バックアップ用パスワード（事前確認・必須）", type="password", autocomplete="off")
                 if st.form_submit_button("① バックアップの中身を確認する"):
                     insp_res = inspect_bcp_backup(picked_init_bcp, insp_pass)
                     st.session_state["init_bcp_inspect"] = insp_res
@@ -147,7 +147,7 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
                         ),
                     )
                 else:
-                    rst_admin_id = st.text_input("バックアップ内 管理者 ID", placeholder="例：admin01")
+                    rst_admin_id = st.text_input("バックアップ内 管理者 ID（必須）", placeholder="例：admin01")
                 rst_admin_pin = st.text_input(
                     "バックアップ内 管理者 PIN（4〜6桁数字・必須）",
                     type="password",

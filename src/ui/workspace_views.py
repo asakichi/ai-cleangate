@@ -531,6 +531,7 @@ def render_list_screen(
     if pending_clear_id:
         for key in (
             f"edit_{pending_clear_id}",
+            f"_pending_edit_text_{pending_clear_id}",
             f"draft_restored_{pending_clear_id}",
             f"toggle_edit_{pending_clear_id}",
             f"confirm_quarantine_{pending_clear_id}",
@@ -644,21 +645,16 @@ def render_list_screen(
                     unsafe_allow_html=True,
                 )
 
-        st.markdown('<hr style="margin:14px 0 16px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
+        st.markdown('<hr class="cg-section-hr">', unsafe_allow_html=True)
 
         usb_mounts = find_usb_mounts()
+        target_usb: Path | None = None
 
         if warn_count > 0:
             st.markdown(
                 f'<div class="cg-guide-warn">⚠️ 要確認（{warn_count}件）を右の画面で確認・修正してから保存してください</div>',
                 unsafe_allow_html=True,
             )
-            with st.container(**container_align_kwargs(horizontal_alignment="center")):
-                st.button(
-                    f"USB に保存（{len(ordered)}件）",
-                    type="primary",
-                    disabled=True,
-                )
         elif usb_mounts:
             target_usb = select_target_usb(
                 USB_OUTPUT_DIRNAME,
@@ -668,59 +664,123 @@ def render_list_screen(
                 usb_mounts=usb_mounts,
             )
             assert target_usb is not None
-
-            with st.container(**container_align_kwargs(horizontal_alignment="center")):
-                if st.button(
-                    f"USB に保存（{len(ordered)}件）",
-                    type="primary",
-                    key="save_to_usb_btn",
-                ):
-                    try:
-                        with st.spinner("USB メモリへ保存しています…"):
-                            summary = finalize_and_export_to_usb(
-                                target_usb,
-                                logger,
-                                local_dict_source=anonymizer.dictionary,
-                                delete_usb_source=bool(app_settings.delete_usb_source),
-                                **operator_kwargs(current_user),
-                            )
-                        usb_label = target_usb.name or "USB"
-                        st.session_state["completed_info"] = {
-                            "count": summary.exported_count,
-                            "dest_label": f"USB（{usb_label}）/ {USB_OUTPUT_DIRNAME}",
-                            "deleted_src": summary.deleted_source_count,
-                        }
-                        st.session_state["confirm_discard_all"] = False
-                        _reset_review_pane_state()
-                        st.rerun()
-                    except (OSError, ClockAnomalyError) as exc:
-                        st.error(f"USB への保存に失敗しました: {exc}")
-
-            usb_label = target_usb.name or "USB"
-            st.markdown(
-                f'<div class="cg-dest-note">保存先：{html.escape(usb_label)} / {USB_OUTPUT_DIRNAME}</div>',
-                unsafe_allow_html=True,
-            )
         else:
             st.markdown(
-                '<div class="cg-dest-note" style="margin-bottom:10px;">'
-                "USB メモリをパソコンに挿してから、下の「USB を再検出」ボタンを押してください。"
+                '<div class="cg-dest-note cg-dest-note-top">'
+                "USB メモリをパソコンに挿してから、「USB を再検出」ボタンを押してください。"
                 "</div>",
                 unsafe_allow_html=True,
             )
-            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
-                if st.button("USB を再検出", type="primary", key="rescan_usb_btn"):
+
+        # 下部アクションを1行へ統合（左: 保存・追加の日常操作 ／ 右端: 破壊的操作を水平分離＋2段階確認必須）
+        confirm_discard_open = bool(st.session_state.get("confirm_discard_all", False))
+        show_add_uploader = bool(st.session_state.get("show_add_uploader", False))
+        selected_item = item_by_id.get(selected_id) if selected_id is not None else None
+        selected_confirm_quarantine = bool(
+            selected_id is not None and st.session_state.get(f"confirm_quarantine_{selected_id}", False)
+        )
+        selected_has_unsaved_edit = bool(
+            selected_item is not None
+            and str(st.session_state.get(f"edit_{selected_id}", selected_item["anonymized_text"]))
+            != selected_item["anonymized_text"]
+        )
+        # 1画面1主アクション原則：全件確認済かつ確認ダイアログ・追加展開・未保存編集がない場合のみ下部保存を Primary へ昇格
+        footer_primary_type = (
+            "primary"
+            if (
+                warn_count == 0
+                and unreviewed_count == 0
+                and not confirm_discard_open
+                and not show_add_uploader
+                and not selected_confirm_quarantine
+                and not selected_has_unsaved_edit
+            )
+            else "secondary"
+        )
+        act_left, act_right = st.columns([6.5, 3.5], vertical_alignment="center")
+        with act_left:
+            with st.container(
+                **container_align_kwargs(
+                    horizontal=True,
+                    horizontal_alignment="left",
+                    vertical_alignment="center",
+                )
+            ):
+                if warn_count > 0:
+                    st.button(
+                        f"USB に保存（{len(ordered)}件）",
+                        type="secondary",
+                        disabled=True,
+                        key="save_to_usb_disabled_btn",
+                    )
+                elif target_usb is not None:
+                    if st.button(
+                        f"USB に保存（{len(ordered)}件）",
+                        type=footer_primary_type,
+                        key="save_to_usb_btn",
+                    ):
+                        try:
+                            with st.spinner("USB メモリへ保存しています…"):
+                                summary = finalize_and_export_to_usb(
+                                    target_usb,
+                                    logger,
+                                    local_dict_source=anonymizer.dictionary,
+                                    delete_usb_source=bool(app_settings.delete_usb_source),
+                                    **operator_kwargs(current_user),
+                                )
+                            usb_label = target_usb.name or "USB"
+                            st.session_state["completed_info"] = {
+                                "count": summary.exported_count,
+                                "dest_label": f"USB（{usb_label}）/ {USB_OUTPUT_DIRNAME}",
+                                "deleted_src": summary.deleted_source_count,
+                            }
+                            st.session_state["confirm_discard_all"] = False
+                            _reset_review_pane_state()
+                            st.rerun()
+                        except (OSError, ClockAnomalyError) as exc:
+                            st.error(f"USB への保存に失敗しました: {exc}")
+                else:
+                    if st.button("USB を再検出", type=footer_primary_type, key="rescan_usb_btn"):
+                        st.rerun()
+
+                if st.button("＋ ファイルを追加", key="toggle_add_more"):
+                    next_open = not show_add_uploader
+                    st.session_state["show_add_uploader"] = next_open
+                    if next_open:
+                        st.session_state["confirm_discard_all"] = False
+                        for qk in [k for k in st.session_state if str(k).startswith("confirm_quarantine_")]:
+                            st.session_state.pop(qk, None)
                     st.rerun()
 
-        st.write("")
-        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
-            if st.button("＋ ファイルを追加", key="toggle_add_more"):
-                st.session_state["show_add_uploader"] = not st.session_state.get("show_add_uploader", False)
-                st.session_state["confirm_discard_all"] = False
-                st.rerun()
+        with act_right:
+            with st.container(
+                **container_align_kwargs(
+                    horizontal=True,
+                    horizontal_alignment="right",
+                    vertical_alignment="center",
+                )
+            ):
+                if st.button(
+                    "最初からやり直す（すべて取り消し）",
+                    key="discard_all_btn",
+                    disabled=confirm_discard_open,
+                ):
+                    st.session_state["confirm_discard_all"] = True
+                    st.session_state["show_add_uploader"] = False
+                    for qk in [k for k in st.session_state if str(k).startswith("confirm_quarantine_")]:
+                        st.session_state.pop(qk, None)
+                    st.rerun()
 
-        if st.session_state.get("show_add_uploader", False):
-            st.markdown('<hr style="margin:12px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
+        if warn_count == 0 and target_usb is not None:
+            usb_label = target_usb.name or "USB"
+            st.markdown(
+                f'<div class="cg-dest-note cg-dest-note-left">'
+                f"保存先：{html.escape(usb_label)} / {USB_OUTPUT_DIRNAME}</div>",
+                unsafe_allow_html=True,
+            )
+
+        if show_add_uploader:
+            st.markdown('<hr class="cg-section-hr cg-section-hr-compact">', unsafe_allow_html=True)
             _render_file_input_area(
                 anonymizer,
                 logger,
@@ -729,9 +789,7 @@ def render_list_screen(
                 key_prefix="addmore",
             )
 
-        # 破壊的操作「やり直す」は「＋ファイルを追加」から空間分離し、2段階確認を必須化（One-Way Door 保護）
-        st.markdown('<hr style="margin:18px 0 12px 0;border:none;border-top:1px dashed #E2E8F0;">', unsafe_allow_html=True)
-        if st.session_state.get("confirm_discard_all", False):
+        if confirm_discard_open:
             st.markdown(
                 '<div class="cg-confirm-box">'
                 f"<strong>⚠️ 本当にすべてやり直しますか？（対象：{len(ordered)} 件）</strong><br>"
@@ -757,11 +815,6 @@ def render_list_screen(
                     st.session_state["show_add_uploader"] = False
                     st.session_state["confirm_discard_all"] = False
                     _reset_review_pane_state()
-                    st.rerun()
-        else:
-            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
-                if st.button("最初からやり直す（すべて取り消し）", key="discard_all_btn"):
-                    st.session_state["confirm_discard_all"] = True
                     st.rerun()
 
 

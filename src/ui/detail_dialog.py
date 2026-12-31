@@ -53,6 +53,7 @@ def prepare_detail_item_state(
         if prev_edit_key in st.session_state and isinstance(st.session_state[prev_edit_key], str):
             save_item_draft(prev_id, st.session_state[prev_edit_key], operator_id)
         st.session_state.pop(f"confirm_quarantine_{prev_id}", None)
+        st.session_state.pop(f"_pending_edit_text_{prev_id}", None)
 
     edit_key = f"edit_{item_id}"
     draft_restored_key = f"draft_restored_{item_id}"
@@ -70,6 +71,11 @@ def prepare_detail_item_state(
         st.session_state.setdefault(f"qmemo_{item_id}", "")
         st.session_state.pop(f"confirm_quarantine_{item_id}", None)
         st.session_state["_initialized_detail_id"] = item_id
+
+    # 一括置換ボタン等からの本文更新予約を st.text_area 生成前に安全適用する
+    pending_edit_text = st.session_state.pop(f"_pending_edit_text_{item_id}", None)
+    if isinstance(pending_edit_text, str):
+        st.session_state[edit_key] = pending_edit_text
 
 
 def _schedule_item_widget_reset(item_id: str) -> None:
@@ -185,20 +191,20 @@ def render_detail_pane(
             edit_mode = st.toggle("手動修正", key=toggle_key)
 
         if edit_mode:
-            st.caption(
-                "💡 残っている個人情報を `[氏名]`・`[電話]`・`〇〇` に書き換えるか削除してください。"
-                "修正内容は自動保存されます。"
-            )
             st.markdown(
                 f'<div class="cg-anon-editor-scope" data-cg-item-id="{html.escape(normalize_jump_item_id(item_id), quote=True)}"></div>',
                 unsafe_allow_html=True,
             )
             edited_text = st.text_area(
                 "匿名化後テキスト",
-                height=330,
+                height=360,
                 key=edit_key,
                 label_visibility="collapsed",
                 on_change=_on_edit_text_change,
+            )
+            st.caption(
+                "💡 残っている個人情報を `[氏名]`・`[電話]`・`〇〇` に書き換えるか削除してください。"
+                "修正内容は自動保存されます。"
             )
             if edited_text != current_text:
                 current_warnings = recheck_anonymized_text(edited_text, anonymizer.dictionary)
@@ -256,7 +262,7 @@ def render_detail_pane(
                     new_text = edited_text
                     for t in sorted(jump_targets, key=lambda x: x.anon_start, reverse=True):
                         new_text = new_text[: t.anon_start] + "[マスク済]" + new_text[t.anon_end :]
-                    st.session_state[edit_key] = new_text
+                    st.session_state[f"_pending_edit_text_{item_id}"] = new_text
                     st.session_state["last_activity_ts"] = time.time()
                     save_item_draft(item_id, new_text, current_user.operator_id)
                     st.rerun()
@@ -281,6 +287,8 @@ def render_detail_pane(
         )
 
     confirm_q_key = f"confirm_quarantine_{item_id}"
+    confirm_discard_open = bool(st.session_state.get("confirm_discard_all", False))
+    show_add_uploader = bool(st.session_state.get("show_add_uploader", False))
     if st.session_state.get(confirm_q_key, False):
         st.markdown(
             '<div class="cg-confirm-box">'
@@ -294,8 +302,9 @@ def render_detail_pane(
             key=f"qmemo_{item_id}",
             placeholder="例：人名の検出漏れ / 誤変換あり",
         )
+        cancel_ng_type = "secondary" if (confirm_discard_open or show_add_uploader) else "primary"
         with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
-            if st.button("やめる（元の画面に戻る）", type="primary", key=f"cancel_ng_{item_id}"):
+            if st.button("やめる（元の画面に戻る）", type=cancel_ng_type, key=f"cancel_ng_{item_id}"):
                 st.session_state[confirm_q_key] = False
                 st.rerun()
             if st.button("はい、このファイルを隔離する", key=f"exec_ng_{item_id}"):
@@ -321,12 +330,30 @@ def render_detail_pane(
         unreviewed_label = (
             "✓ 確認OK → 次の未確認へ" if next_unreviewed_id is not None else "✓ 確認OK（確定）"
         )
-        unreviewed_type = "primary" if next_warn_id is None else "secondary"
-        warn_type = "primary" if next_warn_id is not None else "secondary"
+        has_unsaved_edit = edited_text != item["anonymized_text"]
+        needs_review_action = (
+            (not bool(item.get("reviewed", False)))
+            or (next_unreviewed_id is not None)
+            or has_unsaved_edit
+        )
+        if confirm_discard_open or show_add_uploader:
+            unreviewed_type = "secondary"
+            warn_type = "secondary"
+        elif next_warn_id is not None:
+            unreviewed_type = "secondary"
+            warn_type = "primary"
+        elif needs_review_action:
+            unreviewed_type = "primary"
+            warn_type = "secondary"
+        else:
+            unreviewed_type = "secondary"
+            warn_type = "secondary"
 
         with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
             if st.button("⚠️ 問題あり（隔離）", key=f"ng_{item_id}"):
                 st.session_state[confirm_q_key] = True
+                st.session_state["confirm_discard_all"] = False
+                st.session_state["show_add_uploader"] = False
                 st.rerun()
 
             if st.button(

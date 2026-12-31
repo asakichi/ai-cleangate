@@ -682,6 +682,12 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     assert 'st.tabs(["💾 USB メモリから選ぶ"' not in ws_src
     assert "render_detail_pane(" in ws_src
     assert "中身を見る" not in ws_src
+    # 確認画面下部アクション（保存・追加・最初からやり直す）が1行左右分離カラムへ統合されていること
+    act_row_pos = ws_src.index("act_left, act_right = st.columns(")
+    save_pos = ws_src.index('key="save_to_usb_btn"')
+    add_more_pos = ws_src.index('key="toggle_add_more"')
+    discard_pos = ws_src.index('key="discard_all_btn"')
+    assert act_row_pos < save_pos < add_more_pos < discard_pos
 
     # 10. 2 ペイン確認画面の選択・絞り込み・2系統（次の未確認／次の要確認）自動遷移ロジックを検証
     from src.ui.helpers import (
@@ -993,3 +999,85 @@ def test_warning_jump_mapping_html_and_script_safety(tmp_path: Path) -> None:
     # CSS トークン存在検証
     for selector in (".cg-jump-bar", ".cg-warn-chip-btn", ".cg-orig-warn-target", ".is-jump-active"):
         assert selector in MINIMAL_CSS
+
+
+def test_ui_accessibility_contrast_and_form_safety() -> None:
+    """WCAG 2.2 AA コントラスト・SC 2.5.7 ドラッグ回避・フォーム保持・一括置換安全性を検証."""
+    import re
+    from src.ui_components import MINIMAL_CSS
+
+    def _rel_lum(hex_color: str) -> float:
+        h = hex_color.lstrip("#")
+        rgb = [int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+        lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    def _contrast(c1: str, c2: str) -> float:
+        l1, l2 = _rel_lum(c1), _rel_lum(c2)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+    root_block = MINIMAL_CSS.split("}", 1)[0]
+    tokens = dict(re.findall(r"(--cg-[a-z0-9-]+)\s*:\s*(#[0-9A-Fa-f]{6})\s*;", root_block))
+
+    # 1. 赤テキスト・操作部品境界線・警告境界線の WCAG 2.2 AA コントラスト比検証
+    assert _contrast(tokens["--cg-danger-text"], tokens["--cg-danger-bg"]) >= 4.5
+    assert _contrast(tokens["--cg-control-border"], tokens["--cg-surface"]) >= 3.0
+    assert _contrast(tokens["--cg-control-border"], tokens["--cg-surface-subtle"]) >= 3.0
+    assert _contrast(tokens["--cg-control-border"], tokens["--cg-border"]) >= 3.0
+    assert _contrast(tokens["--cg-warn-border"], tokens["--cg-warn-bg"]) >= 3.0
+    assert _contrast(tokens["--cg-warn-border"], "#FEF3C7") >= 3.0
+    assert re.search(r"(?<![a-z-])color\s*:\s*#DC2626", MINIMAL_CSS, re.IGNORECASE) is None
+
+    root = Path(__file__).resolve().parent.parent
+    ui_py_files = [root / "app.py", root / "src" / "ui_components.py"] + sorted((root / "src" / "ui").rglob("*.py"))
+    for p in ui_py_files:
+        txt = p.read_text(encoding="utf-8")
+        assert "st.slider(" not in txt, f"Drag-only st.slider found in {p}"
+        assert "color:#DC2626" not in txt and "color: #DC2626" not in txt, f"Low-contrast #DC2626 text in {p}"
+
+    # 2. エラー時入力保持が必要な設定フォームで clear_on_submit=True が残存していないこと
+    for tab_name in ("dictionary_tab.py", "clock_tab.py"):
+        tab_src = (root / "src" / "ui" / "settings_tabs" / tab_name).read_text(encoding="utf-8")
+        assert "clear_on_submit=True" not in tab_src, f"Unexpected clear_on_submit=True in {tab_name}"
+
+    # 3. detail_dialog の一括置換が st.text_area 生成後の直接代入ではなく予約キー経由かつ高さ 360px 統一であること
+    detail_src = (root / "src" / "ui" / "detail_dialog.py").read_text(encoding="utf-8")
+    bulk_section = detail_src.split('key=f"bulk_mask_btn_{item_id}"', 1)[1].split("recheck_btn_", 1)[0]
+    assert 'st.session_state[f"_pending_edit_text_{item_id}"] = new_text' in bulk_section
+    assert "st.session_state[edit_key] = new_text" not in bulk_section
+    assert "height=360," in detail_src
+    assert "height=330," not in detail_src
+
+    # 4. CSS デザイントークン衛生・レスポンシブ・ターゲットサイズ・静的インラインstyle排除の回帰検証
+    after_root = MINIMAL_CSS.split("}", 1)[1]
+    assert re.findall(r"#[0-9A-Fa-f]{3,6}", after_root) == [], "Raw hex color found outside :root"
+    assert "@media (max-width: 1180px)" in MINIMAL_CSS
+    assert "@media (max-width: 900px)" in MINIMAL_CSS
+    for target_cls in (".cg-jump-nav-btn", ".cg-warn-chip-btn"):
+        cls_block = MINIMAL_CSS.split(f"{target_cls} {{", 1)[1].split("}", 1)[0]
+        assert "min-height: 36px;" in cls_block, f"Missing min-height: 36px in {target_cls}"
+
+    # padding/margin/gap に 4px グリッド外れの px 値が存在しないこと
+    px_props = re.findall(r"(?:padding|margin|gap)[^:;]*:\s*([^;]+);", after_root)
+    off4 = [
+        float(m.group(1))
+        for val in px_props
+        for m in re.finditer(r"(-?\d+(?:\.\d+)?)px", val)
+        if float(m.group(1)) != 0 and abs(float(m.group(1))) % 4 != 0
+    ]
+    assert off4 == [], f"Off-4px spacing values found: {off4}"
+
+    # Python UI ファイルのインライン style= は動的エンティティ配色のみ許容（静的スタイル 0 件）
+    for p in ui_py_files:
+        txt = p.read_text(encoding="utf-8")
+        for m in re.finditer(r'style="([^"]*)"', txt):
+            assert m.group(1) == "background:{bg};color:{fg};", (
+                f"Static inline style found in {p}: style=\"{m.group(1)}\""
+            )
+
+    # 5. 辞書タブのカテゴリは検索ヒット時のみ自動展開（通常時初期折りたたみ）・事前確認必須表記
+    dict_src = (root / "src" / "ui" / "settings_tabs" / "dictionary_tab.py").read_text(encoding="utf-8")
+    assert "expanded_default = bool(search_kw) and bool(filtered)" in dict_src
+    assert "len(filtered) <= 15" not in dict_src
+    auth_src = (root / "src" / "ui" / "auth_views.py").read_text(encoding="utf-8")
+    assert "バックアップ用パスワード（事前確認・必須）" in auth_src

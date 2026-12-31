@@ -194,7 +194,8 @@ def _render_dict_custom_import_section(
     with st.expander("🔄 他拠点辞書（JSON / CSV / .cgdict）マージ取込 ＆ 取込履歴"):
         usb_dict_files = discover_usb_custom_dictionaries()
         if usb_dict_files:
-            with st.form("admin_dict_custom_usb_form", clear_on_submit=True):
+            custom_usb_nonce = int(st.session_state.get("dict_custom_usb_form_nonce", 0))
+            with st.form(f"admin_dict_custom_usb_form_{custom_usb_nonce}", clear_on_submit=False):
                 picked_custom = st.selectbox(
                     "USB 内の辞書ファイル",
                     options=usb_dict_files,
@@ -220,6 +221,7 @@ def _render_dict_custom_import_section(
                         **operator_kwargs(current_user),
                     )
                     if res.ok:
+                        st.session_state["dict_custom_usb_form_nonce"] = custom_usb_nonce + 1
                         st.session_state["dict_flash_success"] = res.message
                         st.rerun()
                     else:
@@ -456,7 +458,7 @@ def render_dictionary_settings_tab(
             continue
         filtered = [t for t in terms if (not search_kw) or (search_kw.lower() in t.lower())]
         cat_label = cat_label_fn(cat)
-        expanded_default = bool(search_kw) or (len(filtered) <= 15)
+        expanded_default = bool(search_kw) and bool(filtered)
         with st.expander(f"{cat_label}（{len(filtered)}件）", expanded=expanded_default):
             if filtered:
                 render_chips(filtered, icon="🏷️")

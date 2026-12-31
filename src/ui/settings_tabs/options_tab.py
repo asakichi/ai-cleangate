@@ -9,6 +9,7 @@ import streamlit as st
 from src.audit_log import AuditLogger, ClockAnomalyError
 from src.auth import AppSettings, AuthStore, AuthUser, has_permission
 from src.config import (
+    IDLE_TIMEOUT_DEFAULT_MINUTES,
     IDLE_TIMEOUT_MAX_MINUTES,
     IDLE_TIMEOUT_MIN_MINUTES,
     find_usb_mounts,
@@ -50,7 +51,7 @@ def render_admin_options_tab(
         st.markdown(render_network_badge(False), unsafe_allow_html=True)
         detail_msg = " ／ ".join(net_status.reasons) if net_status.reasons else "通信可能なネットワークを検出しました"
         st.markdown(
-            f'<div style="color:#DC2626;font-size:0.88rem;font-weight:700;margin-top:6px;">'
+            f'<div class="cg-net-inline-danger">'
             f"外部と通信できる状態です（{html.escape(detail_msg)}）</div>",
             unsafe_allow_html=True,
         )
@@ -62,14 +63,19 @@ def render_admin_options_tab(
         preset_labels = {k: label for k, label, _ in DETECTION_PRESETS}
         current_preset = threshold_to_preset_key(float(app_settings.score_threshold))
 
+        idle_options = list(range(IDLE_TIMEOUT_MIN_MINUTES, IDLE_TIMEOUT_MAX_MINUTES + 1))
+        current_idle = max(
+            IDLE_TIMEOUT_MIN_MINUTES,
+            min(IDLE_TIMEOUT_MAX_MINUTES, int(app_settings.idle_timeout_minutes)),
+        )
+
         with st.form("admin_settings_form"):
-            idle_min = st.slider(
+            idle_min = st.selectbox(
                 "無操作で自動ロックするまでの時間（分）",
-                min_value=IDLE_TIMEOUT_MIN_MINUTES,
-                max_value=IDLE_TIMEOUT_MAX_MINUTES,
-                value=int(app_settings.idle_timeout_minutes),
-                step=1,
-                help="画面操作がない状態が続いたときに自動でロックするまでの時間です（既定：3分）。作業中の内容は保護されます。",
+                options=idle_options,
+                index=idle_options.index(current_idle),
+                format_func=lambda m: f"{m}分（既定）" if m == IDLE_TIMEOUT_DEFAULT_MINUTES else f"{m}分",
+                help=f"画面操作がない状態が続いたときに自動でロックするまでの時間です（既定：{IDLE_TIMEOUT_DEFAULT_MINUTES}分）。作業中の内容は保護されます。",
             )
             picked_preset = st.selectbox(
                 "個人情報の見つけ方（検出の厳しさ）",

@@ -78,7 +78,8 @@ def render_clock_settings_tab(
 
         _, chk_col, _ = st.columns(NARROW_FIELD_COLUMNS)
         with chk_col:
-            with st.form("admin_time_check_form", clear_on_submit=True):
+            chk_nonce = int(st.session_state.get("clock_chk_form_nonce", 0))
+            with st.form(f"admin_time_check_form_{chk_nonce}", clear_on_submit=False):
                 chk_memo = st.text_area(
                     "確認メモ（任意）",
                     placeholder="例：月次点検・スマホ時計と照合OK\n長期休業明け確認",
@@ -96,6 +97,7 @@ def render_clock_settings_tab(
                             **operator_kwargs(current_user),
                         )
                         st.session_state["last_activity_ts"] = time.time()
+                        st.session_state["clock_chk_form_nonce"] = chk_nonce + 1
                         st.session_state["settings_focus_clock"] = True
                         st.session_state["clock_flash_success"] = "時計の点検を操作記録へ保存しました。"
                         st.rerun()
