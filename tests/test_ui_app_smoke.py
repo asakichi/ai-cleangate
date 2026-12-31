@@ -131,10 +131,86 @@ at.run(timeout=60)
 assert not at.exception
 assert "2件" in at.button(key="init_usb_import_btn").label
 
+# 2.6 2 ペイン確認画面の一気通貫検証（要確認 2 件＋自動チェック済 2 件を USB から取り込み）
+(usb_root / "相談記録" / "warn_01.txt").write_text("担当者様へ連絡しました。\n", encoding="utf-8")
+(usb_root / "相談記録" / "warn_02.txt").write_text("保護者様と面談しました。\n", encoding="utf-8")
+at.button(key="init_usb_reload_btn").click()
+at.run(timeout=60)
+assert not at.exception
+at.button(key="init_usb_select_visible_btn").click()
+at.run(timeout=60)
+assert not at.exception
+at.button(key="init_usb_import_btn").click()
+at.run(timeout=60)
+assert not at.exception, f"2-pane review screen render failed: {at.exception}"
+
+# 「中身を見る」ボタン不要で自動的に最初の要確認ファイルが右ペインに開いていること
+first_id = at.session_state["active_detail_id"]
+assert first_id is not None and "warn_01" in str(first_id)
+assert at.radio(key="pane_file_radio") is not None
+assert at.radio(key="pane_file_radio").value == first_id
+assert not any(b.label == "中身を見る" for b in at.button)
+
+# 残存疑いチェック前は 2 つの確認OKボタンがいずれも無効化されていること
+assert at.button(key=f"ok_next_unreviewed_{first_id}").disabled is True
+assert at.button(key=f"ok_next_warn_{first_id}").disabled is True
+
+# 誤検出確認チェックを入れると 2 ボタンとも有効化され、「次の⚠️要確認へ」で warn_02 へ自動移動すること
+at.checkbox(key=f"confirm_warn_ok_{first_id}").check()
+at.run(timeout=60)
+assert not at.exception
+assert at.button(key=f"ok_next_unreviewed_{first_id}").disabled is False
+assert at.button(key=f"ok_next_warn_{first_id}").disabled is False
+at.button(key=f"ok_next_warn_{first_id}").click()
+at.run(timeout=60)
+assert not at.exception, f"Confirm-to-next-warn failed: {at.exception}"
+
+second_id = at.session_state["active_detail_id"]
+assert second_id is not None and "warn_02" in str(second_id)
+assert at.radio(key="pane_file_radio").value == second_id
+# 残りの要確認は自分だけなので「次の⚠️要確認へ」は無効、「次の未確認へ」はチェック後に有効
+at.checkbox(key=f"confirm_warn_ok_{second_id}").check()
+at.run(timeout=60)
+assert not at.exception
+assert at.button(key=f"ok_next_warn_{second_id}").disabled is True
+assert at.button(key=f"ok_next_unreviewed_{second_id}").disabled is False
+
+# 「確認OK → 次の未確認へ」で自動チェック済の未確認ファイルへ自動移動し、USB 保存が有効化されること
+at.button(key=f"ok_next_unreviewed_{second_id}").click()
+at.run(timeout=60)
+assert not at.exception, f"Confirm-to-next-unreviewed failed: {at.exception}"
+third_id = at.session_state["active_detail_id"]
+assert third_id is not None and third_id not in {first_id, second_id}
+assert at.button(key="save_to_usb_btn") is not None
+assert at.button(key="save_to_usb_btn").disabled is False
+
+# 絞り込み「要確認のみ」→ 0 件時は「すべて表示に戻す」ボタンで安全復帰できること
+at.selectbox(key="list_filter_mode").select("warn")
+at.run(timeout=60)
+assert not at.exception
+assert at.button(key="pane_reset_filter_btn") is not None
+at.button(key="pane_reset_filter_btn").click()
+at.run(timeout=60)
+assert not at.exception
+assert at.selectbox(key="list_filter_mode").value == "all"
+
+# USB 保存完了 → 完了画面へ遷移し「続けて別のファイルを処理する」で初期画面へ復帰すること
+at.button(key="save_to_usb_btn").click()
+at.run(timeout=60)
+assert not at.exception, f"USB save from 2-pane screen failed: {at.exception}"
+assert at.button(key="next_work_btn") is not None
+at.button(key="next_work_btn").click()
+at.run(timeout=60)
+assert not at.exception
+
 for p in list((usb_root / "相談記録").glob("*.txt")) + list((usb_root / "日報").glob("*.txt")):
     p.unlink()
 (usb_root / "相談記録").rmdir()
 (usb_root / "日報").rmdir()
+for out_f in (usb_root / "安全化済み").glob("*"):
+    out_f.unlink()
+if (usb_root / "安全化済み").is_dir():
+    (usb_root / "安全化済み").rmdir()
 at.run(timeout=60)
 assert not at.exception
 

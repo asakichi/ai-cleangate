@@ -596,6 +596,9 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     assert ".cg-usb-sel-summary" in MINIMAL_CSS
     assert ".cg-usb-limit-warn" in MINIMAL_CSS
     assert ".cg-usb-empty-card" in MINIMAL_CSS
+    assert ".cg-review-workspace" in MINIMAL_CSS
+    assert ".cg-pane-list-scope" in MINIMAL_CSS
+    assert ".cg-pane-detail-header" in MINIMAL_CSS
 
     # 9. USB 一括選択（フォルダ絞り込み連動・再帰選択・番号範囲選択・上限超過検知・タブ統合配置）を検証
     from src.ui.helpers import (
@@ -677,6 +680,52 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     assert "fallback_download_btn" not in ws_src
     assert "st.file_uploader(" not in ws_src
     assert 'st.tabs(["💾 USB メモリから選ぶ"' not in ws_src
+    assert "render_detail_pane(" in ws_src
+    assert "中身を見る" not in ws_src
+
+    # 10. 2 ペイン確認画面の選択・絞り込み・2系統（次の未確認／次の要確認）自動遷移ロジックを検証
+    from src.ui.helpers import (
+        filter_pending_items,
+        find_next_item_id,
+        format_pane_list_item_label,
+        resolve_selected_pending_id,
+    )
+
+    pane_items = sort_items(
+        [
+            {"item_id": "w1", "filename": "a_warn.txt", "reviewed": False, "recheck_warnings": [{"rule": "R"}], "initial_warn": True},
+            {"item_id": "w2", "filename": "b_warn.txt", "reviewed": False, "recheck_warnings": [{"rule": "R"}], "initial_warn": True},
+            {"item_id": "a1", "filename": "c_auto.txt", "reviewed": False, "recheck_warnings": [], "initial_warn": False},
+            {"item_id": "d1", "filename": "d_done.txt", "reviewed": True, "recheck_warnings": [], "initial_warn": False},
+        ]
+    )
+    assert [it["item_id"] for it in pane_items] == ["w1", "w2", "a1", "d1"]
+    assert resolve_selected_pending_id(pane_items, None) == "w1"
+    assert resolve_selected_pending_id(pane_items, "a1") == "a1"
+    assert resolve_selected_pending_id(pane_items, "missing") == "w1"
+    assert resolve_selected_pending_id([], None) is None
+
+    assert [it["item_id"] for it in filter_pending_items(pane_items, "all")] == ["w1", "w2", "a1", "d1"]
+    assert [it["item_id"] for it in filter_pending_items(pane_items, "unreviewed")] == ["w1", "w2", "a1"]
+    assert [it["item_id"] for it in filter_pending_items(pane_items, "warn")] == ["w1", "w2"]
+
+    assert find_next_item_id(pane_items, "w1", mode="warn") == "w2"
+    assert find_next_item_id(pane_items, "w2", mode="warn") == "w1"  # 折り返し探索
+    assert find_next_item_id(pane_items, "w1", mode="unreviewed") == "w2"
+    assert find_next_item_id(pane_items, "w2", mode="unreviewed") == "a1"
+    assert find_next_item_id(pane_items, "a1", mode="unreviewed") == "w1"  # 折り返し探索
+    assert find_next_item_id(pane_items, "w1", mode="prev") is None
+    assert find_next_item_id(pane_items, "w1", mode="next") == "w2"
+    assert find_next_item_id(pane_items, "d1", mode="next") is None
+    assert find_next_item_id(pane_items, "w1", mode="after_remove") == "w2"
+    assert find_next_item_id(pane_items, "d1", mode="after_remove") == "w1"
+    assert find_next_item_id([pane_items[0]], "w1", mode="warn") is None
+    assert find_next_item_id([pane_items[0]], "w1", mode="unreviewed") is None
+    assert find_next_item_id([pane_items[0]], "w1", mode="after_remove") is None
+
+    assert format_pane_list_item_label(1, pane_items[0]) == "⚠️ 1. a_warn.txt"
+    assert format_pane_list_item_label(3, pane_items[2]) == "○ 3. c_auto.txt"
+    assert format_pane_list_item_label(4, pane_items[3]) == "✓ 4. d_done.txt"
 
     # UI 総点検 #8/#9/#11/#12: 監査結果日本語化・時計カード正常時簡素化・UI 用語統一を検証
     from src.ui.helpers import format_audit_status_label

@@ -466,6 +466,100 @@ def summarize_pending_counts(items: Sequence[dict[str, Any]]) -> tuple[int, int,
     return total, warn_count, auto_count, done_count
 
 
+def filter_pending_items(
+    ordered: Sequence[dict[str, Any]],
+    filter_mode: str,
+) -> list[dict[str, Any]]:
+    """2ペイン左一覧の絞り込み条件（all / unreviewed / warn）でアイテムを抽出する."""
+    if filter_mode == "warn":
+        return [it for it in ordered if item_needs_attention(it)]
+    if filter_mode == "unreviewed":
+        return [it for it in ordered if not bool(it.get("reviewed", False))]
+    return list(ordered)
+
+
+def resolve_selected_pending_id(
+    items: Sequence[dict[str, Any]],
+    current_id: str | None,
+) -> str | None:
+    """現在選択中の item_id が有効なら維持し、未選択・消滅時は優先順で初期選択 ID を返す."""
+    if not items:
+        return None
+    valid_ids = {str(it["item_id"]) for it in items}
+    if current_id and str(current_id) in valid_ids:
+        return str(current_id)
+    for it in items:
+        if item_needs_attention(it):
+            return str(it["item_id"])
+    for it in items:
+        if not bool(it.get("reviewed", False)):
+            return str(it["item_id"])
+    return str(items[0]["item_id"])
+
+
+def find_next_item_id(
+    ordered: Sequence[dict[str, Any]],
+    current_id: str,
+    *,
+    mode: str,
+) -> str | None:
+    """整列済み一覧から現在アイテムに対する次の遷移先 item_id を返す.
+
+    mode:
+      - "unreviewed": 他の未確認ファイル（現在位置より後ろを優先し末尾後は先頭へ折り返し）
+      - "warn": 他の要確認ファイル（現在位置より後ろを優先し末尾後は先頭へ折り返し）
+      - "next": 一覧上の直後のファイル（折り返しなし）
+      - "prev": 一覧上の直前のファイル（折り返しなし）
+      - "after_remove": 現在ファイルを隔離・削除した後の遷移先（他未確認優先 → 次行 → 前行）
+    """
+    if not ordered:
+        return None
+    ids = [str(it["item_id"]) for it in ordered]
+    try:
+        cur_idx = ids.index(str(current_id))
+    except ValueError:
+        return resolve_selected_pending_id(ordered, None)
+
+    if mode == "prev":
+        return ids[cur_idx - 1] if cur_idx > 0 else None
+    if mode == "next":
+        return ids[cur_idx + 1] if cur_idx + 1 < len(ids) else None
+
+    wrapped_indices = list(range(cur_idx + 1, len(ordered))) + list(range(0, cur_idx))
+    if mode == "unreviewed":
+        for idx in wrapped_indices:
+            if not bool(ordered[idx].get("reviewed", False)):
+                return ids[idx]
+        return None
+    if mode == "warn":
+        for idx in wrapped_indices:
+            if item_needs_attention(ordered[idx]):
+                return ids[idx]
+        return None
+    if mode == "after_remove":
+        for idx in wrapped_indices:
+            if not bool(ordered[idx].get("reviewed", False)):
+                return ids[idx]
+        if cur_idx + 1 < len(ids):
+            return ids[cur_idx + 1]
+        if cur_idx > 0:
+            return ids[cur_idx - 1]
+        return None
+    raise ValueError(f"Unsupported navigation mode: {mode}")
+
+
+def format_pane_list_item_label(index_1based: int, item: dict[str, Any]) -> str:
+    """2ペイン左一覧の各行表示ラベル（状態アイコン＋連番＋ファイル名）を生成する."""
+    status = item_status(item)
+    if status == "warn":
+        icon = "⚠️"
+    elif status == "done":
+        icon = "✓"
+    else:
+        icon = "○"
+    return f"{icon} {index_1based}. {item.get('filename', '')}"
+
+
 def build_download_payload(files: list[tuple[str, bytes]]) -> tuple[str, bytes, str]:
     """ダウンロード用の単体テキストまたは ZIP バイト列を構築する."""
     if len(files) == 1:

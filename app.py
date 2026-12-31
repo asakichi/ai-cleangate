@@ -22,7 +22,6 @@ from src.ui.auth_views import (
     render_login_screen,
     render_other_pending_guard_screen,
 )
-from src.ui.detail_dialog import show_detail_dialog
 from src.ui.helpers import operator_kwargs, resolve_safe_clock_input_date
 from src.ui.session import (
     get_anonymizer,
@@ -54,7 +53,7 @@ def main() -> None:
     st.set_page_config(
         page_title="AI CleanGate",
         page_icon=resolve_page_icon(),
-        layout="centered",
+        layout="wide",
         initial_sidebar_state="collapsed",
     )
     st.markdown(MINIMAL_CSS, unsafe_allow_html=True)
@@ -162,11 +161,8 @@ def main() -> None:
     else:
         render_initial_screen(anonymizer, logger, current_user, app_settings)
 
-    # 7. アクティブモーダル描画
-    active_detail_id = st.session_state.get("active_detail_id")
-    if active_detail_id:
-        show_detail_dialog(active_detail_id, anonymizer, logger, current_user)
-    elif st.session_state.get("show_settings"):
+    # 7. アクティブモーダル描画（ファイル詳細は 2 ペイン右側へ常時表示）
+    if st.session_state.get("show_settings"):
         show_settings_dialog(
             anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
         )

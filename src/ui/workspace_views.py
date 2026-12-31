@@ -19,10 +19,9 @@ from src.pipeline import (
     discard_pending_items,
     export_quarantined_to_usb_root,
     finalize_and_export_to_usb,
-    item_needs_attention,
     list_error_files,
-    load_item_draft,
 )
+from src.ui.detail_dialog import render_detail_pane
 from src.ui.helpers import (
     USB_ALL_FOLDERS_KEY,
     USB_PICKER_MAX_FILES,
@@ -31,19 +30,20 @@ from src.ui.helpers import (
     build_usb_picker_rows,
     container_align_kwargs,
     discover_usb_input_files_with_limit,
+    filter_pending_items,
     filter_usb_files_by_folder,
-    item_status,
+    format_pane_list_item_label,
     operator_kwargs,
     process_usb_selected_files,
+    resolve_selected_pending_id,
     select_target_usb,
     sort_items,
     summarize_pending_counts,
 )
-from src.ui.session import close_help_dialog, dialog_kwargs, logout_and_lock
+from src.ui.session import close_help_dialog, dialog_kwargs, logout_and_lock, persist_active_detail_draft
 from src.ui_components import (
     render_clock_reminder_banner,
     render_complete_card,
-    render_file_row_label,
     render_minimal_brand,
     render_network_warning_banner,
     render_operator_pill,
@@ -56,7 +56,7 @@ def show_help_dialog() -> None:
     st.markdown("#### 基本の 3 ステップ")
     st.markdown(
         "1. **ファイルを選ぶ**：USB メモリを挿して、匿名化したいファイルを選びます。\n"
-        "2. **要確認をチェック**：オレンジ色の「⚠️ 要確認」があるファイルだけ「確認・修正」を開き、赤枠に個人情報が残っていないか見比べます。\n"
+        "2. **要確認をチェック**：左の一覧で「⚠️」が付いたファイルを選び、右の画面で原文と匿名化後を見比べて「✓ 確認OK → 次の⚠️要確認へ」等で確定します。\n"
         "3. **USB に保存して終了**：青い「USB に保存」ボタンを押して完了です。終わったら「終了してログアウト」を押してください。"
     )
     st.divider()
@@ -74,9 +74,9 @@ def show_help_dialog() -> None:
         )
     with st.expander("「要確認」が出たときの直し方"):
         st.markdown(
-            "- 対象ファイルの「確認・修正」ボタンを押し、左（原文）と右（匿名化後）を見比べます。\n"
+            "- 左の一覧から「⚠️」が付いたファイルを選ぶと、右の画面に原文（左）と匿名化後（右）が表示されます。\n"
             "- **個人情報が残っていたら**：右上の「手動修正」をオンにして、`[氏名]` や `〇〇` に書き換えるか削除してください（「まとめて `[マスク済]` に置き換える」ボタンも使えます）。\n"
-            "- **個人情報ではなかったら（誤検出）**：そのまま下部の確認チェックを入れて「✓ 確認OK（確定）」を押してください。"
+            "- **個人情報ではなかったら（誤検出）**：そのまま下部の確認チェックを入れて「✓ 確認OK → 次の⚠️要確認へ」または「✓ 確認OK → 次の未確認へ」を押してください。"
         )
     with st.expander("画面が勝手にロックされた・時計のエラーが出たとき"):
         st.markdown(
@@ -408,7 +408,7 @@ def render_top_bar(
                     key="open_settings_btn",
                     help="設定を開く",
                 ):
-                    st.session_state["active_detail_id"] = None
+                    persist_active_detail_draft()
                     st.session_state["show_help"] = False
                     st.session_state["settings_focus_clock"] = False
                     st.session_state["settings_focus_bcp"] = False
@@ -419,7 +419,7 @@ def render_top_bar(
                     key="open_help_btn",
                     help="かんたん使い方・トラブル対処を開く",
                 ):
-                    st.session_state["active_detail_id"] = None
+                    persist_active_detail_draft()
                     st.session_state["show_settings"] = False
                     st.session_state["show_help"] = True
                     st.rerun()
@@ -452,7 +452,7 @@ def render_clock_blocked_screen(current_user: AuthUser) -> None:
                 type="primary",
                 key="clock_block_open_settings_btn",
             ):
-                st.session_state["active_detail_id"] = None
+                persist_active_detail_draft()
                 st.session_state["settings_focus_clock"] = True
                 st.session_state["show_settings"] = True
                 st.rerun()
@@ -474,7 +474,7 @@ def render_clock_reminder_bar(clock_status: ClockStatus) -> None:
     with rem_r:
         with st.container(**container_align_kwargs(horizontal_alignment="right")):
             if st.button("🕒 時刻点検を開く", key="clock_reminder_open_btn"):
-                st.session_state["active_detail_id"] = None
+                persist_active_detail_draft()
                 st.session_state["settings_focus_clock"] = True
                 st.session_state["show_settings"] = True
                 st.rerun()
@@ -496,6 +496,23 @@ def render_initial_screen(
         )
 
 
+def _reset_review_pane_state() -> None:
+    """保存完了・全破棄時に 2 ペイン確認画面の選択・フィルタ状態を次リラン先頭でリセット予約する."""
+    st.session_state["active_detail_id"] = None
+    st.session_state["_pending_detail_id"] = ""
+    st.session_state["_pending_filter_mode"] = "all"
+    st.session_state.pop("_initialized_detail_id", None)
+    st.session_state.pop("review_flash_notice", None)
+
+
+def _sync_radio_selection_to_active() -> None:
+    """左ペインのラジオ選択変更を active_detail_id へ反映する（変更前の編集中ドラフトも退避）."""
+    persist_active_detail_draft()
+    chosen = st.session_state.get("pane_file_radio")
+    if chosen:
+        st.session_state["active_detail_id"] = str(chosen)
+
+
 def render_list_screen(
     pending_items: list[dict[str, Any]],
     anonymizer: JapaneseAnonymizer,
@@ -505,6 +522,47 @@ def render_list_screen(
 ) -> None:
     ordered = sort_items(pending_items)
     total_count, warn_count, auto_count, done_count = summarize_pending_counts(ordered)
+    unreviewed_count = total_count - done_count
+    item_by_id = {str(it["item_id"]): it for it in ordered}
+    index_by_id = {str(it["item_id"]): idx + 1 for idx, it in enumerate(ordered)}
+
+    # プログラム側からのフィルタ・選択遷移・旧編集状態クリア要求をウィジェット描画前に安全適用
+    pending_clear_id = st.session_state.pop("_pending_clear_item_id", None)
+    if pending_clear_id:
+        for key in (
+            f"edit_{pending_clear_id}",
+            f"draft_restored_{pending_clear_id}",
+            f"toggle_edit_{pending_clear_id}",
+            f"confirm_quarantine_{pending_clear_id}",
+            f"confirm_warn_ok_{pending_clear_id}",
+            f"qmemo_{pending_clear_id}",
+        ):
+            st.session_state.pop(key, None)
+        if st.session_state.get("_initialized_detail_id") == str(pending_clear_id):
+            st.session_state.pop("_initialized_detail_id", None)
+
+    pending_filter = st.session_state.pop("_pending_filter_mode", None)
+    if pending_filter in {"all", "unreviewed", "warn"}:
+        st.session_state["list_filter_mode"] = pending_filter
+
+    pending_target = st.session_state.pop("_pending_detail_id", None)
+    if pending_target is not None:
+        st.session_state["active_detail_id"] = str(pending_target) if pending_target else None
+
+    filter_mode = str(st.session_state.get("list_filter_mode", "all"))
+    if filter_mode not in {"all", "unreviewed", "warn"}:
+        filter_mode = "all"
+        st.session_state["list_filter_mode"] = "all"
+
+    # 遷移先が現在の絞り込み条件に含まれない場合は自動で「すべて」へ戻して右ペインと整合させる
+    if pending_target and str(pending_target) in item_by_id:
+        candidate_displayed = filter_pending_items(ordered, filter_mode)
+        if str(pending_target) not in {str(it["item_id"]) for it in candidate_displayed}:
+            filter_mode = "all"
+            st.session_state["list_filter_mode"] = "all"
+
+    # ワイド確認画面マーカー（minimal.css の :has(.cg-review-workspace) で 1360px へ拡張）
+    st.markdown('<div class="cg-review-workspace"></div>', unsafe_allow_html=True)
 
     with st.container(border=True):
         # 全体サマリーバー（自動チェック済と人間による確認済を独立軸で表示）
@@ -519,54 +577,72 @@ def render_list_screen(
             unsafe_allow_html=True,
         )
 
-        displayed = ordered
-        if len(ordered) >= 10 and warn_count > 0:
-            only_warn = st.toggle(
-                f"「⚠️ 要確認」のファイルだけを表示する（{warn_count}件）",
-                value=False,
-                key="list_only_warn_toggle",
-            )
-            if only_warn:
-                displayed = [it for it in ordered if item_needs_attention(it)]
+        pane_left, pane_right = st.columns([2.9, 7.1], gap="large")
 
-        for idx, item in enumerate(displayed):
-            item_id = item["item_id"]
-            status = item_status(item)
-            col_l, col_r = st.columns([6.3, 1.7], vertical_alignment="center")
-            with col_l:
-                conv_summary = str(item.get("conversion_summary") or "入力: UTF-8 / LF（変換なし）")
-                converted = bool(item.get("encoding_converted") or item.get("newline_converted"))
+        with pane_left:
+            st.markdown('<div class="cg-pane-section-title">ファイル一覧</div>', unsafe_allow_html=True)
+            filter_labels = {
+                "all": f"すべて（{total_count}件）",
+                "unreviewed": f"未確認のみ（{unreviewed_count}件）",
+                "warn": f"⚠️ 要確認のみ（{warn_count}件）",
+            }
+            filter_mode = st.selectbox(
+                "表示絞り込み",
+                options=["all", "unreviewed", "warn"],
+                format_func=lambda k: filter_labels[k],
+                key="list_filter_mode",
+                label_visibility="collapsed",
+            )
+            displayed = filter_pending_items(ordered, filter_mode)
+            displayed_ids = [str(it["item_id"]) for it in displayed]
+
+            selected_id = resolve_selected_pending_id(displayed, st.session_state.get("active_detail_id"))
+            st.session_state["active_detail_id"] = selected_id
+
+            if displayed_ids and selected_id is not None:
+                st.session_state["pane_file_radio"] = selected_id
+                with st.container(height=540, border=False):
+                    st.markdown('<div class="cg-pane-list-scope"></div>', unsafe_allow_html=True)
+                    st.radio(
+                        "確認するファイル",
+                        options=displayed_ids,
+                        format_func=lambda iid: format_pane_list_item_label(index_by_id[iid], item_by_id[iid]),
+                        key="pane_file_radio",
+                        label_visibility="collapsed",
+                        on_change=_sync_radio_selection_to_active,
+                    )
+            else:
+                empty_msg = (
+                    "「⚠️ 要確認」のファイルはありません。"
+                    if filter_mode == "warn"
+                    else "未確認のファイルはありません（全件確認済）。"
+                )
                 st.markdown(
-                    render_file_row_label(
-                        item["filename"],
-                        status,
-                        conv_summary,
-                        converted=converted,
-                        show_conversion=False,
-                    ),
+                    f'<div class="cg-pane-empty-filter">{html.escape(empty_msg)}</div>',
                     unsafe_allow_html=True,
                 )
-            with col_r:
-                with st.container(**container_align_kwargs(horizontal_alignment="right")):
-                    btn_text = "確認・修正" if status == "warn" else "中身を見る"
-                    if st.button(btn_text, key=f"detail_btn_{item_id}"):
-                        saved_draft = load_item_draft(item_id, current_user.operator_id)
-                        if saved_draft is not None and saved_draft != item["anonymized_text"]:
-                            st.session_state[f"edit_{item_id}"] = saved_draft
-                            st.session_state[f"draft_restored_{item_id}"] = True
-                            st.session_state[f"toggle_edit_{item_id}"] = True
-                        else:
-                            st.session_state[f"edit_{item_id}"] = item["anonymized_text"]
-                            st.session_state[f"draft_restored_{item_id}"] = False
-                            st.session_state[f"toggle_edit_{item_id}"] = False
-                        st.session_state[f"qmemo_{item_id}"] = ""
-                        st.session_state.pop(f"confirm_quarantine_{item_id}", None)
-                        st.session_state["show_settings"] = False
-                        st.session_state["show_help"] = False
-                        st.session_state["active_detail_id"] = item_id
-                        st.rerun()
-            if idx < len(displayed) - 1:
-                st.markdown('<hr style="margin:6px 0;border:none;border-top:1px solid #F1F5F9;">', unsafe_allow_html=True)
+                if st.button("すべて表示に戻す", key="pane_reset_filter_btn"):
+                    st.session_state["_pending_filter_mode"] = "all"
+                    st.session_state["_pending_detail_id"] = resolve_selected_pending_id(ordered, None)
+                    st.rerun()
+
+        with pane_right:
+            if selected_id is not None and selected_id in item_by_id:
+                render_detail_pane(
+                    item_by_id[selected_id],
+                    ordered,
+                    anonymizer,
+                    logger,
+                    current_user,
+                )
+            else:
+                st.markdown(
+                    '<div class="cg-pane-empty-filter">'
+                    "現在の絞り込み条件に該当するファイルはありません。<br>"
+                    "左側の絞り込みを「すべて」に戻すと、各ファイルの中身を確認できます。"
+                    "</div>",
+                    unsafe_allow_html=True,
+                )
 
         st.markdown('<hr style="margin:14px 0 16px 0;border:none;border-top:1px solid #E2E8F0;">', unsafe_allow_html=True)
 
@@ -574,7 +650,7 @@ def render_list_screen(
 
         if warn_count > 0:
             st.markdown(
-                f'<div class="cg-guide-warn">⚠️ 要確認（{warn_count}件）の「確認・修正」を開いて確認してください</div>',
+                f'<div class="cg-guide-warn">⚠️ 要確認（{warn_count}件）を右の画面で確認・修正してから保存してください</div>',
                 unsafe_allow_html=True,
             )
             with st.container(**container_align_kwargs(horizontal_alignment="center")):
@@ -615,6 +691,7 @@ def render_list_screen(
                             "deleted_src": summary.deleted_source_count,
                         }
                         st.session_state["confirm_discard_all"] = False
+                        _reset_review_pane_state()
                         st.rerun()
                     except (OSError, ClockAnomalyError) as exc:
                         st.error(f"USB への保存に失敗しました: {exc}")
@@ -679,6 +756,7 @@ def render_list_screen(
                         return
                     st.session_state["show_add_uploader"] = False
                     st.session_state["confirm_discard_all"] = False
+                    _reset_review_pane_state()
                     st.rerun()
         else:
             with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):

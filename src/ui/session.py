@@ -78,6 +78,7 @@ def init_session_defaults() -> None:
     st.session_state.setdefault("uploader_nonce", 0)
     st.session_state.setdefault("show_add_uploader", False)
     st.session_state.setdefault("active_detail_id", None)
+    st.session_state.setdefault("list_filter_mode", "all")
     st.session_state.setdefault("show_settings", False)
     st.session_state.setdefault("show_help", False)
     st.session_state.setdefault("settings_focus_clock", False)
@@ -113,6 +114,11 @@ def clear_auth_session(*, notice: str = "", preselect_user_id: str | None = None
     st.session_state["last_activity_ts"] = None
     st.session_state["preselected_login_user_id"] = preselect_user_id
     st.session_state["active_detail_id"] = None
+    st.session_state["list_filter_mode"] = "all"
+    st.session_state.pop("_initialized_detail_id", None)
+    st.session_state.pop("_pending_detail_id", None)
+    st.session_state.pop("pane_file_radio", None)
+    st.session_state.pop("review_flash_notice", None)
     st.session_state["show_settings"] = False
     st.session_state["show_help"] = False
     st.session_state["settings_focus_clock"] = False
@@ -262,6 +268,11 @@ def validate_active_session(
 def close_detail_dialog() -> None:
     persist_active_detail_draft()
     st.session_state["active_detail_id"] = None
+    st.session_state["list_filter_mode"] = "all"
+    st.session_state.pop("_initialized_detail_id", None)
+    st.session_state.pop("_pending_detail_id", None)
+    st.session_state.pop("pane_file_radio", None)
+    st.session_state.pop("review_flash_notice", None)
 
 
 def close_help_dialog() -> None:

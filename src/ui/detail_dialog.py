@@ -1,19 +1,21 @@
-"""AI CleanGate ファイル詳細モーダル（原文／匿名化後ハイライト・手動修正・隔離・確定）."""
+"""AI CleanGate ファイル詳細ペイン（原文／匿名化後ハイライト・手動修正・隔離・連続確定）."""
 
 from __future__ import annotations
 
 import html
 import time
+from typing import Any, Sequence
 
 import streamlit as st
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger, ClockAnomalyError
 from src.auth import AuthUser
-from src.pipeline import quarantine_item, save_item_draft, save_item_review
+from src.pipeline import load_item_draft, quarantine_item, save_item_draft, save_item_review
 from src.rechecker import recheck_anonymized_text
 from src.ui.helpers import (
     container_align_kwargs,
+    find_next_item_id,
     find_pending_item,
     item_status,
     operator_kwargs,
@@ -29,26 +31,93 @@ from src.ui_components import (
 )
 
 
-@st.dialog("ファイル詳細", **dialog_kwargs(close_detail_dialog))
-def show_detail_dialog(
-    item_id: str,
+def prepare_detail_item_state(
+    item: dict[str, Any],
+    operator_id: str,
+    *,
+    previous_item_id: str | None = None,
+) -> None:
+    """右ペインへ表示するファイルの編集状態・ドラフト復元を準備し、直前ファイルの途中編集を退避する."""
+    item_id = str(item["item_id"])
+
+    if previous_item_id and str(previous_item_id) != item_id:
+        prev_id = str(previous_item_id)
+        prev_edit_key = f"edit_{prev_id}"
+        if prev_edit_key in st.session_state and isinstance(st.session_state[prev_edit_key], str):
+            save_item_draft(prev_id, st.session_state[prev_edit_key], operator_id)
+        st.session_state.pop(f"confirm_quarantine_{prev_id}", None)
+
+    edit_key = f"edit_{item_id}"
+    draft_restored_key = f"draft_restored_{item_id}"
+    toggle_key = f"toggle_edit_{item_id}"
+    if st.session_state.get("_initialized_detail_id") != item_id or edit_key not in st.session_state:
+        saved_draft = load_item_draft(item_id, operator_id)
+        if saved_draft is not None and saved_draft != item["anonymized_text"]:
+            st.session_state[edit_key] = saved_draft
+            st.session_state[draft_restored_key] = True
+            st.session_state[toggle_key] = True
+        else:
+            st.session_state[edit_key] = item["anonymized_text"]
+            st.session_state[draft_restored_key] = False
+            st.session_state[toggle_key] = False
+        st.session_state.setdefault(f"qmemo_{item_id}", "")
+        st.session_state.pop(f"confirm_quarantine_{item_id}", None)
+        st.session_state["_initialized_detail_id"] = item_id
+
+
+def _schedule_item_widget_reset(item_id: str) -> None:
+    """確定・隔離後に当該アイテムの編集状態を次リラン先頭（ウィジェット描画前）でリセット予約する."""
+    st.session_state["_pending_clear_item_id"] = str(item_id)
+    if st.session_state.get("_initialized_detail_id") == str(item_id):
+        st.session_state.pop("_initialized_detail_id", None)
+
+
+def render_detail_pane(
+    item: dict[str, Any],
+    ordered_items: Sequence[dict[str, Any]],
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
     current_user: AuthUser,
 ) -> None:
-    item = find_pending_item(item_id)
-    if item is None:
-        st.info("対象のファイルはすでに処理済みです。")
-        return
+    """2ペイン右側へ選択中ファイルの原文／匿名化後比較・手動修正・2系統連続確定を描画する."""
+    item_id = str(item["item_id"])
+    prepare_detail_item_state(
+        item,
+        current_user.operator_id,
+        previous_item_id=st.session_state.get("_initialized_detail_id"),
+    )
+
+    flash_notice = st.session_state.pop("review_flash_notice", None)
+    if flash_notice:
+        st.success(str(flash_notice))
+
+    ordered_ids = [str(it["item_id"]) for it in ordered_items]
+    cur_pos = (ordered_ids.index(item_id) + 1) if item_id in ordered_ids else 1
+    total_count = len(ordered_ids)
+    prev_id = find_next_item_id(ordered_items, item_id, mode="prev")
+    next_id = find_next_item_id(ordered_items, item_id, mode="next")
+    next_unreviewed_id = find_next_item_id(ordered_items, item_id, mode="unreviewed")
+    next_warn_id = find_next_item_id(ordered_items, item_id, mode="warn")
 
     status = item_status(item)
-    st.markdown(
-        f'<div class="cg-row-label" style="margin-bottom:6px;">'
-        f'{render_status_badge(status)}'
-        f'<span style="font-size:1.15rem;font-weight:800;">{html.escape(item["filename"])}</span>'
-        f"</div>",
-        unsafe_allow_html=True,
-    )
+    hdr_left, hdr_right = st.columns([6.6, 3.4], vertical_alignment="center")
+    with hdr_left:
+        st.markdown(
+            f'<div class="cg-row-label cg-pane-detail-header">'
+            f"{render_status_badge(status)}"
+            f'<span class="cg-pane-detail-filename">{html.escape(item["filename"])}</span>'
+            f'<span class="cg-pane-pos-pill">{cur_pos} / {total_count}</span>'
+            "</div>",
+            unsafe_allow_html=True,
+        )
+    with hdr_right:
+        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
+            if st.button("← 前へ", key=f"pane_prev_btn_{item_id}", disabled=prev_id is None):
+                st.session_state["_pending_detail_id"] = prev_id
+                st.rerun()
+            if st.button("次へ →", key=f"pane_next_btn_{item_id}", disabled=next_id is None):
+                st.session_state["_pending_detail_id"] = next_id
+                st.rerun()
 
     draft_restored_key = f"draft_restored_{item_id}"
     if st.session_state.get(draft_restored_key):
@@ -84,10 +153,14 @@ def show_detail_dialog(
         )
 
     with right_col:
-        hdr_l, hdr_r = st.columns([2.2, 1.2], vertical_alignment="center")
-        with hdr_l:
+        with st.container(
+            **container_align_kwargs(
+                horizontal=True,
+                horizontal_alignment="distribute",
+                vertical_alignment="center",
+            )
+        ):
             st.markdown("**匿名化後（赤枠＝確認が必要）**")
-        with hdr_r:
             edit_mode = st.toggle("手動修正", key=toggle_key)
 
         if edit_mode:
@@ -119,7 +192,7 @@ def show_detail_dialog(
         )
         st.markdown(
             f'<div class="cg-verdict-warn">{SVG_ICONS["warn"]} '
-            f'<span>残存疑い {len(current_warnings)} 件 — {guide_suffix}</span></div>',
+            f"<span>残存疑い {len(current_warnings)} 件 — {guide_suffix}</span></div>",
             unsafe_allow_html=True,
         )
         render_chips([w.matched_text for w in current_warnings[:20]], icon="⚠️", css_class="cg-warn-chip")
@@ -146,7 +219,7 @@ def show_detail_dialog(
     else:
         st.markdown(
             f'<div class="cg-verdict-pass">{SVG_ICONS["check"]} '
-            '<span>自動チェック完了（残存疑いなし）— 原文と見比べて問題なければ「✓ 確認OK（確定）」へ</span></div>',
+            "<span>自動チェック完了（残存疑いなし）— 問題なければ下の「確認OK」ボタンへ</span></div>",
             unsafe_allow_html=True,
         )
 
@@ -179,6 +252,7 @@ def show_detail_dialog(
                 st.rerun()
             if st.button("はい、このファイルを隔離する", key=f"exec_ng_{item_id}"):
                 reason_txt = st.session_state.get(f"qmemo_{item_id}", "").strip() or "目視確認により隔離"
+                next_after_remove = find_next_item_id(ordered_items, item_id, mode="after_remove")
                 try:
                     quarantine_item(
                         item_id,
@@ -191,24 +265,62 @@ def show_detail_dialog(
                     st.error(str(exc))
                     st.rerun()
                     return
-                st.session_state.pop(edit_key, None)
-                st.session_state.pop(draft_restored_key, None)
-                st.session_state.pop(confirm_q_key, None)
-                st.session_state["active_detail_id"] = None
+                _schedule_item_widget_reset(item_id)
+                st.session_state["_pending_detail_id"] = next_after_remove or ""
+                st.session_state["active_detail_id"] = next_after_remove
                 st.rerun()
     else:
+        unreviewed_label = (
+            "✓ 確認OK → 次の未確認へ" if next_unreviewed_id is not None else "✓ 確認OK（確定）"
+        )
+        unreviewed_type = "primary" if next_warn_id is None else "secondary"
+        warn_type = "primary" if next_warn_id is not None else "secondary"
+
         with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
             if st.button("⚠️ 問題あり（隔離）", key=f"ng_{item_id}"):
                 st.session_state[confirm_q_key] = True
                 st.rerun()
 
             if st.button(
-                "✓ 確認OK（確定）",
-                type="primary",
+                unreviewed_label,
+                type=unreviewed_type,
                 disabled=not warn_ack_ok,
-                key=f"ok_{item_id}",
+                key=f"ok_next_unreviewed_{item_id}",
             ):
                 save_item_review(item_id, edited_text, local_dict_source=anonymizer.dictionary)
-                st.session_state.pop(draft_restored_key, None)
-                st.session_state["active_detail_id"] = None
+                _schedule_item_widget_reset(item_id)
+                if next_unreviewed_id is not None:
+                    st.session_state["_pending_detail_id"] = next_unreviewed_id
+                else:
+                    st.session_state["_pending_detail_id"] = item_id
+                    st.session_state["review_flash_notice"] = (
+                        f"✓ 「{item['filename']}」を確認済にしました。すべてのファイルが確認済です。"
+                    )
                 st.rerun()
+
+            if st.button(
+                "✓ 確認OK → 次の⚠️要確認へ",
+                type=warn_type,
+                disabled=(not warn_ack_ok) or (next_warn_id is None),
+                help="ほかに要確認ファイルはありません" if next_warn_id is None else None,
+                key=f"ok_next_warn_{item_id}",
+            ):
+                save_item_review(item_id, edited_text, local_dict_source=anonymizer.dictionary)
+                _schedule_item_widget_reset(item_id)
+                st.session_state["_pending_detail_id"] = next_warn_id
+                st.rerun()
+
+
+@st.dialog("ファイル詳細", **dialog_kwargs(close_detail_dialog))
+def show_detail_dialog(
+    item_id: str,
+    anonymizer: JapaneseAnonymizer,
+    logger: AuditLogger,
+    current_user: AuthUser,
+) -> None:
+    """後方互換用の詳細モーダルラッパー（通常業務は 2 ペイン右側の render_detail_pane を使用）."""
+    item = find_pending_item(item_id)
+    if item is None:
+        st.info("対象のファイルはすでに処理済みです。")
+        return
+    render_detail_pane(item, [item], anonymizer, logger, current_user)

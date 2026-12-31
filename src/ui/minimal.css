@@ -62,6 +62,12 @@ footer {
     padding-top: 1.5rem !important;
     padding-bottom: 2.75rem !important;
     max-width: 840px !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+}
+/* 確認画面（2ペイン構成）表示時のみ横幅を広げ、他画面の中央840px幅は維持 */
+.block-container:has(.cg-review-workspace) {
+    max-width: 1360px !important;
 }
 html, body, [class*="css"] {
     font-family: "Noto Sans CJK JP", "Yu Gothic UI", "Meiryo", "Ubuntu", sans-serif;
@@ -1040,6 +1046,103 @@ textarea {
     color: var(--cg-ink-muted);
     letter-spacing: 0.02em;
     font-variant-numeric: tabular-nums;
+}
+
+/* ===== Two-Pane Review Workspace ===== */
+.cg-review-workspace {
+    display: none;
+}
+.cg-pane-section-title {
+    font-size: 0.88rem;
+    font-weight: 800;
+    color: var(--cg-ink-secondary);
+    margin: 0 0 6px 2px;
+    letter-spacing: 0.01em;
+}
+.cg-pane-list-scope {
+    display: none;
+}
+/* 左ペイン一覧コンテナ内のラジオ選択肢だけをカードリスト化（他画面のラジオには非影響） */
+div[data-testid="stVerticalBlock"]:has(> div [class*="cg-pane-list-scope"]),
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) {
+    gap: 0.35rem !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] > div[role="radiogroup"] {
+    gap: 4px !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] label {
+    width: 100%;
+    padding: 9px 11px !important;
+    margin: 0 !important;
+    border-radius: 9px !important;
+    border: 1px solid var(--cg-border) !important;
+    border-left: 3.5px solid transparent !important;
+    background: var(--cg-surface-subtle) !important;
+    transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease !important;
+    cursor: pointer !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] label:hover {
+    background: var(--cg-surface-muted) !important;
+    border-color: var(--cg-border-strong) !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] label:has(input:checked) {
+    background: var(--cg-primary-soft) !important;
+    border-color: var(--cg-primary-border) !important;
+    border-left: 3.5px solid var(--cg-primary) !important;
+    box-shadow: var(--cg-shadow-xs) !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] label:has(input:focus-visible) {
+    outline: 3px solid var(--cg-primary) !important;
+    outline-offset: 1px !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] label > div:first-child {
+    display: none !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] label p {
+    font-size: 0.9rem !important;
+    font-weight: 600 !important;
+    line-height: 1.42 !important;
+    color: var(--cg-ink) !important;
+    word-break: break-all !important;
+    margin: 0 !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] label:has(input:checked) p {
+    color: var(--cg-primary-active) !important;
+    font-weight: 800 !important;
+}
+.cg-pane-detail-header {
+    margin-bottom: 6px;
+}
+.cg-pane-detail-filename {
+    font-size: 1.12rem;
+    font-weight: 800;
+    color: var(--cg-ink);
+    word-break: break-all;
+}
+.cg-pane-pos-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: var(--cg-surface-muted);
+    border: 1px solid var(--cg-border-strong);
+    color: var(--cg-ink-secondary);
+    font-size: 0.8rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.cg-pane-empty-filter {
+    background: var(--cg-surface-subtle);
+    border: 1px dashed var(--cg-border-strong);
+    border-radius: var(--cg-radius-lg);
+    padding: 24px 18px;
+    text-align: center;
+    color: var(--cg-ink-muted);
+    font-size: 0.92rem;
+    font-weight: 600;
+    line-height: 1.65;
+    margin: 12px 0;
 }
 
 /* ===== Accessibility: Focus-Visible & OS Preferences (WCAG 2.2 AA) ===== */

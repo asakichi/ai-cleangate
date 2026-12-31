@@ -1,8 +1,8 @@
 # AI CleanGate 認証・監査・オフライン時刻防衛 設計仕様書
 
-- **文書版数**: v1.4（USB 入力一本化・独立状態バッジ・標準 8 カテゴリ・カスタムカテゴリ対応版）
+- **文書版数**: v1.5（2 ペイン確認画面・2 系統連続確定・USB 入力一本化・カスタムカテゴリ対応版）
 - **作成日**: 2026-12-24（最終改訂：2026-12-31）
-- **ステータス**: **実装・実機検証済み（Version 1.17 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・育成辞書 2DB ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`）・起動鍵 USB ＆ OS 自動ログイン（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh) / [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）まで実装・ユニットテストおよび評価機実機検証済み。
+- **ステータス**: **実装・実機検証済み（Version 1.18 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・育成辞書 2DB ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`）・起動鍵 USB ＆ OS 自動ログイン（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh) / [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）まで実装・ユニットテストおよび評価機実機検証済み。
 - **関連文書**: [commercial_spec.md](commercial_spec.md) / [database_spec.md](database_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [setup_step1_record.md](../docs/setup_step1_record.md)
 - **想定適合水準**: 個人情報保護法ガイドライン、厚生労働省「医療情報システムの安全管理に関するガイドライン 第6.0版」、金融機関（FISC 安全対策基準）、自治体・行政受託案件および士業法人の内部監査・外部監査要件。
 
@@ -45,9 +45,10 @@
 - **完了画面の導線**: USB 保存完了画面に以下の 2 ボタンを並置する（※オフライン専用端末としての運用徹底のため、PC 直接ダウンロード画面は廃止し USB 未接続時は再接続して保存する。過去の `APPROVE_DOWNLOAD` 監査ログ表示互換のみ維持）。
   1. **「終了してログアウト（次のユーザーへ）」**（主ボタン・推奨）➔ 即座にログアウト（`LOGOUT` 記録）し、入口ログイン画面へ戻る。
   2. **「続けて別のファイルを処理する」** ➔ 同一ユーザーのまま連続処理可能。
-- **処理待ち一覧の状態表示・並び順・重複ファイル名保護（実装済み）**:
+- **処理待ち一覧の 2 ペイン確認・2 系統連続確定・重複ファイル名保護（実装済み）**:
   - 投入ファイルは USB フォルダ絞り込み・一括選択・番号範囲選択・個別チェックに対応し、異なるサブフォルダ内の同名・同一ハッシュファイルでも一意な `item_id`（`_allocate_item_id`）および `proc_filename` を採番して衝突を防止する。
-  - 「自動チェック済」と人間による「確認済」の件数を独立軸で集計し（`summarize_pending_counts`）、行ごとに 2 系統の状態バッジを表示する。確認済へ切り替えても投入時の要確認有無・ファイル名昇順による行順は変動しない（`sort_items`）。
+  - 確認画面はワイド 2 ペイン構成（左：絞り込み付きカードリスト一覧、右：選択中ファイルの原文／匿名化後常時プレビュー）を採用し、「中身を見る」押下の往復操作を廃止。右ペイン下部に **`✓ 確認OK → 次の未確認へ`**（残り 0 件時は `✓ 確認OK（確定）`）と **`✓ 確認OK → 次の⚠️要確認へ`**（他の要確認 0 件時は無効化）の 2 ボタン、および上部に **`← 前へ` / `次へ →`** を配置する。
+  - 「自動チェック済」と人間による「確認済」の件数を独立軸で集計し（`summarize_pending_counts`）、確認済へ切り替えても投入時の要確認有無・ファイル名昇順による行順は変動しない（`sort_items`）。ファイル切替時および自動ロック時の編集中ドラフト保護も維持する。
 - **トップバー構成・アカウント切替・ヘルプ・フッター表記（実装済み）**:
   - 2 段トップバーを採用（1 段目：公式ロゴ＋外部通信状態バッジ＋全画面共通「❓ 困ったとき」ヘルプダイアログ［ログイン前／ログイン後とも利用可能、WCAG 2.2 3.2.6 準拠］、2 段目：ログイン中の氏名・ロールバッジ＋「アカウント切替」ポップオーバー［他有効ユーザーへの切替／ログアウト］＋「⚙️ 設定」ボタン）。
   - 全画面最下部フッターに `AI CleanGate Version X.YY (Build YYYYMMDDNN)`（`src/config.py:format_app_version()` 経由）を常時表示する。
