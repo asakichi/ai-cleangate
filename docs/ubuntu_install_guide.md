@@ -113,7 +113,7 @@ OS 導入に続く Step 1（初期パッケージ導入・自動更新停止・`
 > [!IMPORTANT]
 > **キオスク専用機構成へ移行済みの評価機・納品機について**:
 > キオスク化後は 3 アカウント分離構成（保守管理者 `cg-admin` ／ 利用者・画面表示専用 `cleangate` ／ アプリ実行専用 `streamlit-svc`）および `/opt/ai-cleangate` 配置へ移行します。
-> キオスク構成でのオフライン更新・システム USB の安全なマウント／アンマウント（`sudo cleangate-sysusb mount` / `umount`）・承認 USB 管理・出荷前検証の最新手順は、[specs/kiosk_spec.md](../specs/kiosk_spec.md) および [docs/kiosk_pentest_checklist.md](kiosk_pentest_checklist.md) を正本として参照してください（以下の §8.1〜§8.5 はキオスク化前の通常デスクトップ初期構築時の手順記録です）。
+> キオスク構成でのオフライン更新・USB の安全なマウント／アンマウント（`sudo cleangate-usb mount` / `umount`）・承認 USB 管理・出荷前検証の最新手順は、[specs/kiosk_spec.md](../specs/kiosk_spec.md) および [docs/kiosk_pentest_checklist.md](kiosk_pentest_checklist.md) を正本として参照してください（以下の §8.1〜§8.5 はキオスク化前の通常デスクトップ初期構築時の手順記録です）。
 
 OS 導入後のアプリ本体セットアップおよびオフライン更新は、以下の標準手順で行う（詳細正本：[specs/data_exchange_spec.md](../specs/data_exchange_spec.md)）。
 

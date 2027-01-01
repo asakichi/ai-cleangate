@@ -322,9 +322,15 @@ if [ "$KIOSK_MODE" -eq 1 ] && systemctl list-unit-files cleangate-app.service --
   if [ -f "$APP_DIR/scripts/kiosk/cleangate-usbguard.sh" ] && [ -f /usr/local/sbin/cleangate-usbguard ]; then
     install -o root -g root -m 0755 "$APP_DIR/scripts/kiosk/cleangate-usbguard.sh" /usr/local/sbin/cleangate-usbguard
   fi
-  if [ -f "$APP_DIR/scripts/kiosk/cleangate-sysusb.sh" ]; then
-    install -o root -g root -m 0755 "$APP_DIR/scripts/kiosk/cleangate-sysusb.sh" /usr/local/sbin/cleangate-sysusb
+  if [ -f "$APP_DIR/scripts/kiosk/cleangate-usb.sh" ]; then
+    install -o root -g root -m 0755 "$APP_DIR/scripts/kiosk/cleangate-usb.sh" /usr/local/sbin/cleangate-usb
   fi
+  # 旧名称 cleangate-sysusb の残骸掃除（一時許可 state ファイルがあれば新パスへ無停止移行）
+  if [ -f /run/cleangate-sysusb.state ] && [ ! -f /run/cleangate-usb.state ]; then
+    mv -f /run/cleangate-sysusb.state /run/cleangate-usb.state 2>/dev/null || true
+    chmod 0600 /run/cleangate-usb.state 2>/dev/null || true
+  fi
+  rm -f /usr/local/sbin/cleangate-sysusb "$APP_DIR/scripts/kiosk/cleangate-sysusb.sh"
   if [ -f "$APP_DIR/scripts/kiosk/test-kiosk-ime.sh" ]; then
     install -o root -g root -m 0755 "$APP_DIR/scripts/kiosk/test-kiosk-ime.sh" /usr/local/sbin/cleangate-ime-test
   fi
@@ -464,7 +470,8 @@ fi
 
 echo ""
 if [ "$KIOSK_MODE" -eq 1 ]; then
-  echo "[キオスク保守完了案内] 作業終了後は以下のコマンドでキオスク稼働へ戻してください:"
+  echo "[キオスク保守完了案内] USB を抜く前に以下で安全解除し、正鍵 USB へ差し替えてキオスク稼働へ戻してください:"
+  echo "       cd ~ && sudo cleangate-usb umount"
   echo "       sudo cleangate-exit-maintenance && sudo reboot"
 else
   echo "[参考] 起動鍵 USB・自動ログイン設定は端末管理者が手動で管理します："

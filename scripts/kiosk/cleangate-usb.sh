@@ -1,37 +1,39 @@
 #!/usr/bin/env bash
-# AI CleanGate キオスク保守ツール: cg-admin 専用 システム USB マウント／安全アンマウントスクリプト
+# AI CleanGate キオスク保守ツール: cg-admin 専用 USB マウント／安全アンマウントスクリプト
 #
-# 保守管理者 (cg-admin) が評価機・納品機で更新用／システム用 USB メモリを
-# 安全にマウント・アンマウントするための統合 CLI（配置先: /usr/local/sbin/cleangate-sysusb）。
+# 保守管理者 (cg-admin) が評価機・納品機でデータ交換用／システム更新用 USB メモリを
+# 安全にマウント・アンマウントするための統合 CLI（配置先: /usr/local/sbin/cleangate-usb）。
 #
 # 主な安全機能:
 # - USBGuard で block 中の未登録システム USB を一時許可（再起動または umount 時に自動再ブロック）
+# - 承認済みデータ交換用 USB に対して umount を実行しても恒久承認ルールを維持したまま安全解除
 # - 純粋マスストレージ（08:06:50 / 08:06:62）のみ対象（BadUSB HID 併設・USB-NIC・カメラ/BT は厳格拒否）
 # - 起動鍵 USB（LABEL=CG_BOOTKEY および /etc/cleangate/bootkey-slots.json 登録シリアル）は完全除外
 # - マウントは /run/cleangate-usb/<LABEL> へ noexec,nosuid,nodev 権限で実行
 # - アンマウントは sync → 同期 umount（ダーティビット解除）→ udisksctl power-off → 一時許可再ブロックを一括実行
 #
 # Usage:
-#   sudo cleangate-sysusb mount [--id <usbguard-id>] [--dev <sda1>] [--non-interactive]
-#   sudo cleangate-sysusb umount [<対象パス|ラベル|デバイス>] [--all] [--keep-allow] [--non-interactive]
-#   sudo cleangate-sysusb status
-#   cleangate-sysusb --help
+#   sudo cleangate-usb mount [--id <usbguard-id>] [--dev <sda1>] [--non-interactive]
+#   sudo cleangate-usb umount [<対象パス|ラベル|デバイス>] [--all] [--keep-allow] [--non-interactive]
+#   sudo cleangate-usb status
+#   cleangate-usb --help
 
 set -euo pipefail
 
 MOUNT_BASE="/run/cleangate-usb"
 MOUNT_HELPER="/usr/local/sbin/cleangate-usb-mount"
-STATE_FILE="/run/cleangate-sysusb.state"
+STATE_FILE="/run/cleangate-usb.state"
+LEGACY_STATE_FILE="/run/cleangate-sysusb.state"
 BOOTKEY_LEDGER="/etc/cleangate/bootkey-slots.json"
 SVC_USER="streamlit-svc"
 
 usage() {
   cat <<'EOF'
-AI CleanGate システム USB マウント／アンマウントツール (cleangate-sysusb)
+AI CleanGate 保守用 USB マウント／アンマウントツール (cleangate-usb)
 
 使い方:
-  sudo cleangate-sysusb mount [オプション]
-      システム用 USB を検出して /run/cleangate-usb/<LABEL> へ安全にマウントする。
+  sudo cleangate-usb mount [オプション]
+      データ交換用・システム更新用 USB を検出して /run/cleangate-usb/<LABEL> へ安全にマウントする。
       USBGuard で block 中の場合は今回限りの一時許可（allow-device）を行い、
       umount 実行時または再起動時に自動で不許可（block）へ戻す。
       オプション:
@@ -39,27 +41,39 @@ AI CleanGate システム USB マウント／アンマウントツール (cleang
         --dev <デバイス>    ブロックデバイス名（例: sda1）を明示指定
         --non-interactive   対話選択せず単一候補のみ自動実行
 
-  sudo cleangate-sysusb umount [<対象>] [オプション]
+  sudo cleangate-usb umount [<対象>] [オプション]
       /run/cleangate-usb/<LABEL> の USB を sync → 同期 umount（ダーティビット解除）→
-      電源断（udisksctl power-off）し、一時許可した USBGuard ルールを自動で再ブロックする。
+      電源断（udisksctl power-off）し、一時許可した USBGuard ルールを自動で再ブロックする
+      （承認済みデータ交換用 USB の恒久許可ルールは維持）。
       対象には マウントパス・ラベル名・デバイス名（例: sda1）を指定可能（単一時は省略可）。
       オプション:
         --all               /run/cleangate-usb 配下の全 USB を安全にアンマウント
         --keep-allow        一時許可した USBGuard デバイスを再ブロックせず維持
         --non-interactive   対話選択を無効化
 
-  sudo cleangate-sysusb status
+  sudo cleangate-usb status
       現在の /run/cleangate-usb マウント状況・USB ブロックデバイス・USBGuard 状態を表示する。
 
-  cleangate-sysusb -h | --help
+  cleangate-usb -h | --help
       このヘルプを表示して終了する。
 EOF
 }
 
 require_root() {
   if [ "$(id -u)" -ne 0 ]; then
-    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください（例: sudo cleangate-sysusb mount）。" >&2
+    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください（例: sudo cleangate-usb mount）。" >&2
     exit 1
+  fi
+}
+
+migrate_legacy_state() {
+  if [ "$(id -u)" -eq 0 ] && [ -f "$LEGACY_STATE_FILE" ] && [ ! -L "$LEGACY_STATE_FILE" ]; then
+    if [ ! -f "$STATE_FILE" ]; then
+      mv -f "$LEGACY_STATE_FILE" "$STATE_FILE" 2>/dev/null || true
+      chmod 0600 "$STATE_FILE" 2>/dev/null || true
+    else
+      rm -f "$LEGACY_STATE_FILE" 2>/dev/null || true
+    fi
   fi
 }
 
@@ -708,7 +722,7 @@ if installers:
     print(f"  sudo bash {target}/UPDATE/cleangate-install.sh")
 print("")
 print("[作業後の安全な取り外し]")
-print("  cd ~ && sudo cleangate-sysusb umount")
+print("  cd ~ && sudo cleangate-usb umount")
 PYEOF
 }
 
@@ -941,7 +955,7 @@ print(" ".join(k for k in after if k not in before))' "$before_unmounted_json" "
         exit 1
       fi
 
-      echo "[OK] システム USB を一時許可し、利用可能にしました（作業終了後は必ず sudo cleangate-sysusb umount を実行してください）。"
+      echo "[OK] USB メモリを一時許可し、利用可能にしました（作業終了後は必ず sudo cleangate-usb umount を実行してください）。"
       print_mounted_guidance "$after_snap"
       return 0
       ;;
@@ -1174,9 +1188,9 @@ import sys
 snap = json.loads(sys.argv[1])
 is_root = sys.argv[2] == "0"
 
-print("=== AI CleanGate システム USB ステータス ===")
+print("=== AI CleanGate 保守用 USB ステータス ===")
 if not is_root:
-    print("  [補足] root 以外での実行のため USBGuard 一覧は省略されます（完全確認: sudo cleangate-sysusb status）。")
+    print("  [補足] root 以外での実行のため USBGuard 一覧は省略されます（完全確認: sudo cleangate-usb status）。")
 
 print("")
 print("--- 1. マウント中の USB (/run/cleangate-usb) ---")
@@ -1208,7 +1222,7 @@ if is_root:
             print(f"  - [allow] ID={a['id']} {a['vid_pid']} serial={a['serial'] or '-'} ({a['name']}){tmp_mark}")
     if blocked:
         for b in blocked:
-            print(f"  - [block] ID={b['id']} {b['vid_pid']} serial={b['serial'] or '-'} ({b['name']})  ※ sudo cleangate-sysusb mount で一時マウント可")
+            print(f"  - [block] ID={b['id']} {b['vid_pid']} serial={b['serial'] or '-'} ({b['name']})  ※ sudo cleangate-usb mount で一時マウント可")
     if not allowed and not blocked:
         print("  (接続中のデータ／システム USB なし)")
 PYEOF
@@ -1217,14 +1231,17 @@ PYEOF
 case "${1:-}" in
   mount)
     shift
+    migrate_legacy_state
     cmd_mount "$@"
     ;;
   umount|unmount)
     shift
+    migrate_legacy_state
     cmd_umount "$@"
     ;;
   status)
     shift
+    migrate_legacy_state
     cmd_status "$@"
     ;;
   -h|--help|"")

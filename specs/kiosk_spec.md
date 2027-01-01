@@ -115,25 +115,25 @@
 ### 6.1 通常保守（キオスク UI からの保守モード切替）
 1. 管理者が AI CleanGate の「⚙️ 設定」→「詳細オプション」→「🔧 保守モードへ切替」を開き、確認チェック＋管理者 PIN 再認証で実行する（`MAINTENANCE_MODE_ENTER` が監査ログへ記録される）。
 2. `cleangate-privd` が GDM3 自動ログインを一時 OFF にして `cleangate` セッションを終了し、GDM ログイン画面で停止する。
-3. 保守管理者が `cg-admin` でログインし、システム／更新用 USB を使う場合は `sudo cleangate-sysusb mount`（未登録 USB は今回限りの一時許可で `/run/cleangate-usb/<LABEL>` へ安全マウント）を実行する。続いてオフラインコード更新（`sudo bash /opt/ai-cleangate/cleangate-install.sh`）、USBGuard ホワイトリスト登録（`sudo cleangate-usbguard enroll`）、監査（`sudo bash /opt/ai-cleangate/scripts/kiosk/audit-kiosk.sh`）等を実施する。
-4. USB を取り外す際は、ダーティビット残存・活線抜去を防ぐため、端末のカレントディレクトリを USB 外へ戻した上で必ず `cd ~ && sudo cleangate-sysusb umount`（`sync` → 同期 `umount` → 電源断 → 一時許可の自動再ブロック）を実行してから引き抜く。
+3. 保守管理者が `cg-admin` でログインし、システム／更新用 USB を使う場合は `sudo cleangate-usb mount`（未登録 USB は今回限りの一時許可で `/run/cleangate-usb/<LABEL>` へ安全マウント）を実行する。続いてオフラインコード更新（`sudo bash /opt/ai-cleangate/cleangate-install.sh`）、USBGuard ホワイトリスト登録（`sudo cleangate-usbguard enroll`）、監査（`sudo bash /opt/ai-cleangate/scripts/kiosk/audit-kiosk.sh`）等を実施する。
+4. USB（データ交換用・システム更新用）を取り外す際は、ダーティビット残存・活線抜去を防ぐため、端末のカレントディレクトリを USB 外へ戻した上で必ず `cd ~ && sudo cleangate-usb umount`（`sync` → 同期 `umount` → 電源断 → 一時許可の自動再ブロック）を実行してから引き抜く。
 5. 作業完了後、`sudo cleangate-exit-maintenance` を実行して GDM3 自動ログイン（`cleangate`）を復元し、再起動してキオスク通常稼働へ戻す。
 
-### 6.2 `cg-admin` 保守管理者専用：システム／更新用 USB の一時許可・マウント・安全取外し運用
+### 6.2 `cg-admin` 保守管理者専用：USB（データ交換用・システム更新用）のマウント・安全取外し運用
 - **実行主体**: 保守管理者アカウント **`cg-admin`** 専用（`sudo` 必須。キオスク利用者 `cleangate` からは実行不可）。
-- **標準ツール（`/usr/local/sbin/cleangate-sysusb` / 実装: [scripts/kiosk/cleangate-sysusb.sh](../scripts/kiosk/cleangate-sysusb.sh)）**:
-  - **マウント**: `sudo cleangate-sysusb mount` — USBGuard で `block` 中のシステム USB を今回限り一時許可（`usbguard allow-device`）し、`/run/cleangate-usb/<LABEL>` へ `noexec,nosuid,nodev` で安全マウントする（`UPDATE/cleangate-install.sh` 検出時は実行コマンドも案内）。
-  - **状態確認**: `sudo cleangate-sysusb status` — マウント状況・未マウント USB・USBGuard の純粋マスストレージ状態（一時許可／承認済み／ブロック）を一覧表示する。
-  - **安全取外し**: `cd ~ && sudo cleangate-sysusb umount` — `sync` → 同期 `umount`（ダーティビット解除、`umount -l` 不使用）→ `udisksctl power-off`（パーティションなし USB 対応）→ 一時許可していた USBGuard デバイスの自動再ブロック（`block-device`）を一括実行する。
+- **標準ツール（`/usr/local/sbin/cleangate-usb` / 実装: [scripts/kiosk/cleangate-usb.sh](../scripts/kiosk/cleangate-usb.sh)）**:
+  - **マウント**: `sudo cleangate-usb mount` — USBGuard で `block` 中の未登録 USB を今回限り一時許可（`usbguard allow-device`）し、`/run/cleangate-usb/<LABEL>` へ `noexec,nosuid,nodev` で安全マウントする（`UPDATE/cleangate-install.sh` 検出時は実行コマンドも案内）。
+  - **状態確認**: `sudo cleangate-usb status` — マウント状況・未マウント USB・USBGuard の純粋マスストレージ状態（一時許可／承認済み／ブロック）を一覧表示する。
+  - **安全取外し**: `cd ~ && sudo cleangate-usb umount` — `sync` → 同期 `umount`（ダーティビット解除、`umount -l` 不使用）→ `udisksctl power-off`（パーティションなし USB 対応）→ 一時許可していた USBGuard デバイスの自動再ブロック（`block-device`）を一括実行する（承認済みデータ交換用 USB の恒久許可ルールは維持したまま安全解除のみ実施）。
 - **内蔵安全ガードレール**:
   - 引用符内リテラルを分離する構造パーサにより、製品名偽装（`name "Fake with-interface 08:06:50"` 等）を含む BadUSB（HID 併設）・USB-NIC・内蔵カメラ／Bluetooth を厳格拒否し、純粋マスストレージ（`08:06:50` / `08:06:62`）のみ対象とする。
   - 起動鍵 USB（`LABEL=CG_BOOTKEY` および `/etc/cleangate/bootkey-slots.json` 登録シリアル）および内蔵ディスク（`ID_BUS=usb` 検証）を 3 重防御で完全除外する。
   - 複数 USB 同時接続時も `VID:PID`・`serial`・`via-port`（物理ポート）の 3 点照合により、マウント継続中の別 USB（シリアル空 USB 含む）の誤ブロックおよび ID 再利用による承認済み USB 誤ブロックを防止する。
 - **初回／未導入時の手動フォールバック手順**:
-  - `cleangate-sysusb` 未配置の旧環境（v1.28 以前）では、`sudo usbguard list-devices` で `block` かつ `with-interface 08:06:50`（または `08:06:62`）かつ **起動鍵 USB 以外の行** を特定し、`sudo usbguard allow-device <番号>`（`--permanent` なし＝再起動で自動失効）を実行して `mount | grep cleangate-usb` でマウント先を確認する。
+  - `cleangate-usb` 未配置の旧環境（v1.28 以前）では、`sudo usbguard list-devices` で `block` かつ `with-interface 08:06:50`（または `08:06:62`）かつ **起動鍵 USB 以外の行** を特定し、`sudo usbguard allow-device <番号>`（`--permanent` なし＝再起動で自動失効）を実行して `mount | grep cleangate-usb` でマウント先を確認する。
   - ※起動鍵 USB の `block` 行は **絶対に許可しない**（迷う場合は正鍵 USB を先に抜いてから確認する）。
 - **ダーティビット防止規律**:
-  - キオスク構成では `UDISKS_IGNORE="1"` により GNOME 画面に USB アイコンが表示されないため、裏側で `/run/cleangate-usb/` にマウントされたまま抜去・強制再起動すると exFAT / FAT32 のダーティビットが残り Windows 側で「スキャンして修復しますか？」と警告される。システム USB を抜く前および再起動前には、必ず `cd ~ && sudo cleangate-sysusb umount`（または `sync && sudo umount /run/cleangate-usb/<USB名>`）を実行する。
+  - キオスク構成では `UDISKS_IGNORE="1"` により GNOME 画面に USB アイコンが表示されないため、裏側で `/run/cleangate-usb/` にマウントされたまま抜去・強制再起動すると exFAT / FAT32 のダーティビットが残り Windows 側で「スキャンして修復しますか？」と警告される。USB を抜く前および再起動前には、必ず `cd ~ && sudo cleangate-usb umount`（または `sync && sudo umount /run/cleangate-usb/<USB名>`）を実行する。
 
 ### 6.3 緊急復旧（アプリ・GUI 不起動時）
 1. 起動時 GRUB メニューで **「AI CleanGate Maintenance Console (cg-admin)」** を選択し、GRUB 管理者（`cg-admin`）パスワードで認証して `multi-user.target`（CUI 保守コンソール）へ入る。
@@ -146,7 +146,7 @@
 | モジュール | 責務 | 実装成果物 |
 | :--- | :--- | :--- |
 | **M1. Architecture & Threat Selector** | 5 層設計・脅威モデル・例外統制 | [specs/kiosk_spec.md](kiosk_spec.md) |
-| **M2. OS & Hardware Hardening** | 3 ユーザー分離・GRUB・USBGuard・カーネル/VT/dconf/nftables/auditd・USB 自動マウント・システム USB 管理 | `scripts/kiosk/setup-kiosk-accounts.sh`, `setup-grub-lock.sh`, `setup-usbguard.sh`, `cleangate-usbguard.sh`, `setup-os-hardening.sh`, `setup-usb-automount.sh`, `cleangate-sysusb.sh`, `scripts/cleangate-airgap.sh` |
+| **M2. OS & Hardware Hardening** | 3 ユーザー分離・GRUB・USBGuard・カーネル/VT/dconf/nftables/auditd・USB 自動マウント・保守 USB 管理 | `scripts/kiosk/setup-kiosk-accounts.sh`, `setup-grub-lock.sh`, `setup-usbguard.sh`, `cleangate-usbguard.sh`, `setup-os-hardening.sh`, `setup-usb-automount.sh`, `cleangate-usb.sh`, `scripts/cleangate-airgap.sh` |
 | **M3. Display & Browser Lockdown** | GNOME Kiosk Wayland・Chrome マネージドポリシー・保守入退出 | `scripts/kiosk/setup-gnome-kiosk.sh`, `setup-chrome-policy.sh` |
 | **M4. Streamlit Secure Runtime & Privd** | 本番 `config.toml`・systemd サンドボックス・`cleangate-privd`・アプリ UI 統合 | `.streamlit/config.toml`, `scripts/kiosk/cleangate-privd.py`, `cleangate-privd.service`, `cleangate-app.service`, `setup-kiosk-services.sh`, `src/priv_helper.py`, `src/config.py`, `src/clock_guard.py`, `src/ui/` |
 | **M5. Audit, Escape Pentest & Lifecycle** | 統合セットアップ・不要掃除・自動定量監査・7 領域脱出テスト・ロールバック | `scripts/kiosk/setup-kiosk-all.sh`, `cleanup-legacy-eval.sh`, `audit-kiosk.sh`, `cleangate-install.sh`, [docs/kiosk_pentest_checklist.md](../docs/kiosk_pentest_checklist.md) |

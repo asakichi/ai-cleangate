@@ -21,7 +21,7 @@ KIOSK_SHELL_SCRIPTS = [
     KIOSK_DIR / "setup-usbguard.sh",
     KIOSK_DIR / "setup-os-hardening.sh",
     KIOSK_DIR / "setup-usb-automount.sh",
-    KIOSK_DIR / "cleangate-sysusb.sh",
+    KIOSK_DIR / "cleangate-usb.sh",
     KIOSK_DIR / "test-kiosk-ime.sh",
     KIOSK_DIR / "setup-chrome-policy.sh",
     KIOSK_DIR / "setup-gnome-kiosk.sh",
@@ -594,21 +594,25 @@ def test_embedded_python_logic_venv_grub_usbguard_and_gnome(tmp_path: Path) -> N
     assert "cleangate-app.service" in install_text
     assert 'install -m 0755 "$STAGE_DIR/cleangate-install.sh"' in install_text
     assert "chmod -R a+rX,go-w" in install_text
-    assert "/usr/local/sbin/cleangate-sysusb" in install_text
+    assert "/usr/local/sbin/cleangate-usb" in install_text
+    assert 'rm -f /usr/local/sbin/cleangate-sysusb "$APP_DIR/scripts/kiosk/cleangate-sysusb.sh"' in install_text
 
 
-def test_cleangate_sysusb_snapshot_and_reblock_safety(tmp_path: Path) -> None:
-    """cleangate-sysusb.sh の純粋マスストレージ抽出・起動鍵/BadUSB除外・誤ブロック防止を検証する."""
-    sysusb_text = (KIOSK_DIR / "cleangate-sysusb.sh").read_text(encoding="utf-8")
+def test_cleangate_usb_snapshot_and_reblock_safety(tmp_path: Path) -> None:
+    """cleangate-usb.sh の純粋マスストレージ抽出・起動鍵/BadUSB除外・誤ブロック防止・旧残骸掃除を検証する."""
+    usb_cli_text = (KIOSK_DIR / "cleangate-usb.sh").read_text(encoding="utf-8")
+    assert not (KIOSK_DIR / "cleangate-sysusb.sh").exists()
     automount_text = (KIOSK_DIR / "setup-usb-automount.sh").read_text(encoding="utf-8")
-    assert "/usr/local/sbin/cleangate-sysusb" in automount_text
-    assert 'ID_BUS=usb' in sysusb_text
-    assert 'LABEL=CG_BOOTKEY' in sysusb_text
-    assert 'umount "$m_target"' in sysusb_text
-    assert "umount -l" not in sysusb_text
+    assert "/usr/local/sbin/cleangate-usb" in automount_text
+    assert 'LEGACY_SYSUSB_BIN="/usr/local/sbin/cleangate-sysusb"' in automount_text
+    assert 'ID_BUS=usb' in usb_cli_text
+    assert 'LABEL=CG_BOOTKEY' in usb_cli_text
+    assert 'umount "$m_target"' in usb_cli_text
+    assert "umount -l" not in usb_cli_text
+    assert "LEGACY_STATE_FILE=" in usb_cli_text
 
     # 1. collect_usb_snapshot: 純粋マスストレージのみ対象・BadUSB/起動鍵完全除外・マウント先UPDATE検出
-    snap_code = _extract_python_heredoc(sysusb_text, "collect_usb_snapshot")
+    snap_code = _extract_python_heredoc(usb_cli_text, "collect_usb_snapshot")
     bootkey_ledger = tmp_path / "bootkey-slots.json"
     bootkey_ledger.write_text(
         json.dumps({"slots": {"1": {"role": "primary", "status": "active", "usb_serial": "BOOTKEY999"}}}),
@@ -685,7 +689,7 @@ def test_cleangate_sysusb_snapshot_and_reblock_safety(tmp_path: Path) -> None:
     assert snap["mounted_usb"][0]["has_installer"] is True
 
     # 2. reblock_temp_allowed: シリアル一致保護・serial="" の via-port 保護・ID 再利用別デバイス誤ブロック防止
-    reblock_code = _extract_python_heredoc(sysusb_text, "reblock_temp_allowed")
+    reblock_code = _extract_python_heredoc(usb_cli_text, "reblock_temp_allowed")
     state2 = tmp_path / "sysusb2.state"
     state2.write_text(
         json.dumps([
@@ -751,10 +755,10 @@ def test_cleangate_sysusb_snapshot_and_reblock_safety(tmp_path: Path) -> None:
     assert [r["usbguard_id"] for r in plan["remaining"]] == ["21", "22"]
 
     # 3. スーパーフロッピー power-off 補完・allow-device 失敗ロールバック・bootkey-slots シリアル3重防御の確認
-    assert '[ -z "$pk" ] && pk="$dev_short"' in sysusb_text
-    assert "remove_temp_allow_entry" in sysusb_text
-    assert "before_unmounted_json" in sysusb_text
-    assert 'ID_SERIAL_SHORT=' in sysusb_text
+    assert '[ -z "$pk" ] && pk="$dev_short"' in usb_cli_text
+    assert "remove_temp_allow_entry" in usb_cli_text
+    assert "before_unmounted_json" in usb_cli_text
+    assert 'ID_SERIAL_SHORT=' in usb_cli_text
 
 
 def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:
