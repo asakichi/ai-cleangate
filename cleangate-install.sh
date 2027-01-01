@@ -401,17 +401,24 @@ if [ "$KIOSK_MODE" -eq 1 ] && systemctl list-unit-files cleangate-app.service --
     install -o root -g root -m 0755 "$APP_DIR/scripts/cleangate-airgap.sh" /usr/local/sbin/cleangate-airgap
   fi
   if [ -f "$APP_DIR/scripts/kiosk/setup-chrome-policy.sh" ] && [ -f /etc/opt/chrome/policies/managed/cleangate-kiosk.json ]; then
-    bash "$APP_DIR/scripts/kiosk/setup-chrome-policy.sh" enable >/dev/null 2>&1 || true
+    echo "      Chrome マネージドポリシーを最新へ同期しています..."
+    bash "$APP_DIR/scripts/kiosk/setup-chrome-policy.sh" enable
   fi
   if [ -f "$APP_DIR/scripts/kiosk/setup-gnome-kiosk.sh" ] && [ -f /usr/local/libexec/cleangate-kiosk/session.sh ]; then
+    echo "      キオスクセッション定義・専用 dconf ロックを最新へ同期しています..."
     if [ -f /etc/gdm3/custom.conf ] && grep -Eq '^\s*AutomaticLoginEnable\s*=\s*true\b' /etc/gdm3/custom.conf; then
-      bash "$APP_DIR/scripts/kiosk/setup-gnome-kiosk.sh" enable >/dev/null 2>&1 || true
+      bash "$APP_DIR/scripts/kiosk/setup-gnome-kiosk.sh" enable
     else
-      bash "$APP_DIR/scripts/kiosk/setup-gnome-kiosk.sh" enable --defer-autologin >/dev/null 2>&1 || true
+      bash "$APP_DIR/scripts/kiosk/setup-gnome-kiosk.sh" enable --defer-autologin
     fi
   fi
+  if [ -f "$APP_DIR/scripts/kiosk/setup-os-hardening.sh" ] && [ -f /etc/audit/rules.d/90-cleangate-kiosk.rules ]; then
+    echo "      auditd 改ざん監視ルールを最新へ同期しています..."
+    bash "$APP_DIR/scripts/kiosk/setup-os-hardening.sh" sync-audit
+  fi
   if [ -f "$APP_DIR/scripts/kiosk/setup-usb-automount.sh" ] && [ -f /usr/local/sbin/cleangate-usb-mount ]; then
-    bash "$APP_DIR/scripts/kiosk/setup-usb-automount.sh" enable >/dev/null 2>&1 || true
+    echo "      セキュア USB 自動マウント設定を最新へ同期しています..."
+    bash "$APP_DIR/scripts/kiosk/setup-usb-automount.sh" enable
   fi
 else
   pkill -f "streamlit run.*app\.py" 2>/dev/null || true

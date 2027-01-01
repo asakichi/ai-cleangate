@@ -11,6 +11,7 @@
 #
 # Usage:
 #   sudo bash scripts/kiosk/setup-os-hardening.sh enable [--disable-ollama]
+#   sudo bash scripts/kiosk/setup-os-hardening.sh sync-audit
 #   sudo bash scripts/kiosk/setup-os-hardening.sh disable
 #   sudo bash scripts/kiosk/setup-os-hardening.sh status
 
@@ -50,6 +51,10 @@ AI CleanGate OS 堅牢化スクリプト (setup-os-hardening.sh)
       sysctl / logind / dconf ロック / nftables (lo限定) / 不要サービス停止 / auditd を一括適用する。
       ※ollama.service は評価機の第 2 段階ベンチマーク資産保護のため既定で非破壊維持します。
         外販納品時に停止したい場合のみ --disable-ollama を指定してください。
+
+  sudo bash scripts/kiosk/setup-os-hardening.sh sync-audit
+      auditd 改ざん監視ルール (/etc/audit/rules.d/90-cleangate-kiosk.rules) のみを安全に最新同期する
+      （nftables / ollama.service 等の他設定には一切触れない）。
 
   sudo bash scripts/kiosk/setup-os-hardening.sh disable
       OS 堅牢化設定（sysctl / logind / dconf ロック / nftables / auditd）を解除する。
@@ -283,6 +288,11 @@ apply_auditd_rules() {
 -w /opt/ai-cleangate/.streamlit/ -p wa -k cleangate_streamlit_cfg
 -w /usr/local/libexec/cleangate-privd/ -p wa -k cleangate_privd
 -w /usr/local/libexec/cleangate-kiosk/ -p wa -k cleangate_kiosk_session
+-w /etc/dconf/ -p wa -k cleangate_dconf
+-w /etc/systemd/user/ -p wa -k cleangate_systemd_user
+-w /etc/systemd/user-environment-generators/ -p wa -k cleangate_systemd_user_env
+-w /usr/share/gnome-shell/modes/ -p wa -k cleangate_gnome_mode
+-w /usr/share/wayland-sessions/ -p wa -k cleangate_wayland_sessions
 -w /usr/local/sbin/cleangate-set-time -p x -k cleangate_clock_exec
 -w /usr/local/sbin/cleangate-enter-maintenance -p x -k cleangate_maint_exec
 EOF
@@ -319,6 +329,12 @@ cmd_enable() {
   fi
   echo ""
   echo "[完了] OS 堅牢化を適用しました。"
+}
+
+cmd_sync_audit() {
+  require_root
+  apply_auditd_rules
+  echo "[完了] auditd 改ざん監視ルール ($AUDIT_RULES) を最新へ同期しました。"
 }
 
 cmd_disable() {
@@ -374,6 +390,7 @@ done
 
 case "$SUBCMD" in
   enable) cmd_enable ;;
+  sync-audit) cmd_sync_audit ;;
   disable) cmd_disable ;;
   status) cmd_status ;;
   -h|--help|help|"") usage ;;

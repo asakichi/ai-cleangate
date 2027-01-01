@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# AI CleanGate キオスク化 (M3): GNOME Kiosk Wayland セッション・Chrome 監視ループ・保守切替セットアップ
+# AI CleanGate キオスク化 (M3): ロックダウン済み GNOME Shell 50 Wayland キオスクセッション・Chrome 監視ループ・保守切替セットアップ
 #
-# - Ubuntu 26.04 / GNOME 50 公式構成 ＋ root 改ざん根本防止の両立:
-#   * AccountsService: cleangate -> gnome-kiosk-script-wayland（公式セッション）/ cg-admin -> ubuntu
+# - Ubuntu 26.04 / GNOME 50 ネイティブ systemd セッション構造 ＋ root 改ざん根本防止 ＋ 日本語入力 (IBus/Mozc) 完全両立:
+#   * /usr/share/gnome-shell/modes/cleangate-kiosk.json (root:root 0644)
+#     hasOverview=false / hasRunDialog=false / hasWorkspaces=false / allowExtensions=false /
+#     panel={left:[], center:[], right:["keyboard"]} により Overview・トップバー操作・拡張機能を排除しつつ IBusManager を維持
+#   * /usr/local/libexec/cleangate-kiosk/start-session.sh (root:root 0755) + /usr/share/wayland-sessions/cleangate-kiosk.desktop
+#   * /etc/systemd/user/gnome-session@cleangate-kiosk.target.d/session.conf + /etc/systemd/user/cleangate-kiosk-app.service
+#   * /etc/systemd/user-environment-generators/90-cleangate-kiosk-dconf.sh + /etc/dconf/profile/cleangate-kiosk +
+#     /etc/dconf/db/cleangate-kiosk.d/ (cleangate 専用ロックダウン・cg-admin 通常環境へは非影響)
 #   * /usr/local/libexec/cleangate-kiosk/session.sh (root:root 0755)
-#   * /etc/systemd/user/org.gnome.Kiosk.Script.service.d/override.conf (root:root 0644)
-#     で org.gnome.Kiosk.Script.service の ExecStart を root 所有の session.sh へ差し替え
+#   * AccountsService: cleangate -> cleangate-kiosk / cg-admin -> ubuntu
 # - GDM3: AutomaticLoginEnable=true, AutomaticLogin=cleangate, WaylandEnable=true
 # - 保守入退出コマンド配置:
 #   * /usr/local/sbin/cleangate-enter-maintenance（GDM 自動ログイン一時 OFF + セッション終了 + GDM3 再起動）
@@ -23,34 +28,65 @@ BACKUP_DIR="/etc/cleangate/backups"
 ACCOUNTS_DIR="/var/lib/AccountsService/users"
 SESSION_LIBEXEC_DIR="/usr/local/libexec/cleangate-kiosk"
 SESSION_SCRIPT="$SESSION_LIBEXEC_DIR/session.sh"
-SYSTEMD_USER_DROPIN_DIR="/etc/systemd/user/org.gnome.Kiosk.Script.service.d"
-SYSTEMD_USER_OVERRIDE="$SYSTEMD_USER_DROPIN_DIR/override.conf"
+START_SESSION_SCRIPT="$SESSION_LIBEXEC_DIR/start-session.sh"
+WAYLAND_SESSIONS_DIR="/usr/share/wayland-sessions"
+KIOSK_DESKTOP_FILE="$WAYLAND_SESSIONS_DIR/cleangate-kiosk.desktop"
+GNOME_MODES_DIR="/usr/share/gnome-shell/modes"
+KIOSK_MODE_FILE="$GNOME_MODES_DIR/cleangate-kiosk.json"
+SYSTEMD_USER_DIR="/etc/systemd/user"
+KIOSK_TARGET_DROPIN_DIR="$SYSTEMD_USER_DIR/gnome-session@cleangate-kiosk.target.d"
+KIOSK_TARGET_CONF="$KIOSK_TARGET_DROPIN_DIR/session.conf"
+KIOSK_SHELL_DROPIN_DIR="$SYSTEMD_USER_DIR/org.gnome.Shell@cleangate-kiosk.service.d"
+KIOSK_SHELL_DCONF_CONF="$KIOSK_SHELL_DROPIN_DIR/dconf.conf"
+KIOSK_APP_UNIT="$SYSTEMD_USER_DIR/cleangate-kiosk-app.service"
+USER_ENV_GEN_DIR="/etc/systemd/user-environment-generators"
+DCONF_ENV_GEN="$USER_ENV_GEN_DIR/90-cleangate-kiosk-dconf.sh"
+RESTRICTED_PANEL_TOOLS=("/usr/lib/mozc/mozc_tool" "/usr/bin/gkbd-keyboard-display")
+KIOSK_DCONF_PROFILE="/etc/dconf/profile/cleangate-kiosk"
+KIOSK_DCONF_DB_DIR="/etc/dconf/db/cleangate-kiosk.d"
+KIOSK_DCONF_LOCKS_DIR="$KIOSK_DCONF_DB_DIR/locks"
+KIOSK_DCONF_CONF="$KIOSK_DCONF_DB_DIR/10-cleangate-kiosk-lockdown"
+KIOSK_DCONF_LOCKS="$KIOSK_DCONF_LOCKS_DIR/10-cleangate-kiosk-lockdown"
+LEGACY_KIOSK_DROPIN_DIR="$SYSTEMD_USER_DIR/org.gnome.Kiosk.Script.service.d"
+LEGACY_KIOSK_OVERRIDE="$LEGACY_KIOSK_DROPIN_DIR/override.conf"
 ENTER_MAINT_BIN="/usr/local/sbin/cleangate-enter-maintenance"
 EXIT_MAINT_BIN="/usr/local/sbin/cleangate-exit-maintenance"
 MAINT_MARKER="/run/cleangate-maintenance-mode"
 
 KIOSK_USER="cleangate"
 ADMIN_USER="cg-admin"
-KIOSK_SESSION="gnome-kiosk-script-wayland"
+KIOSK_SESSION="cleangate-kiosk"
 ADMIN_SESSION="ubuntu"
 DEFER_AUTOLOGIN=0
+TMP_FILES=()
+
+cleanup_tmp_files() {
+  local f
+  for f in ${TMP_FILES[@]+"${TMP_FILES[@]}"}; do
+    if [ -n "$f" ] && [ -f "$f" ]; then
+      rm -f "$f"
+    fi
+  done
+}
+trap cleanup_tmp_files EXIT
 
 usage() {
   cat <<'EOF'
-AI CleanGate GNOME Kiosk Wayland セットアップスクリプト (setup-gnome-kiosk.sh)
+AI CleanGate ロックダウン GNOME Shell Wayland キオスクセットアップスクリプト (setup-gnome-kiosk.sh)
 
 使い方:
   sudo bash scripts/kiosk/setup-gnome-kiosk.sh enable [--kiosk-user cleangate] [--admin-user cg-admin] [--defer-autologin]
-      GNOME 50 公式セッション (gnome-kiosk-script-wayland) ＋ /etc/systemd/user drop-in 経由の
+      GNOME 50 ロックダウン済みカスタムセッション (cleangate-kiosk) ＋ cleangate 専用 dconf ロック ＋
       root 管理監視ループ・GDM3 設定・保守入退出コマンドを設定する。
       --defer-autologin 指定時は Stage 2 で cg-admin が確実に直接ログインできるよう
       GDM3 自動ログインを一時 OFF (AutomaticLoginEnable=false) のまま終了する。
 
   sudo bash scripts/kiosk/setup-gnome-kiosk.sh disable [--kiosk-user cleangate]
-      cleangate のセッションを ubuntu へ戻し、systemd user drop-in・session.sh・保守コマンドを撤去する。
+      cleangate のセッションを ubuntu へ戻し、キオスクセッション定義・専用 dconf ロック・
+      session.sh・保守コマンドを撤去する。
 
   sudo bash scripts/kiosk/setup-gnome-kiosk.sh status [--kiosk-user cleangate] [--admin-user cg-admin]
-      現在の GNOME Kiosk / AccountsService / systemd drop-in / GDM3 設定を表示する。
+      現在のキオスクセッション・モード JSON・systemd ユニット・専用 dconf・GDM3 設定を表示する。
 EOF
 }
 
@@ -176,30 +212,145 @@ install_kiosk_session_files() {
     mv "$kiosk_home/.config/autostart/cleangate-ui-autostart.desktop" \
        "$BACKUP_DIR/cleangate-ui-autostart.desktop.bak"
   fi
-  # ユーザー領域の古い・不正なキオスク起動スクリプトおよび systemd ユーザー上書きを掃除
+  # ユーザー領域の古い・不正なキオスク起動スクリプトおよび systemd ユーザー上書きユニット（テンプレート含む）を徹底掃除
   if [ -n "$kiosk_home" ]; then
     rm -f "$kiosk_home/.local/bin/gnome-kiosk-script"
     rm -rf "$kiosk_home/.config/systemd/user/org.gnome.Kiosk.Script.service" \
-           "$kiosk_home/.config/systemd/user/org.gnome.Kiosk.Script.service.d"
+           "$kiosk_home/.config/systemd/user/org.gnome.Kiosk.Script.service.d" \
+           "$kiosk_home/.config/systemd/user/cleangate-kiosk-app.service" \
+           "$kiosk_home/.config/systemd/user/cleangate-kiosk-app.service.d" \
+           "$kiosk_home/.config/systemd/user/org.gnome.Shell@.service" \
+           "$kiosk_home/.config/systemd/user/org.gnome.Shell@.service.d" \
+           "$kiosk_home/.config/systemd/user/org.gnome.Shell@cleangate-kiosk.service" \
+           "$kiosk_home/.config/systemd/user/org.gnome.Shell@cleangate-kiosk.service.d" \
+           "$kiosk_home/.config/systemd/user/gnome-session@.target" \
+           "$kiosk_home/.config/systemd/user/gnome-session@.target.d" \
+           "$kiosk_home/.config/systemd/user/gnome-session@cleangate-kiosk.target" \
+           "$kiosk_home/.config/systemd/user/gnome-session@cleangate-kiosk.target.d"
   fi
-  # 旧バージョンの非公式 desktop があれば掃除
-  rm -f /usr/share/wayland-sessions/cleangate-kiosk.desktop
+  # 旧 gnome-kiosk-script-wayland 時代の drop-in が残っていれば掃除
+  rm -f "$LEGACY_KIOSK_OVERRIDE"
+  rmdir "$LEGACY_KIOSK_DROPIN_DIR" 2>/dev/null || true
 
-  install -d -o root -g root -m 0755 "$SESSION_LIBEXEC_DIR" "$SYSTEMD_USER_DROPIN_DIR"
+  install -d -o root -g root -m 0755 \
+    "$SESSION_LIBEXEC_DIR" \
+    "$WAYLAND_SESSIONS_DIR" \
+    "$GNOME_MODES_DIR" \
+    "$SYSTEMD_USER_DIR" \
+    "$KIOSK_TARGET_DROPIN_DIR" \
+    "$KIOSK_SHELL_DROPIN_DIR" \
+    "$USER_ENV_GEN_DIR"
 
-  local tmp_sh tmp_ovr
+  local tmp_mode tmp_desktop tmp_start tmp_target tmp_shell_dconf tmp_app tmp_gen tmp_sh
+  tmp_mode="$(mktemp)"
+  tmp_desktop="$(mktemp)"
+  tmp_start="$(mktemp)"
+  tmp_target="$(mktemp)"
+  tmp_shell_dconf="$(mktemp)"
+  tmp_app="$(mktemp)"
+  tmp_gen="$(mktemp)"
   tmp_sh="$(mktemp)"
-  tmp_ovr="$(mktemp)"
+  TMP_FILES+=("$tmp_mode" "$tmp_desktop" "$tmp_start" "$tmp_target" "$tmp_shell_dconf" "$tmp_app" "$tmp_gen" "$tmp_sh")
 
+  # 1) GNOME Shell 50 専用キオスクモード JSON
+  #    - parentMode="user" からの危険コンポーネント (polkitAgent/keyring/autorunManager/automountManager) と
+  #      設定・通知・WMメニュー・画面録画・ウェルカムダイアログの継承をすべて明示遮断する
+  #    - panel は right に "keyboard" のみ維持し GNOME Shell の InputSourceManager / IBusManager を正常稼働させ、
+  #      付随 GUI ツール (mozc_tool / gkbd-keyboard-display) は DAC 権限 (0750 root:sudo) で cleangate 実行を構造遮断する
+  cat > "$tmp_mode" <<'EOF'
+{
+  "parentMode": "user",
+  "hasOverview": false,
+  "hasRunDialog": false,
+  "hasWorkspaces": false,
+  "hasNotifications": false,
+  "hasWmMenus": false,
+  "allowExtensions": false,
+  "allowSettings": false,
+  "allowScreencast": false,
+  "showWelcomeDialog": false,
+  "enabledExtensions": [],
+  "components": [],
+  "panel": {
+    "left": [],
+    "center": [],
+    "right": ["keyboard"]
+  }
+}
+EOF
+  python3 -m json.tool "$tmp_mode" >/dev/null
+
+  # 2) セッション起動ラッパー（gnome-session 起動前および既存 systemd --user へ cleangate 専用 dconf プロファイルを強制注入）
+  cat > "$tmp_start" <<'EOF'
+#!/usr/bin/env bash
+# AI CleanGate: cleangate-kiosk セッション起動ラッパー (root:root 0755)
+export DCONF_PROFILE="cleangate-kiosk"
+systemctl --user set-environment DCONF_PROFILE=cleangate-kiosk 2>/dev/null || true
+dbus-update-activation-environment --systemd DCONF_PROFILE=cleangate-kiosk 2>/dev/null || true
+exec /usr/bin/gnome-session --session=cleangate-kiosk
+EOF
+  bash -n "$tmp_start"
+
+  # 3) Wayland セッション定義 (/usr/share/wayland-sessions/cleangate-kiosk.desktop)
+  cat > "$tmp_desktop" <<EOF
+[Desktop Entry]
+Name=AI CleanGate Kiosk
+Comment=AI CleanGate Locked-down GNOME Shell Wayland Kiosk Session
+Exec=${START_SESSION_SCRIPT}
+Type=Application
+DesktopNames=cleangate-kiosk;GNOME
+EOF
+
+  # 4) GNOME 50 systemd ユーザーセッション drop-in（ubuntu.session.conf と同型＋キオスク監視サービス連携）
+  cat > "$tmp_target" <<'EOF'
+[Unit]
+Requires=gnome-session-services.target
+Requires=org.gnome.Shell@cleangate-kiosk.service
+Wants=cleangate-kiosk-app.service
+EOF
+
+  # 4b) org.gnome.Shell@cleangate-kiosk.service 専用 drop-in（非再起動切替時も DCONF_PROFILE を確実強制）
+  cat > "$tmp_shell_dconf" <<'EOF'
+[Service]
+Environment=DCONF_PROFILE=cleangate-kiosk
+EOF
+
+  # 5) キオスク Chrome 監視サービス（root 管理・cleangate 限定・保守モード時は起動抑止）
+  cat > "$tmp_app" <<EOF
+[Unit]
+Description=AI CleanGate Kiosk Browser Watchdog
+PartOf=graphical-session.target
+After=gnome-session-initialized.target
+ConditionUser=${KIOSK_USER}
+ConditionPathExists=!${MAINT_MARKER}
+
+[Service]
+Type=simple
+ExecStart=${SESSION_SCRIPT}
+Restart=on-failure
+RestartSec=1
+EOF
+
+  # 6) systemd user-environment-generator（cleangate ユーザーのみ DCONF_PROFILE=cleangate-kiosk を適用し cg-admin へ非影響）
+  cat > "$tmp_gen" <<EOF
+#!/bin/sh
+# AI CleanGate: キオスクユーザー (${KIOSK_USER}) のみに専用 dconf ロックダウンプロファイルを適用する
+if [ "\$(/usr/bin/id -un 2>/dev/null || true)" = "${KIOSK_USER}" ]; then
+  printf 'DCONF_PROFILE=cleangate-kiosk\n'
+fi
+EOF
+  sh -n "$tmp_gen"
+
+  # 7) Chrome 監視ループ本体（実機実証済みの Wayland + GTK3 + IBus/Mozc 構成）
   cat > "$tmp_sh" <<'EOF'
 #!/usr/bin/env bash
-# AI CleanGate GNOME Kiosk Wayland セッション起動スクリプト
+# AI CleanGate ロックダウン GNOME Shell Wayland キオスク監視スクリプト
 # 配置先: /usr/local/libexec/cleangate-kiosk/session.sh (root:root 0755・cleangate 書換不可)
 
 set -u
 
-# gnome-kiosk 50 本体が起動する正規の ibus-daemon (unix-wayland-0) と
-# Chrome Wayland + GTK3 IME への干渉を避けるため、レガシー IM 環境変数を解除する
+# GNOME Shell 50 本体の Wayland IBusManager と Chrome Wayland + GTK3 IME への干渉を避けるため
+# レガシー IM 環境変数を解除する
 unset GTK_IM_MODULE QT_IM_MODULE XMODIFIERS
 export LANG="${LANG:-ja_JP.UTF-8}"
 
@@ -209,8 +360,7 @@ RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PROFILE_DIR="${RUNTIME_DIR}/cleangate-chrome-profile"
 
 # 1. 日本語入力ソース (IBus / Mozc) を ('ibus', 'mozc-jp') 単独 1 件へ整合（非破壊）
-#    - GNOME Kiosk 50 本体が自前で正規の ibus-daemon（パネル有効）を起動し
-#      KioskInputSourcesManager 経由で SetGlobalEngine("mozc-jp") を実行するため、
+#    - GNOME Shell 50 本体が自前で正規の ibus-daemon を起動・制御するため、
 #      session.sh 側で ibus-daemon を手動起動・置換 (-r) してはいけない。
 #    - ('xkb', 'jp') を混在させると Super+Space なしでは半角/全角が効かなくなるため
 #      JIS 配列と直接入力/ひらがな切替を内包する ('ibus', 'mozc-jp') 単独に固定する。
@@ -248,9 +398,7 @@ while time.monotonic() < deadline:
     time.sleep(0.5)
 PYEOF
 
-# 3. gnome-kiosk 自身の IBus 初期化 (SetGlobalEngine) 完了を読み取り専用で待機（最大 5 秒）
-#    起動直後に ibus engine を書き込むと gnome-kiosk の SetGlobalEngine と競合して
-#    "Set global engine failed: 操作がキャンセルされました" を起こすため、
+# 3. GNOME Shell 自身の IBus 初期化完了を読み取り専用で待機（最大 5 秒）
 #    待機完了後も mozc-jp に切り替わっていない場合のみ 1 回だけフォールバック切替する
 if command -v ibus >/dev/null 2>&1; then
   for _i in $(seq 1 25); do
@@ -280,8 +428,7 @@ while true; do
   # --kiosk と URL 直接指定に統一（--app 併用による二重ウィンドウ抑止）
   # --password-store=basic で自動ログイン時の Unlock Login Keyring ダイアログを抑止
   # --ozone-platform=wayland --gtk-version=3 --enable-wayland-ime で
-  #   1) Chrome 135+ Linux GTK4 IME 不良 (Chromium Issue #408449463) を GTK3 で回避
-  #   2) gnome-kiosk 50 の Wayland 用 IBus バス (*-unix-wayland-0) へ直接接続（テスト E 実機実証済）
+  #   GNOME Shell 50 (Wayland) 上での Chrome 159 + IBus/Mozc 日本語入力を正常動作させる（評価機実機実証済）
   google-chrome-stable \
     --kiosk \
     --no-first-run \
@@ -304,24 +451,276 @@ while true; do
   sleep 1
 done
 EOF
+  bash -n "$tmp_sh"
 
-  cat > "$tmp_ovr" <<EOF
-# AI CleanGate: GNOME 50 公式 org.gnome.Kiosk.Script.service の実行対象を
-# root 所有の /usr/local/libexec/cleangate-kiosk/session.sh へ固定する（ホーム配下改ざん防止）
-[Service]
-ExecStart=
-ExecStart=${SESSION_SCRIPT}
+  install -o root -g root -m 0644 "$tmp_mode" "$KIOSK_MODE_FILE"
+  install -o root -g root -m 0755 "$tmp_start" "$START_SESSION_SCRIPT"
+  install -o root -g root -m 0644 "$tmp_desktop" "$KIOSK_DESKTOP_FILE"
+  install -o root -g root -m 0644 "$tmp_target" "$KIOSK_TARGET_CONF"
+  install -o root -g root -m 0644 "$tmp_shell_dconf" "$KIOSK_SHELL_DCONF_CONF"
+  install -o root -g root -m 0644 "$tmp_app" "$KIOSK_APP_UNIT"
+  install -o root -g root -m 0755 "$tmp_gen" "$DCONF_ENV_GEN"
+  install -o root -g root -m 0755 "$tmp_sh" "$SESSION_SCRIPT"
+}
+
+restrict_panel_helper_tools() {
+  # panel.right=["keyboard"] 経由で起動され得る GUI ツール (mozc_tool / gkbd-keyboard-display) を
+  # root:sudo 0750 へ制限し、特権剥奪済みの cleangate からの起動を DAC レベルで構造遮断する（cg-admin は利用可）
+  local bin
+  if ! getent group sudo >/dev/null 2>&1; then
+    return 0
+  fi
+  for bin in "${RESTRICTED_PANEL_TOOLS[@]}"; do
+    if [ -f "$bin" ] && [ ! -L "$bin" ]; then
+      if command -v dpkg-statoverride >/dev/null 2>&1; then
+        dpkg-statoverride --force --update --add root sudo 0750 "$bin" >/dev/null 2>&1 || {
+          chown root:sudo "$bin"
+          chmod 0750 "$bin"
+        }
+      else
+        chown root:sudo "$bin"
+        chmod 0750 "$bin"
+      fi
+    fi
+  done
+}
+
+restore_panel_helper_tools() {
+  local bin
+  for bin in "${RESTRICTED_PANEL_TOOLS[@]}"; do
+    if command -v dpkg-statoverride >/dev/null 2>&1 && dpkg-statoverride --list "$bin" >/dev/null 2>&1; then
+      dpkg-statoverride --remove "$bin" >/dev/null 2>&1 || true
+    fi
+    if [ -f "$bin" ] && [ ! -L "$bin" ]; then
+      chown root:root "$bin"
+      chmod 0755 "$bin"
+    fi
+  done
+}
+
+install_kiosk_dconf_lockdown() {
+  # cleangate 専用 dconf プロファイル・DB・ロック（cg-admin の通常保守作業には一切影響しない）
+  install -d -o root -g root -m 0755 /etc/dconf/profile "$KIOSK_DCONF_DB_DIR" "$KIOSK_DCONF_LOCKS_DIR"
+
+  local tmp_prof tmp_cfg tmp_lock
+  tmp_prof="$(mktemp)"
+  tmp_cfg="$(mktemp)"
+  tmp_lock="$(mktemp)"
+  TMP_FILES+=("$tmp_prof" "$tmp_cfg" "$tmp_lock")
+
+  cat > "$tmp_prof" <<'EOF'
+user-db:user
+system-db:local
+system-db:cleangate-kiosk
 EOF
 
-  install -o root -g root -m 0755 "$tmp_sh" "$SESSION_SCRIPT"
-  install -o root -g root -m 0644 "$tmp_ovr" "$SYSTEMD_USER_OVERRIDE"
-  rm -f "$tmp_sh" "$tmp_ovr"
+  cat > "$tmp_cfg" <<'EOF'
+# AI CleanGate Kiosk (cleangate 専用): GNOME Shell 脱出経路・端末・拡張・ショートカット完全遮断
+[org/gnome/desktop/lockdown]
+disable-command-line=true
+disable-log-out=true
+disable-user-switching=true
+disable-lock-screen=true
+disable-printing=true
+disable-print-setup=true
+disable-save-to-disk=true
+disable-application-handlers=true
+
+[org/gnome/desktop/interface]
+enable-hot-corners=false
+toolkit-accessibility=false
+
+[org/gnome/desktop/notifications]
+show-banners=false
+
+[org/gnome/desktop/media-handling]
+automount=false
+automount-open=false
+autorun-never=true
+
+[org/gnome/shell]
+disable-user-extensions=true
+enabled-extensions=@as []
+favorite-apps=@as []
+development-tools=false
+welcome-dialog-last-shown-version='99.0'
+
+[org/gnome/shell/keybindings]
+toggle-overview=@as []
+toggle-application-view=@as []
+toggle-message-tray=@as []
+toggle-quick-settings=@as []
+focus-active-notification=@as []
+show-screen-recording-ui=@as []
+show-screenshot-ui=@as []
+screenshot=@as []
+screenshot-window=@as []
+
+[org/gnome/settings-daemon/plugins/media-keys]
+terminal=@as []
+terminal-static=@as []
+logout=@as []
+logout-static=@as []
+screensaver=@as []
+screensaver-static=@as []
+help=@as []
+help-static=@as []
+home=@as []
+home-static=@as []
+www=@as []
+www-static=@as []
+control-center=@as []
+control-center-static=@as []
+search=@as []
+search-static=@as []
+email=@as []
+email-static=@as []
+calculator=@as []
+calculator-static=@as []
+magnifier=@as []
+magnifier-static=@as []
+screenreader=@as []
+screenreader-static=@as []
+on-screen-keyboard=@as []
+custom-keybindings=@as []
+
+[org/gnome/desktop/wm/keybindings]
+close=@as []
+minimize=@as []
+unmaximize=@as []
+toggle-maximized=@as []
+toggle-fullscreen=@as []
+activate-window-menu=@as []
+begin-move=@as []
+begin-resize=@as []
+switch-applications=@as []
+switch-applications-backward=@as []
+switch-windows=@as []
+switch-windows-backward=@as []
+switch-group=@as []
+switch-group-backward=@as []
+cycle-windows=@as []
+cycle-windows-backward=@as []
+cycle-group=@as []
+cycle-group-backward=@as []
+panel-main-menu=@as []
+panel-run-dialog=@as []
+show-desktop=@as []
+
+[org/gnome/desktop/wm/preferences]
+num-workspaces=1
+
+[org/gnome/mutter]
+overlay-key=''
+edge-tiling=false
+dynamic-workspaces=false
+
+[org/gnome/mutter/keybindings]
+toggle-tiled-left=@as []
+toggle-tiled-right=@as []
+
+[org/gnome/desktop/input-sources]
+sources=[('ibus', 'mozc-jp')]
+per-window=false
+EOF
+
+  cat > "$tmp_lock" <<'EOF'
+/org/gnome/desktop/lockdown/disable-command-line
+/org/gnome/desktop/lockdown/disable-log-out
+/org/gnome/desktop/lockdown/disable-user-switching
+/org/gnome/desktop/lockdown/disable-lock-screen
+/org/gnome/desktop/lockdown/disable-printing
+/org/gnome/desktop/lockdown/disable-print-setup
+/org/gnome/desktop/lockdown/disable-save-to-disk
+/org/gnome/desktop/lockdown/disable-application-handlers
+/org/gnome/desktop/interface/enable-hot-corners
+/org/gnome/desktop/interface/toolkit-accessibility
+/org/gnome/desktop/notifications/show-banners
+/org/gnome/desktop/media-handling/automount
+/org/gnome/desktop/media-handling/automount-open
+/org/gnome/desktop/media-handling/autorun-never
+/org/gnome/shell/disable-user-extensions
+/org/gnome/shell/enabled-extensions
+/org/gnome/shell/favorite-apps
+/org/gnome/shell/development-tools
+/org/gnome/shell/welcome-dialog-last-shown-version
+/org/gnome/shell/keybindings/toggle-overview
+/org/gnome/shell/keybindings/toggle-application-view
+/org/gnome/shell/keybindings/toggle-message-tray
+/org/gnome/shell/keybindings/toggle-quick-settings
+/org/gnome/shell/keybindings/focus-active-notification
+/org/gnome/shell/keybindings/show-screen-recording-ui
+/org/gnome/shell/keybindings/show-screenshot-ui
+/org/gnome/shell/keybindings/screenshot
+/org/gnome/shell/keybindings/screenshot-window
+/org/gnome/settings-daemon/plugins/media-keys/terminal
+/org/gnome/settings-daemon/plugins/media-keys/terminal-static
+/org/gnome/settings-daemon/plugins/media-keys/logout
+/org/gnome/settings-daemon/plugins/media-keys/logout-static
+/org/gnome/settings-daemon/plugins/media-keys/screensaver
+/org/gnome/settings-daemon/plugins/media-keys/screensaver-static
+/org/gnome/settings-daemon/plugins/media-keys/help
+/org/gnome/settings-daemon/plugins/media-keys/help-static
+/org/gnome/settings-daemon/plugins/media-keys/home
+/org/gnome/settings-daemon/plugins/media-keys/home-static
+/org/gnome/settings-daemon/plugins/media-keys/www
+/org/gnome/settings-daemon/plugins/media-keys/www-static
+/org/gnome/settings-daemon/plugins/media-keys/control-center
+/org/gnome/settings-daemon/plugins/media-keys/control-center-static
+/org/gnome/settings-daemon/plugins/media-keys/search
+/org/gnome/settings-daemon/plugins/media-keys/search-static
+/org/gnome/settings-daemon/plugins/media-keys/email
+/org/gnome/settings-daemon/plugins/media-keys/email-static
+/org/gnome/settings-daemon/plugins/media-keys/calculator
+/org/gnome/settings-daemon/plugins/media-keys/calculator-static
+/org/gnome/settings-daemon/plugins/media-keys/magnifier
+/org/gnome/settings-daemon/plugins/media-keys/magnifier-static
+/org/gnome/settings-daemon/plugins/media-keys/screenreader
+/org/gnome/settings-daemon/plugins/media-keys/screenreader-static
+/org/gnome/settings-daemon/plugins/media-keys/on-screen-keyboard
+/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
+/org/gnome/desktop/wm/keybindings/close
+/org/gnome/desktop/wm/keybindings/minimize
+/org/gnome/desktop/wm/keybindings/unmaximize
+/org/gnome/desktop/wm/keybindings/toggle-maximized
+/org/gnome/desktop/wm/keybindings/toggle-fullscreen
+/org/gnome/desktop/wm/keybindings/activate-window-menu
+/org/gnome/desktop/wm/keybindings/begin-move
+/org/gnome/desktop/wm/keybindings/begin-resize
+/org/gnome/desktop/wm/keybindings/switch-applications
+/org/gnome/desktop/wm/keybindings/switch-applications-backward
+/org/gnome/desktop/wm/keybindings/switch-windows
+/org/gnome/desktop/wm/keybindings/switch-windows-backward
+/org/gnome/desktop/wm/keybindings/switch-group
+/org/gnome/desktop/wm/keybindings/switch-group-backward
+/org/gnome/desktop/wm/keybindings/cycle-windows
+/org/gnome/desktop/wm/keybindings/cycle-windows-backward
+/org/gnome/desktop/wm/keybindings/cycle-group
+/org/gnome/desktop/wm/keybindings/cycle-group-backward
+/org/gnome/desktop/wm/keybindings/panel-main-menu
+/org/gnome/desktop/wm/keybindings/panel-run-dialog
+/org/gnome/desktop/wm/keybindings/show-desktop
+/org/gnome/desktop/wm/preferences/num-workspaces
+/org/gnome/mutter/overlay-key
+/org/gnome/mutter/edge-tiling
+/org/gnome/mutter/dynamic-workspaces
+/org/gnome/mutter/keybindings/toggle-tiled-left
+/org/gnome/mutter/keybindings/toggle-tiled-right
+/org/gnome/desktop/input-sources/sources
+/org/gnome/desktop/input-sources/per-window
+EOF
+
+  install -o root -g root -m 0644 "$tmp_prof" "$KIOSK_DCONF_PROFILE"
+  install -o root -g root -m 0644 "$tmp_cfg" "$KIOSK_DCONF_CONF"
+  install -o root -g root -m 0644 "$tmp_lock" "$KIOSK_DCONF_LOCKS"
+  command -v dconf >/dev/null 2>&1 && dconf update
 }
 
 install_maintenance_switch_commands() {
   local tmp_enter tmp_exit
   tmp_enter="$(mktemp)"
   tmp_exit="$(mktemp)"
+  TMP_FILES+=("$tmp_enter" "$tmp_exit")
 
   cat > "$tmp_enter" <<EOF
 #!/usr/bin/env bash
@@ -396,9 +795,10 @@ echo "[完了] キオスク自動ログイン (${KIOSK_USER}) を復元しまし
 echo "  外部通信遮断を確認（sudo cleangate-airgap status）のうえ、sudo reboot でキオスク画面へ戻ってください。"
 EOF
 
+  bash -n "$tmp_enter"
+  bash -n "$tmp_exit"
   install -o root -g root -m 0755 "$tmp_enter" "$ENTER_MAINT_BIN"
   install -o root -g root -m 0755 "$tmp_exit" "$EXIT_MAINT_BIN"
-  rm -f "$tmp_enter" "$tmp_exit"
 }
 
 configure_kiosk_input_sources() {
@@ -426,9 +826,12 @@ EOS
 
 cmd_enable() {
   require_root
-  if [ ! -f "/usr/share/wayland-sessions/${KIOSK_SESSION}.desktop" ]; then
-    echo "[ERROR] /usr/share/wayland-sessions/${KIOSK_SESSION}.desktop が見つかりません。" >&2
-    echo "        gnome-kiosk / gnome-kiosk-script-session パッケージを導入してください。" >&2
+  if [ ! -x /usr/bin/gnome-shell ] || [ ! -x /usr/bin/gnome-session ]; then
+    echo "[ERROR] /usr/bin/gnome-shell または /usr/bin/gnome-session が見つかりません。" >&2
+    exit 1
+  fi
+  if [ ! -f /usr/lib/systemd/user/org.gnome.Shell@.service ]; then
+    echo "[ERROR] /usr/lib/systemd/user/org.gnome.Shell@.service が見つかりません（GNOME 50 標準環境が必要です）。" >&2
     exit 1
   fi
   if ! command -v google-chrome-stable >/dev/null 2>&1; then
@@ -440,8 +843,10 @@ cmd_enable() {
     exit 1
   fi
 
-  echo "[1/4] root 管理下のキオスク起動スクリプト ($SESSION_SCRIPT) と systemd drop-in ($SYSTEMD_USER_OVERRIDE) を配置しています..."
+  echo "[1/4] ロックダウン済み GNOME Shell キオスクセッション定義・監視スクリプト・専用 dconf ロックを配置しています..."
   install_kiosk_session_files
+  restrict_panel_helper_tools
+  install_kiosk_dconf_lockdown
   configure_kiosk_input_sources
 
   echo "[2/4] AccountsService セッションを設定しています ($KIOSK_USER=$KIOSK_SESSION)..."
@@ -462,10 +867,12 @@ cmd_enable() {
   install_maintenance_switch_commands
 
   echo ""
-  echo "[完了] GNOME Kiosk Wayland セッション設定が完了しました。"
-  echo "  セッション名     : $KIOSK_SESSION (GNOME 50 公式)"
-  echo "  systemd drop-in  : $SYSTEMD_USER_OVERRIDE (root:root 0644)"
-  echo "  監視スクリプト   : $SESSION_SCRIPT (root:root 0755)"
+  echo "[完了] ロックダウン済み GNOME Shell Wayland キオスクセッション設定が完了しました。"
+  echo "  セッション名     : $KIOSK_SESSION (GNOME Shell 50 カスタムキオスクモード)"
+  echo "  モード定義 JSON  : $KIOSK_MODE_FILE (root:root 0644)"
+  echo "  セッション定義   : $KIOSK_DESKTOP_FILE / $KIOSK_TARGET_CONF"
+  echo "  監視サービス     : $KIOSK_APP_UNIT -> $SESSION_SCRIPT (root:root 0755)"
+  echo "  専用 dconf ロック: $KIOSK_DCONF_PROFILE / $KIOSK_DCONF_LOCKS (cg-admin 非影響)"
   echo "  保守切替コマンド : $ENTER_MAINT_BIN / $EXIT_MAINT_BIN"
 }
 
@@ -473,17 +880,43 @@ cmd_disable() {
   require_root
   set_accounts_service_session "$KIOSK_USER" "$ADMIN_SESSION"
   update_gdm_autologin "disable" "$KIOSK_USER"
-  rm -f "$SYSTEMD_USER_OVERRIDE" "$SESSION_SCRIPT" "$ENTER_MAINT_BIN" "$EXIT_MAINT_BIN" "$MAINT_MARKER"
-  rmdir "$SYSTEMD_USER_DROPIN_DIR" 2>/dev/null || true
-  echo "[完了] GNOME Kiosk 設定を解除し、$KIOSK_USER を通常 Ubuntu セッション（手動ログイン）へ戻しました。"
+  rm -f \
+    "$KIOSK_DESKTOP_FILE" \
+    "$KIOSK_MODE_FILE" \
+    "$KIOSK_TARGET_CONF" \
+    "$KIOSK_SHELL_DCONF_CONF" \
+    "$KIOSK_APP_UNIT" \
+    "$DCONF_ENV_GEN" \
+    "$START_SESSION_SCRIPT" \
+    "$SESSION_SCRIPT" \
+    "$KIOSK_DCONF_PROFILE" \
+    "$KIOSK_DCONF_CONF" \
+    "$KIOSK_DCONF_LOCKS" \
+    "$LEGACY_KIOSK_OVERRIDE" \
+    "$ENTER_MAINT_BIN" \
+    "$EXIT_MAINT_BIN" \
+    "$MAINT_MARKER"
+  rmdir "$KIOSK_TARGET_DROPIN_DIR" "$KIOSK_SHELL_DROPIN_DIR" "$LEGACY_KIOSK_DROPIN_DIR" "$KIOSK_DCONF_LOCKS_DIR" "$KIOSK_DCONF_DB_DIR" 2>/dev/null || true
+  rm -f /etc/dconf/db/cleangate-kiosk
+  restore_panel_helper_tools
+  command -v dconf >/dev/null 2>&1 && dconf update
+  echo "[完了] ロックダウン GNOME Shell キオスク設定を解除し、$KIOSK_USER を通常 Ubuntu セッション（手動ログイン）へ戻しました。"
 }
 
 cmd_status() {
-  echo "=== AI CleanGate GNOME Kiosk ステータス ==="
-  printf "  公式 session 定義    : %s\n" \
-    "$([ -f "/usr/share/wayland-sessions/${KIOSK_SESSION}.desktop" ] && echo "存在 ($KIOSK_SESSION)" || echo "未導入")"
-  printf "  systemd user drop-in : %s\n" \
-    "$([ -f "$SYSTEMD_USER_OVERRIDE" ] && stat -c '%U:%G %a (%n)' "$SYSTEMD_USER_OVERRIDE" || echo "未配置")"
+  echo "=== AI CleanGate キオスクセッション ステータス ==="
+  printf "  Wayland session 定義 : %s\n" \
+    "$([ -f "$KIOSK_DESKTOP_FILE" ] && stat -c '%U:%G %a (%n)' "$KIOSK_DESKTOP_FILE" || echo "未配置")"
+  printf "  GNOME Shell mode     : %s\n" \
+    "$([ -f "$KIOSK_MODE_FILE" ] && stat -c '%U:%G %a (%n)' "$KIOSK_MODE_FILE" || echo "未配置")"
+  printf "  systemd target conf  : %s\n" \
+    "$([ -f "$KIOSK_TARGET_CONF" ] && stat -c '%U:%G %a (%n)' "$KIOSK_TARGET_CONF" || echo "未配置")"
+  printf "  キオスク監視サービス : %s\n" \
+    "$([ -f "$KIOSK_APP_UNIT" ] && stat -c '%U:%G %a (%n)' "$KIOSK_APP_UNIT" || echo "未配置")"
+  printf "  専用 dconf 環境注入  : %s\n" \
+    "$([ -f "$DCONF_ENV_GEN" ] && stat -c '%U:%G %a (%n)' "$DCONF_ENV_GEN" || echo "未配置")"
+  printf "  専用 dconf ロック    : %s\n" \
+    "$([ -f "$KIOSK_DCONF_LOCKS" ] && stat -c '%U:%G %a (%n)' "$KIOSK_DCONF_LOCKS" || echo "未配置")"
   printf "  session.sh           : %s\n" \
     "$([ -f "$SESSION_SCRIPT" ] && stat -c '%U:%G %a (%n)' "$SESSION_SCRIPT" || echo "未配置")"
   for u in "$KIOSK_USER" "$ADMIN_USER"; do

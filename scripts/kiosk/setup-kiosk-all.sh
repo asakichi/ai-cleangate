@@ -28,8 +28,8 @@ ASSUME_YES=0
 USB_DIR=""
 
 REQUIRED_PKGS=(
-  gnome-kiosk
-  gnome-kiosk-script-session
+  gnome-shell
+  gnome-session-bin
   google-chrome-stable
   usbguard
   nftables
@@ -122,10 +122,10 @@ cmd_preflight() {
       missing=$((missing + 1))
     fi
   done
-  if [ -f /usr/share/wayland-sessions/gnome-kiosk-script-wayland.desktop ]; then
-    echo "  [OK]   gnome-kiosk-script-wayland.desktop 存在"
+  if [ -f /usr/lib/systemd/user/org.gnome.Shell@.service ]; then
+    echo "  [OK]   org.gnome.Shell@.service 存在 (GNOME 50 テンプレート)"
   else
-    echo "  [MISS] gnome-kiosk-script-wayland.desktop 不在"
+    echo "  [MISS] org.gnome.Shell@.service 不在"
     missing=$((missing + 1))
   fi
   if [ "$missing" -gt 0 ]; then

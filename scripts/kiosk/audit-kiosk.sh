@@ -208,25 +208,93 @@ for svc in avahi-daemon.service cups.service; do
   fi
 done
 
-# --- 第 3 層: GNOME Kiosk Wayland ---
-if [ -r /var/lib/AccountsService/users/cleangate ] && grep -q '^Session=gnome-kiosk-script-wayland$' /var/lib/AccountsService/users/cleangate; then
-  record_result PASS "L3:Wayland" "GNOME Kiosk セッション" "cleangate -> gnome-kiosk-script-wayland (GNOME 50 公式)"
+# --- 第 3 層: ロックダウン済み GNOME Shell Wayland キオスクセッション ---
+if [ -r /var/lib/AccountsService/users/cleangate ] && grep -q '^Session=cleangate-kiosk$' /var/lib/AccountsService/users/cleangate; then
+  record_result PASS "L3:Wayland" "キオスクセッション設定" "cleangate -> cleangate-kiosk (ロックダウン GNOME Shell 50)"
 else
-  record_result FAIL "L3:Wayland" "GNOME Kiosk セッション" "gnome-kiosk-script-wayland 未設定"
+  record_result FAIL "L3:Wayland" "キオスクセッション設定" "cleangate-kiosk 未設定"
+fi
+
+KIOSK_MODE_JSON="/usr/share/gnome-shell/modes/cleangate-kiosk.json"
+if [ -f /usr/share/wayland-sessions/cleangate-kiosk.desktop ] && [ -f "$KIOSK_MODE_JSON" ] && python3 - "$KIOSK_MODE_JSON" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("parentMode") == "user"
+assert d.get("hasOverview") is False
+assert d.get("hasRunDialog") is False
+assert d.get("hasWorkspaces") is False
+assert d.get("hasNotifications") is False
+assert d.get("hasWmMenus") is False
+assert d.get("allowExtensions") is False
+assert d.get("allowSettings") is False
+assert d.get("allowScreencast") is False
+assert d.get("showWelcomeDialog") is False
+assert d.get("enabledExtensions") == []
+assert d.get("components") == []
+panel = d.get("panel", {})
+assert panel.get("left") == []
+assert panel.get("center") == []
+assert panel.get("right") == ["keyboard"]
+PYEOF
+then
+  record_result PASS "L3:Wayland" "GNOME Shell キオスクモード JSON" "Overview/RunDialog/Workspaces/Notifications/WmMenus/Extensions/Settings/Components 全遮断 PASS"
+else
+  record_result FAIL "L3:Wayland" "GNOME Shell キオスクモード JSON" "cleangate-kiosk.desktop またはモード JSON 不適合"
+fi
+
+panel_tool_bad=()
+for bin in /usr/lib/mozc/mozc_tool /usr/bin/gkbd-keyboard-display; do
+  if [ -f "$bin" ]; then
+    st_bin="$(stat -c '%U:%G %a' "$bin" 2>/dev/null || echo 'unknown')"
+    if [ "$st_bin" != "root:sudo 750" ]; then
+      panel_tool_bad+=("${bin}(${st_bin})")
+    fi
+  fi
+done
+if [ "${#panel_tool_bad[@]}" -eq 0 ]; then
+  record_result PASS "L3:Wayland" "パネル付随 GUI ツール実行制限" "mozc_tool / gkbd-keyboard-display は root:sudo 750 (cleangate 実行不可) または未存在"
+else
+  record_result FAIL "L3:Wayland" "パネル付随 GUI ツール実行制限" "実行制限不適合: ${panel_tool_bad[*]}"
 fi
 
 if [ -f /usr/local/libexec/cleangate-kiosk/session.sh ] && \
    [ "$(stat -c '%U:%G %a' /usr/local/libexec/cleangate-kiosk/session.sh)" = "root:root 755" ] && \
-   [ -f /etc/systemd/user/org.gnome.Kiosk.Script.service.d/override.conf ] && \
-   grep -q '^ExecStart=/usr/local/libexec/cleangate-kiosk/session.sh$' /etc/systemd/user/org.gnome.Kiosk.Script.service.d/override.conf; then
+   [ -f /usr/local/libexec/cleangate-kiosk/start-session.sh ] && \
+   [ "$(stat -c '%U:%G %a' /usr/local/libexec/cleangate-kiosk/start-session.sh)" = "root:root 755" ] && \
+   [ -f /etc/systemd/user/gnome-session@cleangate-kiosk.target.d/session.conf ] && \
+   grep -q '^Requires=org.gnome.Shell@cleangate-kiosk.service$' /etc/systemd/user/gnome-session@cleangate-kiosk.target.d/session.conf && \
+   [ -f /etc/systemd/user/org.gnome.Shell@cleangate-kiosk.service.d/dconf.conf ] && \
+   grep -q '^Environment=DCONF_PROFILE=cleangate-kiosk$' /etc/systemd/user/org.gnome.Shell@cleangate-kiosk.service.d/dconf.conf && \
+   [ -f /etc/systemd/user/cleangate-kiosk-app.service ] && \
+   grep -q '^ExecStart=/usr/local/libexec/cleangate-kiosk/session.sh$' /etc/systemd/user/cleangate-kiosk-app.service; then
   if [ ! -e /home/cleangate/.config/systemd/user/org.gnome.Kiosk.Script.service ] && \
-     [ ! -e /home/cleangate/.config/systemd/user/org.gnome.Kiosk.Script.service.d ]; then
-    record_result PASS "L3:Wayland" "キオスクセッション改ざん保護" "systemd user drop-in + session.sh (root:root 755)・ユーザー上書きなし"
+     [ ! -e /home/cleangate/.config/systemd/user/org.gnome.Kiosk.Script.service.d ] && \
+     [ ! -e /home/cleangate/.config/systemd/user/cleangate-kiosk-app.service ] && \
+     [ ! -e /home/cleangate/.config/systemd/user/cleangate-kiosk-app.service.d ] && \
+     [ ! -e /home/cleangate/.config/systemd/user/org.gnome.Shell@.service ] && \
+     [ ! -e /home/cleangate/.config/systemd/user/org.gnome.Shell@.service.d ] && \
+     [ ! -e /home/cleangate/.config/systemd/user/org.gnome.Shell@cleangate-kiosk.service ] && \
+     [ ! -e /home/cleangate/.config/systemd/user/org.gnome.Shell@cleangate-kiosk.service.d ] && \
+     [ ! -e /home/cleangate/.config/systemd/user/gnome-session@.target ] && \
+     [ ! -e /home/cleangate/.config/systemd/user/gnome-session@.target.d ] && \
+     [ ! -e /home/cleangate/.config/systemd/user/gnome-session@cleangate-kiosk.target ] && \
+     [ ! -e /home/cleangate/.config/systemd/user/gnome-session@cleangate-kiosk.target.d ]; then
+    record_result PASS "L3:Wayland" "キオスクセッション改ざん保護" "systemd user unit + drop-in + start-session.sh + session.sh (root:root 755)・ユーザー上書きなし"
   else
     record_result FAIL "L3:Wayland" "キオスクセッション改ざん保護" "/home/cleangate/.config/systemd/user に不正な上書きユニットを検出"
   fi
 else
-  record_result FAIL "L3:Wayland" "キオスクセッション改ざん保護" "org.gnome.Kiosk.Script.service drop-in または session.sh 未配置"
+  record_result FAIL "L3:Wayland" "キオスクセッション改ざん保護" "cleangate-kiosk systemd ユニットまたは起動スクリプト未配置"
+fi
+
+if [ -f /etc/dconf/profile/cleangate-kiosk ] && \
+   [ -f /etc/dconf/db/cleangate-kiosk ] && \
+   [ -f /etc/dconf/db/cleangate-kiosk.d/locks/10-cleangate-kiosk-lockdown ] && \
+   [ -f /etc/systemd/user-environment-generators/90-cleangate-kiosk-dconf.sh ] && \
+   [ "$(stat -c '%U:%G %a' /etc/systemd/user-environment-generators/90-cleangate-kiosk-dconf.sh)" = "root:root 755" ]; then
+  record_result PASS "L3:Wayland" "cleangate 専用 dconf ロックダウン" "profile + コンパイル済 DB + locks + user-environment-generator (root:root 755) 配置済"
+else
+  record_result FAIL "L3:Wayland" "cleangate 専用 dconf ロックダウン" "専用 dconf プロファイル・コンパイル済 DB・ロック・環境注入スクリプト未配置"
 fi
 
 if [ -r /etc/gdm3/custom.conf ] && grep -q '^AutomaticLoginEnable=true$' /etc/gdm3/custom.conf && grep -q '^AutomaticLogin=cleangate$' /etc/gdm3/custom.conf; then

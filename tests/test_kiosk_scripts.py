@@ -205,12 +205,39 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert 'findmnt -R "$MOUNT_BASE"' not in usb_sh
     assert "index($1, base) == 1" in usb_sh
 
-    # setup-gnome-kiosk.sh: GNOME 50 公式セッション + drop-in + Keyring抑止 + Wayland/GTK3 IME + mozc-jp単独固定
+    # setup-gnome-kiosk.sh: ロックダウン済み GNOME Shell 50 (cleangate-kiosk) + 専用 dconf ロック + Wayland/GTK3 IME
     gnome_sh = (KIOSK_DIR / "setup-gnome-kiosk.sh").read_text(encoding="utf-8")
-    assert 'KIOSK_SESSION="gnome-kiosk-script-wayland"' in gnome_sh
+    assert 'KIOSK_SESSION="cleangate-kiosk"' in gnome_sh
     assert "/usr/local/libexec/cleangate-kiosk" in gnome_sh
-    assert "/etc/systemd/user/org.gnome.Kiosk.Script.service.d" in gnome_sh
+    assert "/usr/share/wayland-sessions/cleangate-kiosk.desktop" in gnome_sh or 'KIOSK_DESKTOP_FILE="$WAYLAND_SESSIONS_DIR/cleangate-kiosk.desktop"' in gnome_sh
+    assert 'KIOSK_MODE_FILE="$GNOME_MODES_DIR/cleangate-kiosk.json"' in gnome_sh
+    assert 'KIOSK_TARGET_DROPIN_DIR="$SYSTEMD_USER_DIR/gnome-session@cleangate-kiosk.target.d"' in gnome_sh
+    assert 'KIOSK_SHELL_DROPIN_DIR="$SYSTEMD_USER_DIR/org.gnome.Shell@cleangate-kiosk.service.d"' in gnome_sh
+    assert 'KIOSK_APP_UNIT="$SYSTEMD_USER_DIR/cleangate-kiosk-app.service"' in gnome_sh
+    assert 'DCONF_ENV_GEN="$USER_ENV_GEN_DIR/90-cleangate-kiosk-dconf.sh"' in gnome_sh
+    assert 'KIOSK_DCONF_PROFILE="/etc/dconf/profile/cleangate-kiosk"' in gnome_sh
+    assert "Requires=org.gnome.Shell@cleangate-kiosk.service" in gnome_sh
+    assert "Environment=DCONF_PROFILE=cleangate-kiosk" in gnome_sh
+    assert "Wants=cleangate-kiosk-app.service" in gnome_sh
+    assert "After=gnome-session-initialized.target" in gnome_sh
+    assert "ConditionUser=${KIOSK_USER}" in gnome_sh
+    assert "ConditionPathExists=!${MAINT_MARKER}" in gnome_sh
     assert "ExecStart=${SESSION_SCRIPT}" in gnome_sh
+    assert "Restart=on-failure" in gnome_sh
+    assert 'export DCONF_PROFILE="cleangate-kiosk"' in gnome_sh
+    assert "systemctl --user set-environment DCONF_PROFILE=cleangate-kiosk" in gnome_sh
+    assert "dbus-update-activation-environment --systemd DCONF_PROFILE=cleangate-kiosk" in gnome_sh
+    assert "exec /usr/bin/gnome-session --session=cleangate-kiosk" in gnome_sh
+    assert "DesktopNames=cleangate-kiosk;GNOME" in gnome_sh
+    assert 'if [ "\\$(/usr/bin/id -un 2>/dev/null || true)" = "${KIOSK_USER}" ]; then' in gnome_sh
+    assert 'TMP_FILES[@]+"${TMP_FILES[@]}"' in gnome_sh
+    assert "restrict_panel_helper_tools" in gnome_sh
+    assert "restore_panel_helper_tools" in gnome_sh
+    assert "/usr/lib/mozc/mozc_tool" in gnome_sh
+    assert "/usr/bin/gkbd-keyboard-display" in gnome_sh
+    assert "org.gnome.Shell@.service" in gnome_sh
+    assert "gnome-session@.target" in gnome_sh
+    assert "LEGACY_KIOSK_OVERRIDE" in gnome_sh
     assert "gnome-kiosk -- " not in gnome_sh
     assert "systemctl restart display-manager.service" in gnome_sh
     assert "--app=" not in gnome_sh
@@ -225,10 +252,85 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert '[ "$(ibus engine 2>/dev/null || true)" = "mozc-jp" ]' in gnome_sh
     assert "org.gnome.desktop.input-sources" in gnome_sh
     assert "configure_kiosk_input_sources" in gnome_sh
+    assert "install_kiosk_dconf_lockdown" in gnome_sh
     assert "\\x27" not in gnome_sh
-    # 埋め込み session.sh 本体と configure_kiosk_input_sources 内の bash ヒアドキュメントも構文検証
+
+    # 埋め込み cleangate-kiosk.json の構造・ロックダウン不変条件を実パース検証
+    m_mode = re.search(r'cat > "\$tmp_mode" <<\'EOF\'\n(\{.*?\})\nEOF\b', gnome_sh, flags=re.DOTALL)
+    assert m_mode is not None
+    mode_cfg = json.loads(m_mode.group(1))
+    assert mode_cfg["parentMode"] == "user"
+    assert mode_cfg["hasOverview"] is False
+    assert mode_cfg["hasRunDialog"] is False
+    assert mode_cfg["hasWorkspaces"] is False
+    assert mode_cfg["hasNotifications"] is False
+    assert mode_cfg["hasWmMenus"] is False
+    assert mode_cfg["allowExtensions"] is False
+    assert mode_cfg["allowSettings"] is False
+    assert mode_cfg["allowScreencast"] is False
+    assert mode_cfg["showWelcomeDialog"] is False
+    assert mode_cfg["enabledExtensions"] == []
+    assert mode_cfg["components"] == []
+    assert mode_cfg["panel"] == {"left": [], "center": [], "right": ["keyboard"]}
+
+    # cleangate 専用 dconf 設定とロック一覧の 1 対 1 完全一致を検証（抜け漏れ防止）
+    m_dconf_cfg = re.search(r'cat > "\$tmp_cfg" <<\'EOF\'\n(.*?)\nEOF\b', gnome_sh, flags=re.DOTALL)
+    m_dconf_lock = re.search(r'cat > "\$tmp_lock" <<\'EOF\'\n(.*?)\nEOF\b', gnome_sh, flags=re.DOTALL)
+    assert m_dconf_cfg is not None and m_dconf_lock is not None
+    cfg_keys: set[str] = set()
+    cur_section = ""
+    for raw_ln in m_dconf_cfg.group(1).splitlines():
+        s = raw_ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            cur_section = s[1:-1]
+            continue
+        if "=" in s and cur_section:
+            k = s.split("=", 1)[0].strip()
+            cfg_keys.add(f"/{cur_section}/{k}")
+    lock_keys = {ln.strip() for ln in m_dconf_lock.group(1).splitlines() if ln.strip()}
+    assert cfg_keys == lock_keys, f"dconf cfg/locks mismatch: {cfg_keys ^ lock_keys}"
+    for req_lock in (
+        "/org/gnome/desktop/lockdown/disable-command-line",
+        "/org/gnome/desktop/lockdown/disable-log-out",
+        "/org/gnome/desktop/lockdown/disable-user-switching",
+        "/org/gnome/desktop/lockdown/disable-lock-screen",
+        "/org/gnome/desktop/interface/enable-hot-corners",
+        "/org/gnome/desktop/notifications/show-banners",
+        "/org/gnome/desktop/media-handling/automount",
+        "/org/gnome/desktop/media-handling/automount-open",
+        "/org/gnome/desktop/media-handling/autorun-never",
+        "/org/gnome/shell/disable-user-extensions",
+        "/org/gnome/shell/enabled-extensions",
+        "/org/gnome/shell/development-tools",
+        "/org/gnome/settings-daemon/plugins/media-keys/terminal",
+        "/org/gnome/settings-daemon/plugins/media-keys/terminal-static",
+        "/org/gnome/settings-daemon/plugins/media-keys/logout",
+        "/org/gnome/settings-daemon/plugins/media-keys/logout-static",
+        "/org/gnome/settings-daemon/plugins/media-keys/screensaver",
+        "/org/gnome/settings-daemon/plugins/media-keys/screensaver-static",
+        "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings",
+        "/org/gnome/desktop/wm/keybindings/close",
+        "/org/gnome/desktop/wm/keybindings/activate-window-menu",
+        "/org/gnome/desktop/wm/keybindings/begin-move",
+        "/org/gnome/desktop/wm/keybindings/begin-resize",
+        "/org/gnome/desktop/wm/preferences/num-workspaces",
+        "/org/gnome/mutter/edge-tiling",
+        "/org/gnome/mutter/dynamic-workspaces",
+        "/org/gnome/mutter/keybindings/toggle-tiled-left",
+        "/org/gnome/mutter/keybindings/toggle-tiled-right",
+        "/org/gnome/desktop/input-sources/sources",
+        "/org/gnome/desktop/input-sources/per-window",
+    ):
+        assert req_lock in lock_keys, f"Missing required kiosk dconf lock: {req_lock}"
+    # mru-sources は GNOME Shell 実行時更新のためロックしないこと
+    assert "/org/gnome/desktop/input-sources/mru-sources" not in lock_keys
+
+    # 埋め込み start-session.sh / session.sh / configure_kiosk_input_sources の構文検証
+    m_start = re.search(r'cat > "\$tmp_start" <<\'EOF\'\n(.*?)\nEOF\b', gnome_sh, flags=re.DOTALL)
     m_sess = re.search(r'cat > "\$tmp_sh" <<\'EOF\'\n(.*?)\nEOF\b', gnome_sh, flags=re.DOTALL)
-    assert m_sess is not None
+    assert m_start is not None and m_sess is not None
     session_body = m_sess.group(1)
     assert "unset GTK_IM_MODULE QT_IM_MODULE XMODIFIERS" in session_body
     # 読み取り待機ループ (for _i ... done) 内に書き込み (ibus engine mozc-jp) が入らないこと
@@ -239,7 +341,11 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert m_eos is not None
     bash_exe_check = _find_usable_bash()
     if bash_exe_check:
-        for label, snippet in (("session.sh", session_body), ("input_sources_eos", m_eos.group(1))):
+        for label, snippet in (
+            ("start-session.sh", m_start.group(1)),
+            ("session.sh", session_body),
+            ("input_sources_eos", m_eos.group(1)),
+        ):
             p_chk = subprocess.run(
                 [bash_exe_check, "-n"],
                 input=snippet,
@@ -252,7 +358,7 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
             assert p_chk.returncode == 0, f"bash -n failed for embedded {label}: {p_chk.stderr}"
     gnome_code_lines = [ln for ln in gnome_sh.splitlines() if not ln.lstrip().startswith("#")]
     assert not any("curl " in ln for ln in gnome_code_lines)
-    # gnome-kiosk 50 本体の ibus-daemon 強制置換・X11 Chrome 回帰・旧 text-input-v3 強制・xkb:jp 混在を禁止
+    # GNOME Shell 本体の ibus-daemon 強制置換・X11 Chrome 回帰・旧 text-input-v3 強制・xkb:jp 混在を禁止
     assert not any("ibus-daemon" in ln for ln in gnome_code_lines)
     assert not any("GTK_IM_MODULE=" in ln for ln in gnome_code_lines)
     assert not any("QT_IM_MODULE=" in ln for ln in gnome_code_lines)
@@ -312,11 +418,14 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert "sys.stdout.flush()" in usbg_cli_sh
     assert "sudo umount /run/cleangate-usb/" in usbg_cli_sh
 
-    # cleangate-install.sh: キオスク更新時に Chrome ポリシー・session.sh（自動ログイン状態維持）・USB 自動マウントを同期
+    # cleangate-install.sh: キオスク更新時に Chrome ポリシー・session.sh・auditd ルール・USB 自動マウントを失敗握り潰しなしで同期
     inst_sh = (PROJECT_ROOT / "cleangate-install.sh").read_text(encoding="utf-8")
     assert 'setup-chrome-policy.sh" enable' in inst_sh
     assert 'setup-gnome-kiosk.sh" enable --defer-autologin' in inst_sh
+    assert 'setup-os-hardening.sh" sync-audit' in inst_sh
     assert 'setup-usb-automount.sh" enable' in inst_sh
+    assert 'setup-gnome-kiosk.sh" enable >/dev/null 2>&1 || true' not in inst_sh
+    assert 'setup-gnome-kiosk.sh" enable --defer-autologin >/dev/null 2>&1 || true' not in inst_sh
 
     # app.py / workspace_views.py: 起動鍵 USB 抜去保管ポップアップと @st.dialog 排他制御・UI 規約遵守確認
     app_py = (PROJECT_ROOT / "app.py").read_text(encoding="utf-8")
@@ -349,17 +458,31 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert "systemctl is-active cleangate-app.service" in clean_sh
     assert "legacy-home-DATA-" in clean_sh
 
-    # setup-os-hardening.sh: @as [] 使用、reload のみ（restart 禁止）、親ディレクトリ auditd 監視
+    # setup-os-hardening.sh: @as [] 使用、reload のみ（restart 禁止）、親ディレクトリ auditd 監視（cg-admin 非汚染）
     hard_sh = (KIOSK_DIR / "setup-os-hardening.sh").read_text(encoding="utf-8")
     assert "switch-to-session-1=@as []" in hard_sh
     assert "reload-or-restart systemd-logind" not in hard_sh
     assert "-w /etc/usbguard/ -p wa" in hard_sh
+    assert "-w /etc/dconf/ -p wa" in hard_sh
+    assert "-w /usr/share/gnome-shell/modes/ -p wa" in hard_sh
+    assert "disable-command-line=true" not in hard_sh  # 共通 local.d に置くと cg-admin の保守端末が潰れるため専用 dconf のみ
+    assert "sync-audit)" in hard_sh
 
-    # setup-kiosk-services.sh / audit-kiosk.sh / setup-usbguard.sh: curl 非依存・冪等性・LC_ALL=C
+    # setup-kiosk-services.sh / audit-kiosk.sh / setup-usbguard.sh / setup-kiosk-all.sh: curl 非依存・冪等性・LC_ALL=C・L3 新監査
     svc_sh = (KIOSK_DIR / "setup-kiosk-services.sh").read_text(encoding="utf-8")
     audit_sh = (KIOSK_DIR / "audit-kiosk.sh").read_text(encoding="utf-8")
     assert "systemctl stop cleangate-app.service cleangate-privd.service" in svc_sh
     assert "systemctl restart cleangate-app.service" in svc_sh
+    assert "Session=cleangate-kiosk" in audit_sh
+    assert "/usr/share/gnome-shell/modes/cleangate-kiosk.json" in audit_sh
+    assert "/etc/dconf/profile/cleangate-kiosk" in audit_sh
+    assert "[ -f /etc/dconf/db/cleangate-kiosk ]" in audit_sh
+    assert "/etc/systemd/user/org.gnome.Shell@cleangate-kiosk.service.d/dconf.conf" in audit_sh
+    assert "/home/cleangate/.config/systemd/user/org.gnome.Shell@.service" in audit_sh
+    assert "/home/cleangate/.config/systemd/user/gnome-session@.target" in audit_sh
+    assert "/usr/lib/mozc/mozc_tool" in audit_sh
+    assert "/etc/systemd/user-environment-generators/90-cleangate-kiosk-dconf.sh" in audit_sh
+    assert "/usr/lib/systemd/user/org.gnome.Shell@.service" in all_sh
     usbg_setup_sh = (KIOSK_DIR / "setup-usbguard.sh").read_text(encoding="utf-8")
     assert "udevadm settle --timeout=10" in usbg_setup_sh
     assert not any("curl " in ln for ln in svc_sh.splitlines() if not ln.lstrip().startswith("#"))
@@ -546,9 +669,9 @@ def test_embedded_python_logic_venv_grub_usbguard_and_gnome(tmp_path: Path) -> N
     acct_svc_code = _extract_python_heredoc(gnome_text, "set_accounts_service_session")
     as_file = tmp_path / "cleangate"
     as_file.write_text("[User]\nSession=ubuntu\nXSession=ubuntu\nSystemAccount=false\n", encoding="utf-8")
-    subprocess.run([sys.executable, "-c", acct_svc_code, str(as_file), "gnome-kiosk-script-wayland"], check=True)
+    subprocess.run([sys.executable, "-c", acct_svc_code, str(as_file), "cleangate-kiosk"], check=True)
     as_out = as_file.read_text(encoding="utf-8")
-    assert "Session=gnome-kiosk-script-wayland\n" in as_out
+    assert "Session=cleangate-kiosk\n" in as_out
     assert "SessionType=wayland\n" in as_out
     assert "XSession=" not in as_out
     assert "Session=ubuntu" not in as_out
