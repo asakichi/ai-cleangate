@@ -378,13 +378,19 @@ function Invoke-BundleMain {
     }
 
     Write-Host ""
-    Write-Host "次の手順:" -ForegroundColor Cyan
-    Write-Host "  1. Windows 側で USB を「安全な取り外し」で抜く"
-    Write-Host "  2. Ubuntu 評価機へ挿し、端末で以下を実行:"
-    Write-Host "     【通常の更新】"
-    Write-Host "       bash ~/ai-cleangate/cleangate-install.sh"
-    Write-Host "     【初回導入／旧 git bundle 方式からの初回移行】"
-    Write-Host "       bash /run/media/`$USER/<USB名>/UPDATE/cleangate-install.sh"
+    Write-Host "次の手順（キオスク評価機・本番機での更新）:" -ForegroundColor Cyan
+    Write-Host "  1. Windows 側でシステム更新用 USB を「安全な取り外し」で抜く"
+    Write-Host "  2. 評価機へ保守管理者 (cg-admin) でログインし、システム更新用 USB を挿して端末で以下を実行:"
+    Write-Host "     【システム更新用 USB のマウント → インストール → 安全アンマウント】"
+    Write-Host "       sudo cleangate-sysusb mount"
+    Write-Host "       sudo bash /opt/ai-cleangate/cleangate-install.sh"
+    Write-Host "       cd ~ && sudo cleangate-sysusb umount"
+    Write-Host "  3. 完了表示を確認してシステム更新用 USB を抜き、正鍵 USB へ差し替える"
+    Write-Host "  4. キオスク自動ログインを復元して再起動する:"
+    Write-Host "       sudo cleangate-exit-maintenance"
+    Write-Host "       sudo reboot"
+    Write-Host "  ※初回導入・旧環境（cleangate-sysusb 未導入時）は USB 側インストーラを実行:"
+    Write-Host "       sudo bash /run/cleangate-usb/<USB名>/UPDATE/cleangate-install.sh"
     $script:ExitCode = 0
 }
 

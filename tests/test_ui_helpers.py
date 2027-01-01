@@ -460,6 +460,12 @@ def test_powershell_scripts_dual_compatible_5x_and_7x() -> None:
     assert "[System.Globalization.CultureInfo]::InvariantCulture" in text
     assert "function Wait-ExitEnter" in text
     assert 'Read-Host "終了するには Enter キーを押してください"' in text
+    # 最新のキオスク評価機インストール手順（cg-admin 運用）が案内されていること
+    assert "sudo cleangate-sysusb mount" in text
+    assert "sudo bash /opt/ai-cleangate/cleangate-install.sh" in text
+    assert "cd ~ && sudo cleangate-sysusb umount" in text
+    assert "sudo cleangate-exit-maintenance" in text
+    assert "sudo reboot" in text
 
     # 3. ランチャー bat が pwsh (7.x) と powershell (5.1) の両方をサポートしていること
     if bundle_bat.is_file():
