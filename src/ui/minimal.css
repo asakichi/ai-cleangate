@@ -107,11 +107,11 @@ footer {
 .block-container {
     padding-top: var(--cg-space-6) !important;
     padding-bottom: 44px !important;
-    max-width: 840px !important;
+    max-width: 880px !important;
     margin-left: auto !important;
     margin-right: auto !important;
 }
-/* 確認画面（2ペイン構成）表示時のみ横幅を広げ、他画面の中央840px幅は維持 */
+/* 確認画面（2ペイン構成）表示時のみ横幅を広げ、他画面の中央880px幅は維持 */
 .block-container:has(.cg-review-workspace) {
     max-width: 1360px !important;
 }
@@ -520,6 +520,9 @@ html, body, [class*="css"] {
     display: flex;
     align-items: center;
     min-height: 38px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
 }
 .cg-role-tag {
     display: inline-block;

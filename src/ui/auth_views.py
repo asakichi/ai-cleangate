@@ -30,6 +30,83 @@ from src.ui.session import logout_and_lock, rerun_app, reset_runtime_after_bcp_r
 from src.ui_components import render_auth_hero, render_pending_owner_guard_card
 
 
+def _handle_initial_admin_submit(auth_store: AuthStore, logger: AuditLogger) -> None:
+    """初回管理者登録フォーム送信時の 1 パス登録コールバック（二重描画・ちらつきを防止）."""
+    norm_id = normalize_id_input(str(st.session_state.get("init_setup_admin_id") or ""))
+    admin_name = str(st.session_state.get("init_setup_admin_name") or "")
+    norm_pin1 = normalize_pin_input(str(st.session_state.get("init_setup_pin1") or ""))
+    norm_pin2 = normalize_pin_input(str(st.session_state.get("init_setup_pin2") or ""))
+    st.session_state["init_setup_pin1"] = ""
+    st.session_state["init_setup_pin2"] = ""
+
+    if norm_pin1 != norm_pin2:
+        st.session_state["initial_setup_error_msg"] = "確認用 PIN が一致しません。"
+        return
+    try:
+        admin = auth_store.create_initial_admin(norm_id, admin_name, norm_pin1)
+        logger.log_event(
+            action="USER_ADD",
+            status="INFO",
+            note=f"target_id={admin.operator_id}; role=admin; initial_setup=1",
+            operator_id=admin.operator_id,
+            operator_name=admin.display_name,
+            operator_role=admin.role,
+        )
+        logger.log_event(
+            action="LOGIN_OK",
+            status="PASS",
+            note="initial_setup",
+            operator_id=admin.operator_id,
+            operator_name=admin.display_name,
+            operator_role=admin.role,
+        )
+        st.session_state["auth_user"] = admin
+        st.session_state["last_activity_ts"] = time.time()
+        st.session_state.pop("initial_setup_error_msg", None)
+        st.session_state.pop("init_setup_admin_id", None)
+        st.session_state.pop("init_setup_admin_name", None)
+    except ValueError as exc:
+        st.session_state["initial_setup_error_msg"] = str(exc)
+
+
+def _handle_login_submit(auth_store: AuthStore, logger: AuditLogger) -> None:
+    """ログインフォーム送信時の 1 パス認証コールバック（ログイン成功時にログイン画面を再描画しない）."""
+    selected_id = str(st.session_state.get("login_user_id") or "")
+    pin_raw = str(st.session_state.get("login_pin_input") or "")
+    st.session_state["login_pin_input"] = ""
+
+    res = auth_store.authenticate(selected_id, normalize_pin_input(pin_raw))
+    if res.ok and res.user is not None:
+        logger.log_event(
+            action="LOGIN_OK",
+            status="PASS",
+            note="",
+            **operator_kwargs(res.user),
+        )
+        st.session_state["auth_user"] = res.user
+        st.session_state["last_activity_ts"] = time.time()
+        st.session_state["preselected_login_user_id"] = None
+        st.session_state.pop("login_error_msg", None)
+        st.session_state.pop("auth_notice", None)
+        st.session_state.pop("login_user_id", None)
+    else:
+        target_user = auth_store.get_user(selected_id)
+        fail_status = "BLOCKED" if res.locked_remaining_seconds > 0 else "WARN"
+        note_parts = [f"target_id={selected_id}"]
+        if res.locked_remaining_seconds > 0:
+            note_parts.append(f"locked_sec={res.locked_remaining_seconds}")
+        logger.log_event(
+            action="LOGIN_FAIL",
+            status=fail_status,
+            note="; ".join(note_parts),
+            operator_id=selected_id,
+            operator_name=target_user.display_name if target_user else selected_id,
+            operator_role=target_user.role if target_user else "unknown",
+        )
+        st.session_state["preselected_login_user_id"] = selected_id
+        st.session_state["login_error_msg"] = res.error
+
+
 def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
     with st.container(border=True):
         st.markdown(
@@ -42,49 +119,45 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
         tab_new, tab_restore = st.tabs(["新規に管理者を登録", "📦 バックアップから復元（代替機・移行）"])
 
         with tab_new:
-            with st.form("initial_admin_setup_form"):
-                admin_id = st.text_input("管理者 ID（半角英数字・必須）", placeholder="例：admin01")
-                admin_name = st.text_input("管理者氏名（必須）", placeholder="例：管理 太郎")
+            with st.form("initial_admin_setup_form", clear_on_submit=False):
+                st.text_input(
+                    "管理者 ID（半角英数字・必須）",
+                    placeholder="例：admin01",
+                    key="init_setup_admin_id",
+                )
+                st.text_input(
+                    "管理者氏名（必須）",
+                    placeholder="例：管理 太郎",
+                    key="init_setup_admin_name",
+                )
                 c1, c2 = st.columns(2)
                 with c1:
-                    pin1 = st.text_input("初期 PIN（4〜6桁数字・必須）", type="password", max_chars=6, autocomplete="off")
+                    st.text_input(
+                        "初期 PIN（4〜6桁数字・必須）",
+                        type="password",
+                        max_chars=6,
+                        autocomplete="off",
+                        key="init_setup_pin1",
+                    )
                 with c2:
-                    pin2 = st.text_input("初期 PIN（確認・必須）", type="password", max_chars=6, autocomplete="off")
-                submitted = st.form_submit_button(
+                    st.text_input(
+                        "初期 PIN（確認・必須）",
+                        type="password",
+                        max_chars=6,
+                        autocomplete="off",
+                        key="init_setup_pin2",
+                    )
+                st.form_submit_button(
                     "管理者を登録して開始する",
                     type="primary",
+                    on_click=_handle_initial_admin_submit,
+                    args=(auth_store, logger),
                 )
 
-            if submitted:
-                norm_id = normalize_id_input(admin_id)
-                norm_pin1 = normalize_pin_input(pin1)
-                norm_pin2 = normalize_pin_input(pin2)
-                if norm_pin1 != norm_pin2:
-                    st.error("確認用 PIN が一致しません。")
-                else:
-                    try:
-                        admin = auth_store.create_initial_admin(norm_id, admin_name, norm_pin1)
-                        logger.log_event(
-                            action="USER_ADD",
-                            status="INFO",
-                            note=f"target_id={admin.operator_id}; role=admin; initial_setup=1",
-                            operator_id=admin.operator_id,
-                            operator_name=admin.display_name,
-                            operator_role=admin.role,
-                        )
-                        logger.log_event(
-                            action="LOGIN_OK",
-                            status="PASS",
-                            note="initial_setup",
-                            operator_id=admin.operator_id,
-                            operator_name=admin.display_name,
-                            operator_role=admin.role,
-                        )
-                        st.session_state["auth_user"] = admin
-                        st.session_state["last_activity_ts"] = time.time()
-                        st.rerun()
-                    except ValueError as exc:
-                        st.error(str(exc))
+            init_err_slot = st.empty()
+            init_err = st.session_state.pop("initial_setup_error_msg", "")
+            if init_err:
+                init_err_slot.error(init_err)
 
         with tab_restore:
             st.caption(
@@ -182,67 +255,57 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
 
 def render_login_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
     notice = st.session_state.pop("auth_notice", None)
+    login_err = st.session_state.pop("login_error_msg", "")
     active_users = auth_store.list_active_users()
     lock_rem = auth_store.get_terminal_lock_remaining()
 
     _, col_login, _ = st.columns([1.3, 2.4, 1.3])
     with col_login:
+        # 一時メッセージの有無でログインカードの DOM インデックスが前後しないよう固定スロットを確保
+        notice_slot = st.empty()
         if notice:
-            st.info(notice)
+            notice_slot.info(notice)
 
         with st.container(border=True):
             st.markdown(
                 render_auth_hero("ユーザーログイン"),
                 unsafe_allow_html=True,
             )
+            lock_slot = st.empty()
             if lock_rem > 0:
-                st.error(f"認証に連続して失敗したため、一時的にロックされています（残り約 {lock_rem} 秒）。")
+                lock_slot.error(f"認証に連続して失敗したため、一時的にロックされています（残り約 {lock_rem} 秒）。")
 
             user_map = {u.operator_id: u for u in active_users}
             options = [u.operator_id for u in active_users]
             preselected_id = st.session_state.get("preselected_login_user_id")
-            default_idx = options.index(preselected_id) if preselected_id in options else 0
+            if options and st.session_state.get("login_user_id") not in options:
+                st.session_state["login_user_id"] = preselected_id if preselected_id in options else options[0]
 
-            with st.form("operator_login_form", clear_on_submit=True):
-                selected_id = st.selectbox(
+            with st.form("operator_login_form", clear_on_submit=False):
+                st.selectbox(
                     "ユーザー",
                     options=options,
-                    index=default_idx,
                     format_func=lambda oid: f"{user_map[oid].display_name}（{oid} / {user_map[oid].role_label}）",
+                    key="login_user_id",
                 )
-                pin_input = st.text_input("PIN（4〜6桁数字）", type="password", max_chars=6, autocomplete="off")
+                st.text_input(
+                    "PIN（4〜6桁数字）",
+                    type="password",
+                    max_chars=6,
+                    autocomplete="off",
+                    key="login_pin_input",
+                )
                 with st.container(**container_align_kwargs(horizontal_alignment="center")):
-                    submitted = st.form_submit_button("ログイン", type="primary")
+                    st.form_submit_button(
+                        "ログイン",
+                        type="primary",
+                        on_click=_handle_login_submit,
+                        args=(auth_store, logger),
+                    )
 
-            if submitted:
-                res = auth_store.authenticate(selected_id, normalize_pin_input(pin_input))
-                if res.ok and res.user is not None:
-                    logger.log_event(
-                        action="LOGIN_OK",
-                        status="PASS",
-                        note="",
-                        **operator_kwargs(res.user),
-                    )
-                    st.session_state["auth_user"] = res.user
-                    st.session_state["last_activity_ts"] = time.time()
-                    st.session_state["preselected_login_user_id"] = None
-                    st.rerun()
-                else:
-                    target_user = auth_store.get_user(selected_id)
-                    fail_status = "BLOCKED" if res.locked_remaining_seconds > 0 else "WARN"
-                    note_parts = [f"target_id={selected_id}"]
-                    if res.locked_remaining_seconds > 0:
-                        note_parts.append(f"locked_sec={res.locked_remaining_seconds}")
-                    logger.log_event(
-                        action="LOGIN_FAIL",
-                        status=fail_status,
-                        note="; ".join(note_parts),
-                        operator_id=selected_id,
-                        operator_name=target_user.display_name if target_user else selected_id,
-                        operator_role=target_user.role if target_user else "unknown",
-                    )
-                    st.session_state["preselected_login_user_id"] = selected_id
-                    st.error(res.error)
+            err_slot = st.empty()
+            if login_err:
+                err_slot.error(login_err)
 
 
 def render_other_pending_guard_screen(

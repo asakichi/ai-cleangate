@@ -293,7 +293,7 @@ def render_detail_pane(
         st.markdown(
             '<div class="cg-confirm-box">'
             "<strong>⚠️ このファイルを隔離して作業一覧から外しますか？</strong><br>"
-            "隔離したファイルは USB の通常出力には含まれません（あとで「⚙️ 設定」から確認・書き出しできます）。"
+            "隔離したファイルは USB の通常出力には含まれません（あとで「⚙️ 管理・保守」の「動作設定・隔離」タブから確認・書き出しできます）。"
             "</div>",
             unsafe_allow_html=True,
         )

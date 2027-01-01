@@ -31,10 +31,12 @@ from src.ui.session import (
     get_logger,
     idle_lock_watcher,
     init_session_defaults,
+    is_anonymizer_warmed,
+    mark_anonymizer_warmed,
     run_daily_audit_maintenance,
     validate_active_session,
 )
-from src.ui.settings_dialog import show_settings_dialog
+from src.ui.settings_dialog import show_admin_dialog, show_dictionary_dialog
 from src.ui.workspace_views import (
     render_bootkey_reminder_bar,
     render_clock_blocked_screen,
@@ -63,7 +65,11 @@ def main() -> None:
     ensure_data_dirs()
     init_session_defaults()
 
-    with st.spinner("アプリを準備しています…（初回起動は十数秒かかることがあります）"):
+    if not is_anonymizer_warmed():
+        with st.spinner("アプリを準備しています…（初回起動は十数秒かかることがあります）"):
+            anonymizer = get_anonymizer()
+        mark_anonymizer_warmed()
+    else:
         anonymizer = get_anonymizer()
     run_daily_audit_maintenance(datetime.now(JST).date().isoformat())
     logger = get_logger()
@@ -81,8 +87,10 @@ def main() -> None:
     power_dialog_opened = render_top_bar(net_status, current_user, logger, auth_store)
 
     bootkey_status = request_bootkey_status()
+    # 上部通知帯の有無で後続メイン画面（ログインカード等）の DOM インデックスが前後しないよう固定スロットを確保
+    bootkey_flash_slot = st.empty()
     if st.session_state.pop("bootkey_removed_flash", False):
-        st.success("✅ 起動鍵 USB の取り外しを確認しました。安全な場所へ保管してください。")
+        bootkey_flash_slot.success("✅ 起動鍵 USB の取り外しを確認しました。安全な場所へ保管してください。")
     if not bootkey_status.inserted:
         st.session_state["bootkey_still_inserted_warn"] = False
         st.session_state["bootkey_reminder_dismissed"] = False
@@ -90,8 +98,10 @@ def main() -> None:
     bootkey_dialog_open = bool(
         bootkey_status.inserted and not st.session_state.get("bootkey_reminder_dismissed")
     )
+    bootkey_bar_slot = st.empty()
     if bootkey_status.inserted and st.session_state.get("bootkey_reminder_dismissed"):
-        render_bootkey_reminder_bar(bootkey_status)
+        with bootkey_bar_slot.container():
+            render_bootkey_reminder_bar(bootkey_status)
     if not power_dialog_opened and bootkey_dialog_open:
         show_bootkey_reminder_dialog(bootkey_status)
     priority_dialog_open = power_dialog_opened or bootkey_dialog_open
@@ -100,8 +110,9 @@ def main() -> None:
         record_anomaly=True,
         **(operator_kwargs(current_user) if current_user is not None else {}),
     )
+    clock_banner_slot = st.empty()
     if not clock_status.ok:
-        st.markdown(
+        clock_banner_slot.markdown(
             render_clock_anomaly_banner(
                 anomaly_kind=clock_status.anomaly_kind,
                 message=clock_status.message,
@@ -113,43 +124,50 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
+    main_body_slot = st.empty()
+
     # 3. 初回セットアップ / 入口認証ゲート（時刻異常時も管理者ログイン・校正のため許可）
     if not auth_store.has_any_active_admin():
-        render_initial_setup_screen(auth_store, logger)
+        with main_body_slot.container():
+            render_initial_setup_screen(auth_store, logger)
         if not priority_dialog_open and st.session_state.get("show_help"):
             show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
     if current_user is None:
-        render_login_screen(auth_store, logger)
+        with main_body_slot.container():
+            render_login_screen(auth_store, logger)
         if not priority_dialog_open and st.session_state.get("show_help"):
             show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
 
-    idle_lock_watcher(app_settings.idle_timeout_minutes)
-
     # 3.5 時刻異常検知中は匿名化・承認・保存処理を一時ブロック
     if not clock_status.ok:
-        render_clock_blocked_screen(current_user)
-        if not priority_dialog_open and st.session_state.get("show_settings"):
-            show_settings_dialog(
-                anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
-            )
-        elif not priority_dialog_open and st.session_state.get("show_help"):
-            show_help_dialog()
+        with main_body_slot.container():
+            render_clock_blocked_screen(current_user)
+        idle_lock_watcher(app_settings.idle_timeout_minutes)
+        if not priority_dialog_open:
+            if st.session_state.get("show_admin_dialog") and current_user.is_admin:
+                show_admin_dialog(
+                    logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
+                )
+            elif st.session_state.get("show_dict_dialog"):
+                show_dictionary_dialog(
+                    anonymizer, logger, auth_store, clock_status, current_user
+                )
+            elif st.session_state.get("show_help"):
+                show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
-
-    # 3.6 30 日定期点検リマインド（管理者ログイン時）
-    if current_user.is_admin and clock_status.reminder_due:
-        render_clock_reminder_bar(clock_status)
 
     # 4. 前担当者の未保存作業チェック（別担当者ログイン時は破棄確認ガード）
     pending_items = list_pending_reviews()
     other_owner = find_other_pending_owner(current_user.operator_id) if pending_items else None
     if other_owner is not None:
-        render_other_pending_guard_screen(other_owner[0], other_owner[1], pending_items, logger, current_user)
+        with main_body_slot.container():
+            render_other_pending_guard_screen(other_owner[0], other_owner[1], pending_items, logger, current_user)
+        idle_lock_watcher(app_settings.idle_timeout_minutes)
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
 
@@ -166,25 +184,34 @@ def main() -> None:
                 return
         pending_items = list_pending_reviews()
 
-    if "ingest_errors" in st.session_state:
-        errs = st.session_state.pop("ingest_errors")
-        joined = " / ".join(html.escape(e) for e in errs)
-        st.markdown(f'<div class="cg-error-strip">⚠️ 読み込みできなかったファイル：{joined}</div>', unsafe_allow_html=True)
-
-    # 6. 状態別メイン画面ルーティング
+    # 6. 状態別メイン画面ルーティング（単一メインスロット内で描画し遷移時の残像を防止）
     completed_info = st.session_state.get("completed_info")
-    if pending_items:
-        render_list_screen(pending_items, anonymizer, logger, current_user, app_settings)
-    elif completed_info:
-        render_complete_screen(completed_info, logger, current_user)
-    else:
-        render_initial_screen(anonymizer, logger, current_user, app_settings)
+    with main_body_slot.container():
+        if current_user.is_admin and clock_status.reminder_due:
+            render_clock_reminder_bar(clock_status)
+        if "ingest_errors" in st.session_state:
+            errs = st.session_state.pop("ingest_errors")
+            joined = " / ".join(html.escape(e) for e in errs)
+            st.markdown(f'<div class="cg-error-strip">⚠️ 読み込みできなかったファイル：{joined}</div>', unsafe_allow_html=True)
+
+        if pending_items:
+            render_list_screen(pending_items, anonymizer, logger, current_user, app_settings)
+        elif completed_info:
+            render_complete_screen(completed_info, logger, current_user)
+        else:
+            render_initial_screen(anonymizer, logger, current_user, app_settings)
+
+    idle_lock_watcher(app_settings.idle_timeout_minutes)
 
     # 7. アクティブモーダル描画（ファイル詳細は 2 ペイン右側へ常時表示・@st.dialog は 1 つだけ開く）
     if not priority_dialog_open:
-        if st.session_state.get("show_settings"):
-            show_settings_dialog(
-                anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
+        if st.session_state.get("show_admin_dialog") and current_user.is_admin:
+            show_admin_dialog(
+                logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
+            )
+        elif st.session_state.get("show_dict_dialog"):
+            show_dictionary_dialog(
+                anonymizer, logger, auth_store, clock_status, current_user
             )
         elif st.session_state.get("show_help"):
             show_help_dialog()

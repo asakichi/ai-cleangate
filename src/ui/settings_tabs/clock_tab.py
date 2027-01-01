@@ -1,4 +1,4 @@
-"""設定モーダル：時刻点検・校正タブ（管理者専用：TIME_CHECK / TIME_ADJUST）."""
+"""管理・保守モーダル：時計の点検・合わせタブ（管理者専用：TIME_CHECK / TIME_ADJUST）."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def render_clock_settings_tab(
 ) -> None:
     """管理者専用：オフライン時刻点検（TIME_CHECK）・時刻校正（TIME_ADJUST）."""
     if not has_permission(current_user.role, "manage_clock"):
-        st.error("時刻点検・校正は管理者のみ実行できます。")
+        st.error("時計の点検・合わせは管理者のみ実行できます。")
         return
 
     flash_msg = st.session_state.pop("clock_flash_success", None)

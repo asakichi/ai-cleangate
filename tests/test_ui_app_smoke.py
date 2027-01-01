@@ -61,13 +61,15 @@ _click_by_label(at, "管理者を登録して開始する")
 at.run(timeout=60)
 assert not at.exception, f"Initial admin submit failed: {at.exception}"
 
-# 2. 自動ログイン後のメイン作業画面（アカウント切替ポップオーバー内ログアウト・設定ボタンが存在）
+# 2. 自動ログイン後のメイン作業画面（アカウント切替ポップオーバー内ログアウト・地元辞書・管理保守ボタンが存在）
 auth_user = at.session_state["auth_user"]
 assert auth_user is not None and auth_user.operator_id == "admin01"
 assert at.button(key="header_logout_btn") is not None
 assert at.button(key="header_logout_btn").label == "ログアウト"
-assert at.button(key="open_settings_btn") is not None
-assert at.button(key="open_settings_btn").label == "⚙️ 設定"
+assert at.button(key="open_dict_btn") is not None
+assert at.button(key="open_dict_btn").label == "📖 地元辞書"
+assert at.button(key="open_admin_btn") is not None
+assert at.button(key="open_admin_btn").label == "⚙️ 管理・保守"
 assert any(expected_ver in m.value for m in at.markdown), f"Main footer version missing: {expected_ver}"
 
 # 2.5 USB メモリ内ファイル検出時のタブ統合 UI（フォルダ絞り込み・直右隣接ボタン・複数フォルダ横断選択・番号範囲選択）
@@ -321,11 +323,12 @@ if (usb_root / "安全化済み").is_dir():
 at.run(timeout=60)
 assert not at.exception
 
-# 3. 設定ダイアログを開いて 6 タブが例外なく描画され、辞書8カテゴリ・時刻点検メモ・時分秒入力が動作すること
-at.button(key="open_settings_btn").click()
+# 3. 地元辞書モーダル（配置①：管理者は日常語句＋カスタム種類＋誤検出除外）を検証
+at.button(key="open_dict_btn").click()
 at.run(timeout=60)
-assert not at.exception, f"Settings dialog render failed: {at.exception}"
-assert at.session_state["show_settings"] is True
+assert not at.exception, f"Dictionary dialog render failed: {at.exception}"
+assert at.session_state["show_dict_dialog"] is True
+assert at.session_state["show_admin_dialog"] is False
 dict_cat_sb = at.selectbox(key="dict_add_cat_0")
 assert dict_cat_sb is not None
 assert list(dict_cat_sb.options)[:8] == list(DICT_CATEGORY_LABELS.values()), (
@@ -346,12 +349,6 @@ _click_by_label(at, "種類を追加")
 at.run(timeout=60)
 assert not at.exception
 assert "病名・疾患名" in list(at.selectbox(key="dict_add_cat_0").options)
-# 監査ログの絞り込み一覧に新規辞書種類操作・誤検出除外操作が含まれていること
-audit_filter_sb = at.selectbox(key="audit_log_action_filter")
-assert "辞書の種類を追加" in list(audit_filter_sb.options)
-assert "辞書の種類を無効化" in list(audit_filter_sb.options)
-assert "誤検出除外リストへ追加" in list(audit_filter_sb.options)
-assert "誤検出除外リストから解除" in list(audit_filter_sb.options)
 
 # 管理者専用：誤検出の除外リスト（必須表記・誤入力保持・追加→解除→再有効化・平文非記録）を検証
 excl_input = at.text_input(key="recheck_excl_add_term_0")
@@ -379,11 +376,35 @@ at.button(key="recheck_excl_enable_btn").click()
 at.run(timeout=60)
 assert not at.exception
 assert "同様" in list(at.selectbox(key="recheck_excl_disable_select").options)
-# 詳細オプションタブからドラッグ必須のスライダーが廃止され、セレクトボックス＋3段階プリセットへ一本化されていること
+
+# 3.5 管理・保守モーダル（管理者専用 6 タブ：ユーザー管理／動作設定・隔離／操作の記録／時計／バックアップ／端末保守）を検証
+at.button(key="open_admin_btn").click()
+at.run(timeout=60)
+assert not at.exception, f"Admin dialog render failed: {at.exception}"
+assert at.session_state["show_admin_dialog"] is True
+assert at.session_state["show_dict_dialog"] is False
+assert [t.label for t in at.tabs] == [
+    "ユーザー管理",
+    "動作設定・隔離",
+    "操作の記録（監査ログ）",
+    "時計の点検・合わせ",
+    "バックアップと復元",
+    "端末保守",
+]
+# 監査ログの絞り込み一覧に新規辞書種類操作・誤検出除外操作が含まれていること
+audit_filter_sb = at.selectbox(key="audit_log_action_filter")
+assert "辞書の種類を追加" in list(audit_filter_sb.options)
+assert "辞書の種類を無効化" in list(audit_filter_sb.options)
+assert "誤検出除外リストへ追加" in list(audit_filter_sb.options)
+assert "誤検出除外リストから解除" in list(audit_filter_sb.options)
+# 動作設定・隔離タブにドラッグ必須スライダーが存在せず、3段階プリセット＋セレクトボックスであること
 assert len(at.slider) == 0, f"Unexpected slider widgets: {at.slider}"
 idle_sb = next((sb for sb in at.selectbox if "自動ロック" in sb.label), None)
 assert idle_sb is not None and "3分（既定）" in list(idle_sb.options)
 assert not any("細かい数値で検出基準を指定" in cb.label for cb in at.checkbox)
+# 端末保守タブに保守モード切替フォームが存在すること
+assert at.checkbox(key="maint_confirm_chk") is not None
+assert at.text_input(key="maint_admin_pin") is not None
 assert any(ta.label == "確認メモ（任意）" for ta in at.text_area)
 assert not any(b.key in {"clock_adj_hour_up", "clock_adj_min_up"} for b in at.button)
 
@@ -463,17 +484,20 @@ assert not at.exception, f"Operator login failed: {at.exception}"
 op_user = at.session_state["auth_user"]
 assert op_user is not None and op_user.operator_id == "emp001"
 
-# 一般ユーザーの設定モーダル内切替ボタンでログアウト → 初期ログイン画面へ戻ること
-at.button(key="open_settings_btn").click()
+# 一般ユーザーでは「⚙️ 管理・保守」ボタンが非表示で「📖 地元辞書」のみ表示されること
+assert not any(b.key == "open_admin_btn" for b in at.button)
+assert at.button(key="open_dict_btn") is not None
+# 一般ユーザーの地元辞書モーダル内切替ボタンでログアウト → 初期ログイン画面へ戻ること
+at.button(key="open_dict_btn").click()
 at.run(timeout=60)
-assert not at.exception, f"Operator settings dialog failed: {at.exception}"
+assert not at.exception, f"Operator dictionary dialog failed: {at.exception}"
 # 隠しフラグ有効時でも一般ユーザーにはカスタム種類管理・誤検出除外リスト UI が非表示であること
 assert not any(ti.key and ti.key.startswith("dict_cat_label_") for ti in at.text_input)
 assert not any(ti.key and ti.key.startswith("recheck_excl_add_term_") for ti in at.text_input)
 assert at.button(key="settings_switch_account_btn") is not None
 at.button(key="settings_switch_account_btn").click()
 at.run(timeout=60)
-assert not at.exception, f"Settings switch account failed: {at.exception}"
+assert not at.exception, f"Dictionary switch account failed: {at.exception}"
 assert at.session_state["auth_user"] is None
 assert at.session_state["preselected_login_user_id"] is None
 

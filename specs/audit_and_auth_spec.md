@@ -1,8 +1,8 @@
 # AI CleanGate 認証・監査・オフライン時刻防衛 設計仕様書
 
-- **文書版数**: v1.7（Version 1.39 実装同期：キオスク UI 統合・起動鍵抜去ガイド・電源／USB 安全取外し・監査アクション 34 種反映版）
+- **文書版数**: v1.8（Version 1.40 実装同期：ログイン 1 パス認証・トップバー分離［地元辞書／管理・保守］・端末保守タブ独立反映版）
 - **作成日**: 2026-12-24（最終改訂：2027-01-02）
-- **ステータス**: **実装・自動テスト検証済み（Version 1.39 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・特権分離クライアント（[src/priv_helper.py](../src/priv_helper.py)）・育成辞書 2DB ＆ 敬称誤検出除外 ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・匿名化／独立再検査エンジン（[src/common.py](../src/common.py) / [src/anonymizer.py](../src/anonymizer.py) / [src/rechecker.py](../src/rechecker.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`・[src/ui/warning_jump.py](../src/ui/warning_jump.py)）・起動鍵 USB ＆ OS 自動ログイン（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh) / [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）・キオスク専用機化スクリプト群（`scripts/kiosk/`）まで実装・開発機ユニットテスト（**113 passed**）および 300 ファイル評価コーパス検証済み（Ubuntu 評価機でのキオスク実機確認進捗は [kiosk_spec.md](kiosk_spec.md) §8 参照：5 大項目のうち 3 項目`【確認済み】`、残 2 項目`【未検証】`）。
+- **ステータス**: **実装・自動テスト検証済み（Version 1.40 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・特権分離クライアント（[src/priv_helper.py](../src/priv_helper.py)）・育成辞書 2DB ＆ 敬称誤検出除外 ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・匿名化／独立再検査エンジン（[src/common.py](../src/common.py) / [src/anonymizer.py](../src/anonymizer.py) / [src/rechecker.py](../src/rechecker.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`・[src/ui/warning_jump.py](../src/ui/warning_jump.py)）・起動鍵 USB ＆ OS 自動ログイン（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh) / [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）・キオスク専用機化スクリプト群（`scripts/kiosk/`）まで実装・開発機ユニットテスト（**113 passed**）および 300 ファイル評価コーパス検証済み（Ubuntu 評価機でのキオスク実機確認進捗は [kiosk_spec.md](kiosk_spec.md) §8 参照：5 大項目のうち 3 項目`【確認済み】`、残 2 項目`【未検証】`）。
 - **関連文書**: [kiosk_spec.md](kiosk_spec.md) / [commercial_spec.md](commercial_spec.md) / [database_spec.md](database_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [setup_step1_record.md](../docs/setup_step1_record.md)
 - **想定適合水準**: 個人情報保護法ガイドライン、厚生労働省「医療情報システムの安全管理に関するガイドライン 第6.0版」、金融機関（FISC 安全対策基準）、自治体・行政受託案件および士業法人の内部監査・外部監査要件。
 
@@ -54,8 +54,9 @@
   - **要確認箇所の原文⇔匿名化後 左右連動ジャンプ（実装済み：[src/ui/warning_jump.py](../src/ui/warning_jump.py)）**: 確認画面に要確認箇所がある際、上部のジャンプバー（1 件時は「`📍 要確認箇所へ移動`」、複数件時は「`◀ 前の箇所` / `次の箇所 ▶`」＋件数表示）および要確認チップから該当箇所へ即座にスクロール移動し、対となる**原文ペインの対応位置も左右同時にジャンプ＆強調表示**する。2 段階位置マッピングにより手動修正後も正確な原文位置を追従し、原文に存在しない手動追記語句の場合は原文側へ挿入点ピンを表示する（HTML タグ非交差・単一行出力・XSS 防御・巨大テキスト `SequenceMatcher` 上限保護付き）。
   - **確認画面下部フッター 1 行化 ＆ 1 画面 1 主アクション原則（実装済み）**: 確認画面下部アクションを 1 行へ統合し（左：`USB に保存`・`＋ ファイルを追加`、右端：`最初からやり直す（すべて取り消し）`［2 段階確認付き］）、全件確認済かつ未保存編集・確認ダイアログ・ファイル追加欄が非展開のときのみ下部保存ボタンを Primary へ昇格させる（[src/ui/workspace_views.py](../src/ui/workspace_views.py) / [src/ui/minimal.css](../src/ui/minimal.css)）。
 - **トップバー構成・アカウント切替・ヘルプ・電源メニュー・起動鍵抜去ガイド・フッター表記（実装済み）**:
-  - 2 段トップバーを採用（1 段目：公式マーク SVG `cleangate-mark.svg`＋`AI CleanGate`＋外部通信状態バッジ、2 段目ログイン済：左に氏名・ロールバッジ、右に「アカウント切替」ポップオーバー［他有効ユーザーへの切替／ログアウト］＋「⚙️ 設定」＋全画面共通「❓ 困ったとき」ヘルプダイアログ［WCAG 2.2 3.2.6 準拠］＋「⏻ 電源」ポップオーバー［`⏻ 電源を切る` / `🔄 再起動する` → 2 段階確認モーダル、`cleangate-privd` 稼働時有効］。未ログイン／初回セットアップ時も 2 段目右寄せで「❓ 困ったとき」＋「⏻ 電源」を表示し、ログイン前から電源操作可能）。
-  - **起動鍵 USB 抜去保管ポップアップ ＆ 上部常時警告帯（実装済み）**: `request_bootkey_status()` で起動鍵 USB の挿入継続を検知した場合、初回は「🔑 起動鍵 USB を抜いて保管してください」ポップアップ（`show_bootkey_reminder_dialog`：「✅ 抜いたことを確認」／「あとで抜く（閉じる）」、未抜去のまま押下時は赤エラー再警告、抜去確認で緑フラッシュ通知）を表示する。閉鎖後も挿入継続中であれば上部に常時警告帯（`render_bootkey_reminder_bar`＋再確認ボタン）を表示し続ける。モーダル優先順は **電源確認 ＞ 起動鍵抜去 ＞ 設定／ヘルプ** に統制する（[app.py](../app.py) / [src/ui/workspace_views.py](../src/ui/workspace_views.py)）。
+  - 2 段トップバーを採用（1 段目：公式マーク SVG `cleangate-mark.svg`＋`AI CleanGate`＋外部通信状態バッジ、2 段目ログイン済：左に氏名・ロールバッジ、右に「アカウント切替」ポップオーバー［他有効ユーザーへの切替／ログアウト］＋全員共通「📖 地元辞書」＋管理者のみ表示「⚙️ 管理・保守」＋全画面共通「❓ 困ったとき」ヘルプダイアログ［WCAG 2.2 3.2.6 準拠］＋「⏻ 電源」ポップオーバー［`⏻ 電源を切る` / `🔄 再起動する` → 2 段階確認モーダル、`cleangate-privd` 稼働時有効］。未ログイン／初回セットアップ時も 2 段目右寄せで「❓ 困ったとき」＋「⏻ 電源」を表示し、ログイン前から電源操作可能）。
+  - **ログイン・初回登録の 1 パス認証 ＆ 固定スロット描画（実装済み）**: ログインフォーム・初回管理者登録フォーム送信を `on_click` コールバックによる 1 パス処理とし、上部通知帯・フォーム内メッセージ・メイン画面領域を常設 `st.empty()` スロットへ固定（およびキャッシュ済み初回以降の `st.spinner` 抑止）することで、ログイン遷移時の二重描画・ちらつきを防止する（[app.py](../app.py) / [src/ui/auth_views.py](../src/ui/auth_views.py)）。
+  - **起動鍵 USB 抜去保管ポップアップ ＆ 上部常時警告帯（実装済み）**: `request_bootkey_status()` で起動鍵 USB の挿入継続を検知した場合、初回は「🔑 起動鍵 USB を抜いて保管してください」ポップアップ（`show_bootkey_reminder_dialog`：「✅ 抜いたことを確認」／「あとで抜く（閉じる）」、未抜去のまま押下時は赤エラー再警告、抜去確認で緑フラッシュ通知）を表示する。閉鎖後も挿入継続中であれば上部に常時警告帯（`render_bootkey_reminder_bar`＋再確認ボタン）を表示し続ける。モーダル優先順は **電源確認 ＞ 起動鍵抜去 ＞ 管理・保守 ＞ 地元辞書 ＞ ヘルプ** に統制する（[app.py](../app.py) / [src/ui/workspace_views.py](../src/ui/workspace_views.py)）。
   - 全画面最下部フッターに `AI CleanGate Version X.YY (Build YYYYMMDDNN)`（`src/config.py:format_app_version()` 経由）を常時表示する。
   - **誤操作防止・アクセシビリティ強化（実装済み）**: 破壊的操作（一覧「最初からやり直す」、詳細「問題あり（隔離）」、前ユーザー未保存作業の破棄、隔離ファイル消去、ユーザー無効化）への 2 段階確認ガード、残存疑い残存時の誤確定防止チェック＋手動修正支援（書き換え目安・残存疑いチップ・一括 `[マスク済]` 置換・再チェック）、主要管理フォームのエラー時入力保持（`clear_on_submit=False`）・全角 PIN/ID の自動半角正規化・BCP 復元パスワードのセッション内再利用による 2 重入力省略（WCAG 2.2 3.3.7）、WCAG 2.2 AA コントラスト比およびフォーカス可視化対応、`zenity --progress` による起動待機表示を備える。
 - **無操作タイムアウト ＆ 手動修正ドラフト自動保護（実装済み）**:
@@ -79,7 +80,8 @@
 | **カスタム辞書カテゴリ管理（隠し機能フラグ有効時）** | ❌ | ✅ | **自動記録**（`DICT_CATEGORY_ADD` / `DICT_CATEGORY_DISABLE`・二重管理者権限検証） |
 | **敬称チェック誤検出の除外リスト管理（閲覧・追加・無効化・再有効化）** | ❌ | ✅ | **自動記録**（`RECHECK_EXCL_ADD` / `RECHECK_EXCL_DELETE`・語句平文非保存・保留中警告の即時再同期） |
 | ユーザー管理（追加・削除［内部論理無効化］・PIN リセット） | ❌ | ✅ | 自動記録 |
-| 詳細オプション設定（無操作ロック時間・AI検出感度・元ファイル削除既定・隔離ファイル管理・外部通信異常表示・保守モード切替・バージョン確認） | ❌ | ✅ | 自動記録 |
+| 動作設定・隔離管理（無操作ロック時間・AI検出感度・元ファイル削除既定・隔離ファイル管理） | ❌ | ✅ | 自動記録 |
+| 端末保守（外部通信状態・稼働モード・バージョン確認・キオスク保守モード切替） | ❌ | ✅ | 自動記録（`MAINTENANCE_MODE_ENTER`） |
 | 監査ログ閲覧・改ざん整合性検証・期間指定 USB エクスポート | ❌ | ✅ | 自動記録 |
 | 育成辞書の USB エクスポート／マージインポート・更新辞書 USB 取込 | ❌ | ✅ | 自動記録（機密警告確認＋管理者再認証） |
 | 故障 BCP・移行用まるごとバックアップ／復元（暗号化アーカイブ） | ❌ | ✅ | 自動記録 |
@@ -89,7 +91,9 @@
 | **監査ログの手動削除・編集・初期化** | **❌ 不可** | **❌ 不可** | **UI／アプリから完全禁止** |
 
 > **実装上の権限キー体系（`src/auth.py:ROLE_PERMISSIONS`）**: `operator` は 5 権限（`anonymize`, `review`, `quarantine`, `export_usb`, `edit_dictionary`）、`admin` はこれに 8 権限（`manage_users`, `manage_settings`, `view_audit_logs`, `export_audit_logs`, `manage_dictionary_transfer`, `manage_backup`, `manage_clock`, `manage_maintenance`）を加えた全 13 権限を保持する。
-> **設定モーダルの権限制御（実装済み）**: 管理者は全 6 タブ（`地元辞書` / `ユーザー管理` / `詳細オプション` / `操作の記録（監査ログ）` / `時計の点検・合わせ` / `バックアップと復元`、空間記憶保護のため並び順を完全固定）を利用可能。AI 検出感度は 3 段階プリセット（「厳しめ」0.30 / 「標準（おすすめ）」0.50 / 「やや緩め」0.70）を提供する。「詳細オプション」タブ内には外部通信異常時の警告表示および展開式の「🔧 保守モードへ切替（端末メンテナンス用）」パネルを備える。一般ユーザーはタブ非表示とし、簡潔な案内と「管理者へ切替（ログアウト）」ボタン、および地元辞書の日常編集（閲覧・追加・無効化・再有効化）のみ表示する（役割比較表の展開 UI は一般ユーザー画面では非表示とし、管理者の「ユーザー管理」タブ内のみ存置）。
+> **モーダル分離と権限制御（実装済み：[src/ui/settings_dialog.py](../src/ui/settings_dialog.py)）**: トップバーを **全員共通の「📖 地元辞書」** と **管理者のみ表示される「⚙️ 管理・保守」** の 2 モーダルへ分離している。
+> - **「📖 地元辞書」モーダル**：一般ユーザーには簡潔な案内・「管理者へ切替（ログアウト）」ボタンおよび地元辞書の日常編集（閲覧・追加・無効化・再有効化）のみ表示し、管理者には日常編集の下部に管理者専用の敬称チェック誤検出除外リスト・カスタム辞書カテゴリ管理（隠しフラグ有効時）・辞書 USB 書き出し／取り込みを表示する。
+> - **「⚙️ 管理・保守」モーダル（管理者専用・固定 6 タブ）**：`ユーザー管理` / `動作設定・隔離` / `操作の記録（監査ログ）` / `時計の点検・合わせ` / `バックアップと復元` / `端末保守`（空間記憶保護のため並び順を完全固定）。「動作設定・隔離」タブは AI 検出感度 3 段階プリセット（「厳しめ」0.30 / 「標準（おすすめ）」0.50 / 「やや緩め」0.70）・無操作自動ロック時間・USB 元ファイル自動削除・隔離ファイル管理へ純化し、「端末保守」タブ（[maintenance_tab.py](../src/ui/settings_tabs/maintenance_tab.py)）へ外部通信状態・稼働モード・バージョン確認および「🔧 保守モードへ切替（端末メンテナンス用）」を集約している。役割比較表の展開 UI は一般ユーザー画面では非表示とし、管理者の「ユーザー管理」タブ内のみ存置する。
 
 ### 3.1 ユーザー削除時の内部処理（論理無効化）
 - 管理者が設定画面からユーザーを「削除」した場合、過去の監査ログとの整合性・追跡性を保つため DB レコードは物理削除せず **`is_active = 0`（論理無効化）** とする。

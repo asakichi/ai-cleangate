@@ -529,7 +529,7 @@ def test_format_delta_ui_helpers_and_packaging_integrity() -> None:
         is_admin=True,
     )
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in banner
-    assert "時刻点検・校正" in banner
+    assert "時計の点検・合わせ" in banner
 
     remind = render_clock_reminder_banner(days_since=32, last_check_iso="2026-11-20T09:00:00+09:00")
     assert "32 日経過" in remind

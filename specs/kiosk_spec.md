@@ -1,6 +1,6 @@
 # AI CleanGate キオスク端末化 設計・運用仕様書（SSOT）
 
-- **文書版数**: v1.1（Version 1.39 実装同期：GNOME Shell 50・`cleangate-usb`・`cleangate-ime-test`・`priv_helper`・`audit-kiosk` 仕様反映版）
+- **文書版数**: v1.2（Version 1.40 実装同期：管理・保守モーダル分離・`端末保守` タブ独立反映版）
 - **作成日**: 2027-01-01（最終改訂：2027-01-02）
 - **位置づけ**: 本書は、オフライン専用匿名化端末 **AI CleanGate** を [Ubuntu Streamlitキオスク構築ガイド.md](../docs/research/Ubuntu%20Streamlit%E3%82%AD%E3%82%AA%E3%82%B9%E3%82%AF%E6%A7%8B%E7%AF%89%E3%82%AC%E3%82%A4%E3%83%89.md) の 5 層多層防御原則に基づきキオスク専用機化するための技術仕様・権限分離・例外統制・運用保守手順の単一参照正本（SSOT）である。
 - **関連文書**: [audit_and_auth_spec.md](audit_and_auth_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [commercial_spec.md](commercial_spec.md) / [database_spec.md](database_spec.md) / [kiosk_pentest_checklist.md](../docs/kiosk_pentest_checklist.md)
@@ -103,7 +103,7 @@
 ### 4.3 アプリクライアント（`src/priv_helper.py`）および UI 導線仕様
 - **通信制約・フォールバック**: ソケットパスは引数 ＞ 環境変数 `CLEANGATE_PRIVD_SOCKET` ＞ `/run/cleangate-privd/control.sock` の順で解決し、クライアント側既定タイムアウト **`10.0` 秒**（`request_bootkey_status` のみ **`2.0` 秒**）・応答読取上限 **`4096` バイト**とする。非 Linux・ソケット不在・権限不足・異常応答時は例外を送出せず安全にフォールバックする（`request_bootkey_status` は `BootkeyStatus(inserted=False, available=False)` を返却）。
 - **未ログイン画面操作と監査記録**: トップバー右端の「⏻ 電源」ポップオーバー（2 段階確認モーダル付き）は未ログイン／初回セットアップ画面からも操作でき、未ログイン時は `operator_id="SYSTEM"`, `operator_name="未ログイン画面"`, `operator_role="system"` として `SYSTEM_POWEROFF` / `SYSTEM_REBOOT` を監査記録する（`USB_EJECT` も同様に未ログイン呼出を許容）。
-- **UI 配置・モーダル優先制御**: 「⏏️ USB を安全に取り外す」ボタンは ①初期／追加の USB ファイル選択画面右上、②USB 接続・未処理ファイルなし画面、③保存完了画面の 3 か所に配置（複数 USB 時はマウント別ボタン表示）。モーダル優先順は **電源確認 ＞ 起動鍵抜去 ＞ 設定／ヘルプ** とし、起動鍵抜去ポップアップを閉じた後も未抜去なら上部警告帯（`render_bootkey_reminder_bar`）で「✅ 抜いたことを確認」再判定を提供する。
+- **UI 配置・モーダル優先制御**: 「⏏️ USB を安全に取り外す」ボタンは ①初期／追加の USB ファイル選択画面右上、②USB 接続・未処理ファイルなし画面、③保存完了画面の 3 か所に配置（複数 USB 時はマウント別ボタン表示）。モーダル優先順は **電源確認 ＞ 起動鍵抜去 ＞ 管理・保守 ＞ 地元辞書 ＞ ヘルプ** とし、起動鍵抜去ポップアップを閉じた後も未抜去なら上部警告帯（`render_bootkey_reminder_bar`）で「✅ 抜いたことを確認」再判定を提供する。
 
 ---
 
@@ -124,7 +124,7 @@
 ## 6. オフライン保守・USB 登録・緊急復旧フロー
 
 ### 6.1 通常保守（キオスク UI からの保守モード切替）
-1. 管理者が AI CleanGate の「⚙️ 設定」→「詳細オプション」→「🔧 保守モードへ切替」を開き、確認チェック＋管理者 PIN 再認証で実行する（`MAINTENANCE_MODE_ENTER` が監査ログへ記録される）。
+1. 管理者が AI CleanGate の「⚙️ 管理・保守」→「端末保守」→「② 保守モードへ切替（端末メンテナンス用）」を開き、確認チェック＋管理者 PIN 再認証で実行する（`MAINTENANCE_MODE_ENTER` が監査ログへ記録される）。
 2. `cleangate-privd` が GDM3 自動ログインを一時 OFF にして `cleangate` セッションを終了し、GDM ログイン画面で停止する。
 3. 保守管理者が `cg-admin` でログインし、システム／更新用 USB を使う場合は `sudo cleangate-usb mount`（未登録 USB は今回限りの一時許可で `/run/cleangate-usb/<LABEL>` へ安全マウント）を実行する。続いてオフラインコード更新（`sudo bash /opt/ai-cleangate/cleangate-install.sh`）、USBGuard ホワイトリスト登録（`sudo cleangate-usbguard enroll`）、監査（`sudo bash /opt/ai-cleangate/scripts/kiosk/audit-kiosk.sh`）等を実施する。
 4. USB（データ交換用・システム更新用）を取り外す際は、ダーティビット残存・活線抜去を防ぐため、端末のカレントディレクトリを USB 外へ戻した上で必ず `cd ~ && sudo cleangate-usb umount`（`sync` → 同期 `umount` → 電源断 → 一時許可の自動再ブロック）を実行してから引き抜く。

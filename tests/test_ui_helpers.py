@@ -1123,3 +1123,25 @@ def test_ui_accessibility_contrast_and_form_safety() -> None:
     assert "len(filtered) <= 15" not in dict_src
     auth_src = (root / "src" / "ui" / "auth_views.py").read_text(encoding="utf-8")
     assert "バックアップ用パスワード（事前確認・必須）" in auth_src
+    # 6. ログイン 1 パス認証コールバック・固定スロットおよび管理・保守モーダル分離の回帰検証
+    assert "on_click=_handle_login_submit" in auth_src
+    assert "on_click=_handle_initial_admin_submit" in auth_src
+    assert "notice_slot = st.empty()" in auth_src
+    assert "err_slot = st.empty()" in auth_src
+
+    app_src = (root / "app.py").read_text(encoding="utf-8")
+    assert "is_anonymizer_warmed()" in app_src
+    assert "bootkey_flash_slot = st.empty()" in app_src
+    assert "main_body_slot = st.empty()" in app_src
+
+    dlg_src = (root / "src" / "ui" / "settings_dialog.py").read_text(encoding="utf-8")
+    assert "def show_dictionary_dialog(" in dlg_src
+    assert "def show_admin_dialog(" in dlg_src
+    assert '"動作設定・隔離"' in dlg_src
+    assert '"端末保守"' in dlg_src
+
+    opt_src = (root / "src" / "ui" / "settings_tabs" / "options_tab.py").read_text(encoding="utf-8")
+    assert "admin_maintenance_mode_form" not in opt_src
+    maint_src = (root / "src" / "ui" / "settings_tabs" / "maintenance_tab.py").read_text(encoding="utf-8")
+    assert "admin_maintenance_mode_form" in maint_src
+    assert 'has_permission(current_user.role, "manage_maintenance")' in maint_src

@@ -1,8 +1,8 @@
 # AI CleanGate データベース仕様書（SQLite）
 
-- **文書版数**: v1.4（Version 1.39 実装同期：監査アクション 34 種・キオスク端末制御・priv_helper・カテゴリ／BCP 制約反映版）
+- **文書版数**: v1.5（Version 1.40 実装同期：監査アクション 34 種・キオスク端末制御・priv_helper・カテゴリ／BCP 制約反映版）
 - **作成日**: 2026-12-25（最終改訂：2027-01-02）
-- **ステータス**: **実装準拠（SSOT）** — 現行実装コード（Version 1.39・SQLite 2DB 分離・全 9 テーブル・5 インデックス）に基づくデータベース構造の単一仕様書
+- **ステータス**: **実装準拠（SSOT）** — 現行実装コード（Version 1.40・SQLite 2DB 分離・全 9 テーブル・5 インデックス）に基づくデータベース構造の単一仕様書
 - **文字コード / 改行**: UTF-8（BOM なし） / LF
 - **関連文書**: [audit_and_auth_spec.md](audit_and_auth_spec.md) / [kiosk_spec.md](kiosk_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [commercial_spec.md](commercial_spec.md)
 - **対応ソースコード**:

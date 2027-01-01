@@ -27,6 +27,19 @@ from src.pipeline import save_item_draft
 IDLE_WATCH_INTERVAL_SECONDS = 15
 IDLE_WARNING_THRESHOLD_SECONDS = 60
 
+_ANONYMIZER_WARMED: bool = False
+
+
+def is_anonymizer_warmed() -> bool:
+    """初回匿名化エンジン初期化（キャッシュ展開）が完了済みか返す."""
+    return _ANONYMIZER_WARMED
+
+
+def mark_anonymizer_warmed() -> None:
+    """匿名化エンジン初期化済みフラグを立てる."""
+    global _ANONYMIZER_WARMED
+    _ANONYMIZER_WARMED = True
+
 
 @st.cache_resource
 def get_anonymizer() -> JapaneseAnonymizer:
@@ -79,13 +92,16 @@ def init_session_defaults() -> None:
     st.session_state.setdefault("show_add_uploader", False)
     st.session_state.setdefault("active_detail_id", None)
     st.session_state.setdefault("list_filter_mode", "all")
-    st.session_state.setdefault("show_settings", False)
+    st.session_state.setdefault("show_dict_dialog", False)
+    st.session_state.setdefault("show_admin_dialog", False)
     st.session_state.setdefault("show_help", False)
     st.session_state.setdefault("settings_focus_clock", False)
     st.session_state.setdefault("settings_focus_bcp", False)
     st.session_state.setdefault("auth_user", None)
     st.session_state.setdefault("last_activity_ts", None)
     st.session_state.setdefault("preselected_login_user_id", None)
+    st.session_state.setdefault("login_error_msg", "")
+    st.session_state.setdefault("initial_setup_error_msg", "")
     st.session_state.setdefault("confirm_discard_all", False)
     st.session_state.setdefault("download_clicked", False)
     st.session_state.setdefault("bootkey_reminder_dismissed", False)
@@ -122,10 +138,15 @@ def clear_auth_session(*, notice: str = "", preselect_user_id: str | None = None
     st.session_state.pop("_pending_detail_id", None)
     st.session_state.pop("pane_file_radio", None)
     st.session_state.pop("review_flash_notice", None)
-    st.session_state["show_settings"] = False
+    st.session_state["show_dict_dialog"] = False
+    st.session_state["show_admin_dialog"] = False
     st.session_state["show_help"] = False
     st.session_state["settings_focus_clock"] = False
     st.session_state["settings_focus_bcp"] = False
+    st.session_state.pop("login_user_id", None)
+    st.session_state.pop("login_pin_input", None)
+    st.session_state.pop("login_error_msg", None)
+    st.session_state.pop("initial_setup_error_msg", None)
     st.session_state["show_add_uploader"] = False
     st.session_state["confirm_discard_all"] = False
     st.session_state["download_clicked"] = False
@@ -289,8 +310,12 @@ def close_bootkey_reminder_dialog() -> None:
     st.session_state["bootkey_still_inserted_warn"] = False
 
 
-def close_settings_dialog() -> None:
-    st.session_state["show_settings"] = False
+def close_dict_dialog() -> None:
+    st.session_state["show_dict_dialog"] = False
+
+
+def close_admin_dialog() -> None:
+    st.session_state["show_admin_dialog"] = False
     st.session_state["settings_focus_clock"] = False
     st.session_state["settings_focus_bcp"] = False
     for clock_key in ("clock_adj_date", "clock_adj_hour", "clock_adj_min", "clock_adj_sec"):
@@ -299,6 +324,8 @@ def close_settings_dialog() -> None:
 
 def reset_runtime_after_bcp_restore(*, notice: str) -> None:
     """BCP 復元直後にキャッシュ（辞書 Trie / Logger）とセッション状態を完全にリフレッシュする."""
+    global _ANONYMIZER_WARMED
+    _ANONYMIZER_WARMED = False
     st.cache_resource.clear()
     clear_auth_session(notice=notice)
 

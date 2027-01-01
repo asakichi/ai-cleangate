@@ -95,7 +95,7 @@ def show_help_dialog() -> None:
     with st.expander("画面が勝手にロックされた・時計のエラーが出たとき"):
         st.markdown(
             "- **自動ロック**：一定時間操作がないと安全のため自動でロックされます。作業途中のファイルや手動修正の内容は自動保護されているため、もう一度ログインすれば続きから再開できます。\n"
-            "- **時計の異常で止まったとき**：管理者アカウントでログインし、「⚙️ 設定」→「時計の点検・合わせ」からスマホ等の正確な時計に合わせて調整してください。解決しない場合は導入元の保守窓口へ連絡してください。"
+            "- **時計の異常で止まったとき**：管理者アカウントでログインし、「⚙️ 管理・保守」→「時計の点検・合わせ」からスマホ等の正確な時計に合わせて調整してください。解決しない場合は導入元の保守窓口へ連絡してください。"
         )
 
 
@@ -196,12 +196,14 @@ def _render_power_popover(logger: AuditLogger, current_user: AuthUser | None) ->
     with st.popover("⏻ 電源", help="端末の電源オフまたは再起動を行います"):
         st.caption("操作を選んでください（実行前に確認画面が開きます）。")
         if st.button("⏻ 電源を切る", key="power_req_poweroff_btn", disabled=not priv_ok):
-            st.session_state["show_settings"] = False
+            st.session_state["show_dict_dialog"] = False
+            st.session_state["show_admin_dialog"] = False
             st.session_state["show_help"] = False
             st.session_state["power_confirm_mode"] = "poweroff"
             st.rerun()
         if st.button("🔄 再起動する", key="power_req_reboot_btn", disabled=not priv_ok):
-            st.session_state["show_settings"] = False
+            st.session_state["show_dict_dialog"] = False
+            st.session_state["show_admin_dialog"] = False
             st.session_state["show_help"] = False
             st.session_state["power_confirm_mode"] = "reboot"
             st.rerun()
@@ -508,99 +510,117 @@ def render_top_bar(
     logger: AuditLogger,
     auth_store: AuthStore | None = None,
 ) -> bool:
-    """極薄トップバー（1段目: ブランド＋通信状態 / 2段目: ログインユーザー＋アカウント切替・設定・ヘルプ）を描画し、電源モーダルを開いたか返す."""
+    """極薄トップバー（1段目: ブランド＋通信状態 / 2段目: ログインユーザー＋地元辞書・管理保守・ヘルプ・電源）を描画し、電源モーダルを開いたか返す."""
     st.markdown(render_minimal_brand(is_isolated=net_status.is_isolated), unsafe_allow_html=True)
 
-    if current_user is not None:
-        u_info, u_actions = st.columns([4.6, 5.4], vertical_alignment="center")
-        with u_info:
-            st.markdown(
-                f'<div class="cg-userbar-wrap">{render_operator_pill(current_user.display_name, current_user.role)}</div>',
-                unsafe_allow_html=True,
-            )
-        with u_actions:
-            with st.container(
-                **container_align_kwargs(
-                    horizontal=True,
-                    horizontal_alignment="right",
-                    vertical_alignment="center",
+    # 未ログイン⇔ログイン後の 2 段目レイアウト切替を単一スロットへ閉じ込め、後続要素の DOM ズレを防止
+    topbar_row_slot = st.empty()
+    with topbar_row_slot.container():
+        if current_user is not None:
+            u_info, u_actions = st.columns([2.6, 7.4], vertical_alignment="center")
+            with u_info:
+                st.markdown(
+                    f'<div class="cg-userbar-wrap">{render_operator_pill(current_user.display_name, current_user.role)}</div>',
+                    unsafe_allow_html=True,
                 )
-            ):
-                with st.popover(
-                    "アカウント切替",
-                    help="ログアウトまたは別ユーザーへの切替メニューを開きます",
-                ):
-                    other_users = (
-                        [u for u in auth_store.list_active_users() if u.operator_id != current_user.operator_id]
-                        if auth_store is not None
-                        else []
+            with u_actions:
+                with st.container(
+                    **container_align_kwargs(
+                        horizontal=True,
+                        horizontal_alignment="right",
+                        vertical_alignment="center",
                     )
-                    if other_users:
-                        st.caption("別ユーザーへ切替")
-                        for other in other_users:
-                            if st.button(
-                                f"{other.display_name}（{other.operator_id} / {other.role_label}）",
-                                key=f"switch_user_btn_{other.operator_id}",
-                            ):
-                                logout_and_lock(
-                                    logger,
-                                    action="LOGOUT",
-                                    note=f"switch_account_to:{other.operator_id}",
-                                    notice=f"{other.display_name}（{other.operator_id}）の PIN を入力してログインしてください。",
-                                    preselect_user_id=other.operator_id,
-                                )
-                    else:
-                        st.caption("他のユーザーは登録されていません。")
-                    if st.button(
-                        "ログアウト",
-                        key="header_logout_btn",
-                    ):
-                        logout_and_lock(
-                            logger,
-                            action="LOGOUT",
-                            note="header_logout_button",
-                            notice="ログアウトしました。ユーザーを選択してログインしてください。",
-                            preselect_user_id=None,
-                        )
-                if st.button(
-                    "⚙️ 設定",
-                    key="open_settings_btn",
-                    help="設定を開く",
                 ):
-                    persist_active_detail_draft()
-                    st.session_state["power_confirm_mode"] = None
-                    st.session_state["show_help"] = False
-                    st.session_state["settings_focus_clock"] = False
-                    st.session_state["settings_focus_bcp"] = False
-                    st.session_state["show_settings"] = True
-                    st.rerun()
+                    with st.popover(
+                        "アカウント切替",
+                        help="ログアウトまたは別ユーザーへの切替メニューを開きます",
+                    ):
+                        other_users = (
+                            [u for u in auth_store.list_active_users() if u.operator_id != current_user.operator_id]
+                            if auth_store is not None
+                            else []
+                        )
+                        if other_users:
+                            st.caption("別ユーザーへ切替")
+                            for other in other_users:
+                                if st.button(
+                                    f"{other.display_name}（{other.operator_id} / {other.role_label}）",
+                                    key=f"switch_user_btn_{other.operator_id}",
+                                ):
+                                    logout_and_lock(
+                                        logger,
+                                        action="LOGOUT",
+                                        note=f"switch_account_to:{other.operator_id}",
+                                        notice=f"{other.display_name}（{other.operator_id}）の PIN を入力してログインしてください。",
+                                        preselect_user_id=other.operator_id,
+                                    )
+                        else:
+                            st.caption("他のユーザーは登録されていません。")
+                        if st.button(
+                            "ログアウト",
+                            key="header_logout_btn",
+                        ):
+                            logout_and_lock(
+                                logger,
+                                action="LOGOUT",
+                                note="header_logout_button",
+                                notice="ログアウトしました。ユーザーを選択してログインしてください。",
+                                preselect_user_id=None,
+                            )
+                    if st.button(
+                        "📖 地元辞書",
+                        key="open_dict_btn",
+                        help="地元辞書を開く",
+                    ):
+                        persist_active_detail_draft()
+                        st.session_state["power_confirm_mode"] = None
+                        st.session_state["show_help"] = False
+                        st.session_state["show_admin_dialog"] = False
+                        st.session_state["show_dict_dialog"] = True
+                        st.rerun()
+                    if current_user.is_admin:
+                        if st.button(
+                            "⚙️ 管理・保守",
+                            key="open_admin_btn",
+                            help="管理者専用メニュー（ユーザー管理・動作設定・監査ログ・時計・バックアップ・端末保守）を開く",
+                        ):
+                            persist_active_detail_draft()
+                            st.session_state["power_confirm_mode"] = None
+                            st.session_state["show_help"] = False
+                            st.session_state["show_dict_dialog"] = False
+                            st.session_state["settings_focus_clock"] = False
+                            st.session_state["settings_focus_bcp"] = False
+                            st.session_state["show_admin_dialog"] = True
+                            st.rerun()
+                    if st.button(
+                        "❓ 困ったとき",
+                        key="open_help_btn",
+                        help="かんたん使い方・トラブル対処を開く",
+                    ):
+                        persist_active_detail_draft()
+                        st.session_state["power_confirm_mode"] = None
+                        st.session_state["show_dict_dialog"] = False
+                        st.session_state["show_admin_dialog"] = False
+                        st.session_state["show_help"] = True
+                        st.rerun()
+                    _render_power_popover(logger, current_user)
+        else:
+            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
                 if st.button(
                     "❓ 困ったとき",
                     key="open_help_btn",
                     help="かんたん使い方・トラブル対処を開く",
                 ):
-                    persist_active_detail_draft()
                     st.session_state["power_confirm_mode"] = None
-                    st.session_state["show_settings"] = False
                     st.session_state["show_help"] = True
                     st.rerun()
-                _render_power_popover(logger, current_user)
-    else:
-        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
-            if st.button(
-                "❓ 困ったとき",
-                key="open_help_btn",
-                help="かんたん使い方・トラブル対処を開く",
-            ):
-                st.session_state["power_confirm_mode"] = None
-                st.session_state["show_help"] = True
-                st.rerun()
-            _render_power_popover(logger, None)
+                _render_power_popover(logger, None)
 
     st.markdown('<hr class="cg-min-divider">', unsafe_allow_html=True)
 
+    net_warn_slot = st.empty()
     if not net_status.is_isolated:
-        st.markdown(render_network_warning_banner(net_status.reasons), unsafe_allow_html=True)
+        net_warn_slot.markdown(render_network_warning_banner(net_status.reasons), unsafe_allow_html=True)
 
     if st.session_state.get("power_confirm_mode") in ("poweroff", "reboot"):
         _show_power_confirm_dialog(logger, current_user)
@@ -617,17 +637,18 @@ def render_clock_blocked_screen(current_user: AuthUser) -> None:
         )
         if current_user.is_admin:
             if st.button(
-                "🕒 時刻点検・校正を開く",
+                "🕒 時計の点検・合わせを開く",
                 type="primary",
                 key="clock_block_open_settings_btn",
             ):
                 persist_active_detail_draft()
                 st.session_state["power_confirm_mode"] = None
+                st.session_state["show_dict_dialog"] = False
                 st.session_state["settings_focus_clock"] = True
-                st.session_state["show_settings"] = True
+                st.session_state["show_admin_dialog"] = True
                 st.rerun()
         else:
-            st.info("管理者に連絡し、管理者アカウントでログインのうえ時刻を確認・校正してもらってください。")
+            st.info("管理者に連絡し、管理者アカウントでログインのうえ時計の確認・調整を行ってもらってください。")
 
 
 def render_clock_reminder_bar(clock_status: ClockStatus) -> None:
@@ -643,11 +664,12 @@ def render_clock_reminder_bar(clock_status: ClockStatus) -> None:
         )
     with rem_r:
         with st.container(**container_align_kwargs(horizontal_alignment="right")):
-            if st.button("🕒 時刻点検を開く", key="clock_reminder_open_btn"):
+            if st.button("🕒 時計の点検を開く", key="clock_reminder_open_btn"):
                 persist_active_detail_draft()
                 st.session_state["power_confirm_mode"] = None
+                st.session_state["show_dict_dialog"] = False
                 st.session_state["settings_focus_clock"] = True
-                st.session_state["show_settings"] = True
+                st.session_state["show_admin_dialog"] = True
                 st.rerun()
 
 
