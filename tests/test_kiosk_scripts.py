@@ -1,0 +1,441 @@
+"""キオスク自動化スクリプト群（scripts/kiosk/*・cleangate-airgap.sh・cleangate-install.sh）検証テスト."""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+KIOSK_DIR = PROJECT_ROOT / "scripts" / "kiosk"
+BUNDLE_PS1 = PROJECT_ROOT / "scripts" / "cleangate-bundle.ps1"
+
+KIOSK_SHELL_SCRIPTS = [
+    KIOSK_DIR / "setup-kiosk-accounts.sh",
+    KIOSK_DIR / "setup-grub-lock.sh",
+    KIOSK_DIR / "cleangate-usbguard.sh",
+    KIOSK_DIR / "setup-usbguard.sh",
+    KIOSK_DIR / "setup-os-hardening.sh",
+    KIOSK_DIR / "setup-usb-automount.sh",
+    KIOSK_DIR / "setup-chrome-policy.sh",
+    KIOSK_DIR / "setup-gnome-kiosk.sh",
+    KIOSK_DIR / "setup-kiosk-services.sh",
+    KIOSK_DIR / "audit-kiosk.sh",
+    KIOSK_DIR / "setup-kiosk-all.sh",
+    PROJECT_ROOT / "scripts" / "cleangate-airgap.sh",
+    PROJECT_ROOT / "cleangate-install.sh",
+]
+
+KIOSK_UNIT_FILES = [
+    KIOSK_DIR / "cleangate-privd.service",
+    KIOSK_DIR / "cleangate-app.service",
+]
+
+KIOSK_PY_FILES = [
+    KIOSK_DIR / "cleangate-privd.py",
+]
+
+
+def _find_usable_bash() -> str | None:
+    candidates: list[str] = []
+    if sys.platform == "win32":
+        for p in (
+            Path(r"C:\Program Files\Git\bin\bash.exe"),
+            Path(r"C:\Program Files\Git\usr\bin\bash.exe"),
+            Path(r"C:\Program Files (x86)\Git\bin\bash.exe"),
+        ):
+            if p.is_file():
+                candidates.append(str(p))
+    found = shutil.which("bash")
+    if found and "system32" not in found.lower():
+        candidates.append(found)
+    for exe in candidates:
+        try:
+            probe = subprocess.run([exe, "-c", "exit 0"], capture_output=True, timeout=10)
+            if probe.returncode == 0:
+                return exe
+        except OSError:
+            continue
+    return None
+
+
+def _extract_python_heredoc(sh_text: str, func_name: str) -> str:
+    m_func = re.search(rf"^{re.escape(func_name)}\(\)\s*\{{", sh_text, flags=re.MULTILINE)
+    assert m_func is not None, f"Function not found: {func_name}"
+    tail = sh_text[m_func.end() :]
+    m_py = re.search(r"<<\s*'PYEOF'\n(.*?)\nPYEOF\b", tail, flags=re.DOTALL)
+    assert m_py is not None, f"PYEOF heredoc not found in {func_name}"
+    return m_py.group(1)
+
+
+def _extract_all_python_heredocs(sh_text: str) -> list[str]:
+    """シェルスクリプト内のすべての 'PYEOF' / 'PY' ヒアドキュメントを抽出する."""
+    blocks: list[str] = []
+    for tag in ("PYEOF", "PY"):
+        for m in re.finditer(rf"<<\s*'{tag}'\n(.*?)\n{tag}\b", sh_text, flags=re.DOTALL):
+            blocks.append(m.group(1))
+    return blocks
+
+
+def test_kiosk_scripts_encoding_lf_syntax_embedded_python_ast_and_bundle_whitelist() -> None:
+    """全キオスク関連ファイルが UTF-8(BOMなし)・LF・bash -n・全埋込 Python ast.parse・配布リストに整合すること."""
+    for path in KIOSK_SHELL_SCRIPTS + KIOSK_UNIT_FILES + KIOSK_PY_FILES:
+        assert path.is_file(), f"Missing file: {path}"
+        raw = path.read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM detected: {path}"
+        assert b"\r\n" not in raw, f"CRLF detected: {path}"
+
+    total_embedded_py = 0
+    for sh_path in KIOSK_SHELL_SCRIPTS:
+        text = sh_path.read_text(encoding="utf-8")
+        assert text.startswith("#!/usr/bin/env bash\n"), f"Missing bash shebang: {sh_path}"
+        for idx, py_block in enumerate(_extract_all_python_heredocs(text), start=1):
+            ast.parse(py_block, filename=f"{sh_path.name}#heredoc{idx}")
+            total_embedded_py += 1
+    assert total_embedded_py >= 15
+
+    for py_path in KIOSK_PY_FILES:
+        ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+
+    bash_exe = _find_usable_bash()
+    if bash_exe:
+        for sh_path in KIOSK_SHELL_SCRIPTS:
+            proc = subprocess.run(
+                [bash_exe, "-n", str(sh_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            assert proc.returncode == 0, f"bash -n failed for {sh_path}: {proc.stderr}"
+
+        # --help が非 root・Linux 以外でも安全に 0 終了すること
+        for sh_path in KIOSK_SHELL_SCRIPTS:
+            if sh_path.name == "cleangate-airgap.sh":
+                continue
+            proc_help = subprocess.run(
+                [bash_exe, str(sh_path), "--help"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            assert proc_help.returncode == 0, f"--help failed for {sh_path}: {proc_help.stderr}"
+
+    if BUNDLE_PS1.is_file():
+        bundle_text = BUNDLE_PS1.read_text(encoding="utf-8-sig")
+        for p in KIOSK_SHELL_SCRIPTS + KIOSK_UNIT_FILES + KIOSK_PY_FILES:
+            rel = p.relative_to(PROJECT_ROOT).as_posix()
+            assert f'"{rel}"' in bundle_text, f"Missing from bundle whitelist: {rel}"
+        assert '"tests/test_priv_helper.py"' in bundle_text
+        assert '"tests/test_kiosk_scripts.py"' in bundle_text
+
+
+def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
+    """Chrome ポリシー・systemd ユニット（Mount NS 共有・XDG_CACHE_HOME）・dconf・automount の不変条件を検証."""
+    chrome_sh = (KIOSK_DIR / "setup-chrome-policy.sh").read_text(encoding="utf-8")
+    m_json = re.search(r"cat <<'EOF'\n(\{.*?\})\nEOF", chrome_sh, flags=re.DOTALL)
+    assert m_json is not None
+    policy = json.loads(m_json.group(1))
+
+    assert policy["DeveloperToolsAvailability"] == 2
+    assert policy["DownloadRestrictions"] == 3
+    assert policy["PrintingEnabled"] is False
+    assert policy["AllowFileSelectionDialogs"] is False
+    assert policy["PasswordManagerEnabled"] is False
+    assert policy["SavingBrowserHistoryDisabled"] is True
+    assert policy["VideoCaptureAllowed"] is False
+    assert policy["AudioCaptureAllowed"] is False
+    assert policy["DefaultWebUsbGuardSetting"] == 2
+    assert policy["DefaultWebBluetoothGuardSetting"] == 2
+    assert "*" in policy["URLBlocklist"]
+    assert "chrome://*" in policy["URLBlocklist"]
+    assert "file://*" in policy["URLBlocklist"]
+    assert "http://127.0.0.1:8501" in policy["URLAllowlist"]
+    assert "ws://127.0.0.1:8501" in policy["URLAllowlist"]
+
+    app_unit = (KIOSK_DIR / "cleangate-app.service").read_text(encoding="utf-8")
+    for directive in (
+        "User=streamlit-svc",
+        "Group=streamlit-svc",
+        "WorkingDirectory=/opt/ai-cleangate",
+        "Environment=HOME=/var/lib/cleangate",
+        "Environment=XDG_CACHE_HOME=/tmp",
+        "Environment=XDG_CONFIG_HOME=/tmp",
+        "Environment=CLEANGATE_DATA_DIR=/var/lib/cleangate/DATA",
+        "Environment=CLEANGATE_USB_MOUNT_BASE=/run/cleangate-usb",
+        "Environment=CLEANGATE_PRIVD_SOCKET=/run/cleangate-privd/control.sock",
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "ReadOnlyPaths=/opt/ai-cleangate",
+        "ReadWritePaths=/var/lib/cleangate/DATA -/run/cleangate-usb",
+        "ProtectHome=yes",
+        "PrivateTmp=yes",
+        "SystemCallFilter=@system-service",
+        "SystemCallErrorNumber=EPERM",
+        "MemoryDenyWriteExecute=yes",
+        "MemoryMax=6G",
+        "CPUQuota=85%",
+        "TasksMax=256",
+    ):
+        assert directive in app_unit, f"Missing directive in cleangate-app.service: {directive}"
+    assert "ProcSubset=pid" not in app_unit
+
+    # cleangate-privd.service: ホスト Mount Namespace を共有するため ProtectHome / PrivateTmp を含めない
+    privd_unit = (KIOSK_DIR / "cleangate-privd.service").read_text(encoding="utf-8")
+    assert "RuntimeDirectory=cleangate-privd" in privd_unit
+    assert "Group=streamlit-svc" in privd_unit
+    assert "RestrictAddressFamilies=AF_UNIX AF_NETLINK" in privd_unit
+    assert "ProtectHome=yes" not in privd_unit
+    assert "PrivateTmp=yes" not in privd_unit
+
+    # setup-usb-automount.sh: /run/cleangate-usb が 0750 root:streamlit-svc かつ ext4 自動マウント廃止
+    usb_sh = (KIOSK_DIR / "setup-usb-automount.sh").read_text(encoding="utf-8")
+    assert "d ${MOUNT_BASE} 0750 root ${SVC_USER} -" in usb_sh
+    assert "mount -t ext4" not in usb_sh
+
+    # setup-gnome-kiosk.sh: GNOME 50 公式セッション + /etc/systemd/user drop-in + root session.sh + display-manager 再起動
+    gnome_sh = (KIOSK_DIR / "setup-gnome-kiosk.sh").read_text(encoding="utf-8")
+    assert 'KIOSK_SESSION="gnome-kiosk-script-wayland"' in gnome_sh
+    assert "/usr/local/libexec/cleangate-kiosk" in gnome_sh
+    assert "/etc/systemd/user/org.gnome.Kiosk.Script.service.d" in gnome_sh
+    assert "ExecStart=${SESSION_SCRIPT}" in gnome_sh
+    assert "gnome-kiosk -- " not in gnome_sh
+    assert "systemctl restart display-manager.service" in gnome_sh
+    assert "--app=" not in gnome_sh
+    gnome_code_lines = [ln for ln in gnome_sh.splitlines() if not ln.lstrip().startswith("#")]
+    assert not any("curl " in ln for ln in gnome_code_lines)
+
+    # setup-grub-lock.sh: 41_cleangate_maintenance に part_ プレフィックス変換と set +u 保護があること
+    grub_sh_invar = (KIOSK_DIR / "setup-grub-lock.sh").read_text(encoding="utf-8")
+    assert "insmod part_\\${pm}" in grub_sh_invar
+    assert "insmod part_bsd" in grub_sh_invar
+    assert "set +u" in grub_sh_invar
+
+    # setup-os-hardening.sh: @as [] 使用、reload のみ（restart 禁止）、親ディレクトリ auditd 監視
+    hard_sh = (KIOSK_DIR / "setup-os-hardening.sh").read_text(encoding="utf-8")
+    assert "switch-to-session-1=@as []" in hard_sh
+    assert "reload-or-restart systemd-logind" not in hard_sh
+    assert "-w /etc/usbguard/ -p wa" in hard_sh
+
+    # setup-kiosk-services.sh / audit-kiosk.sh: curl 非依存・LC_ALL=C systemd-analyze
+    svc_sh = (KIOSK_DIR / "setup-kiosk-services.sh").read_text(encoding="utf-8")
+    audit_sh = (KIOSK_DIR / "audit-kiosk.sh").read_text(encoding="utf-8")
+    assert not any("curl " in ln for ln in svc_sh.splitlines() if not ln.lstrip().startswith("#"))
+    assert not any("curl " in ln for ln in audit_sh.splitlines() if not ln.lstrip().startswith("#"))
+    assert "LC_ALL=C systemd-analyze security" in audit_sh
+
+    st_cfg = (PROJECT_ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8")
+    for line in (
+        'address = "127.0.0.1"',
+        "port = 8501",
+        "headless = true",
+        "runOnSave = false",
+        "maxUploadSize = 1",
+        "disconnectedSessionTTL = 30",
+        "enableXsrfProtection = true",
+        "gatherUsageStats = false",
+        'showErrorDetails = "none"',
+        'toolbarMode = "minimal"',
+    ):
+        assert line in st_cfg, f"Missing Streamlit config line: {line}"
+
+
+def test_embedded_python_logic_venv_grub_usbguard_and_gnome(tmp_path: Path) -> None:
+    """アカウント移行・GRUB 10_linux パッチ/検証・USBGuard ルール生成・GNOME 設定の埋め込み Python を実実行検証."""
+    # 1. setup-kiosk-accounts.sh: rewrite_venv_paths（シバン書換＋ELF非破壊）
+    acct_text = (KIOSK_DIR / "setup-kiosk-accounts.sh").read_text(encoding="utf-8")
+    rewrite_code = _extract_python_heredoc(acct_text, "rewrite_venv_paths")
+    new_venv = tmp_path / "opt_venv"
+    (new_venv / "bin").mkdir(parents=True)
+    script_f = new_venv / "bin" / "streamlit"
+    script_f.write_text("#!/home/cleangate/ai-cleangate/.venv/bin/python3\nprint('ok')\n", encoding="utf-8")
+    elf_f = new_venv / "bin" / "python3"
+    elf_bytes = b"\x7fELF\x00\x00/home/cleangate/ai-cleangate/.venv\x00"
+    elf_f.write_bytes(elf_bytes)
+
+    p_venv = subprocess.run(
+        [sys.executable, "-c", rewrite_code, "/home/cleangate/ai-cleangate/.venv", str(new_venv)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "rewrote_venv_scripts=1" in p_venv.stdout
+    assert str(new_venv) in script_f.read_text(encoding="utf-8")
+    assert elf_f.read_bytes() == elf_bytes
+
+    # 2. setup-grub-lock.sh: patch_10_linux_unrestricted（Ubuntu 10_linux 実形式・冪等性・recovery 非汚染）
+    grub_text = (KIOSK_DIR / "setup-grub-lock.sh").read_text(encoding="utf-8")
+    patch_10_code = _extract_python_heredoc(grub_text, "patch_10_linux_unrestricted")
+    fake_10 = tmp_path / "10_linux"
+    fake_10.write_text(
+        '  if [ x$type != xsimple ] ; then\n'
+        '      echo "menuentry \'$(echo "$title" | grub_quote)\' ${CLASS} \\$menuentry_id_option \'gnulinux-$version-$type-$boot_device_id\' {"\n'
+        '  else\n'
+        '      echo "menuentry \'$(echo "$os" | grub_quote)\' ${CLASS} \\$menuentry_id_option \'gnulinux-simple-$boot_device_id\' {"\n'
+        '  fi\n',
+        encoding="utf-8",
+    )
+    p1 = subprocess.run([sys.executable, "-c", patch_10_code, str(fake_10)], capture_output=True, text=True, check=True)
+    assert "patched_simple_entries=1" in p1.stdout
+    patched_10 = fake_10.read_text(encoding="utf-8")
+    assert "--unrestricted ${CLASS} \\$menuentry_id_option 'gnulinux-simple-$boot_device_id'" in patched_10
+    assert "--unrestricted" not in patched_10.splitlines()[1]  # 非 simple（recovery 等）には付かない
+
+    # 2 回目実行は冪等（二重 --unrestricted を生まない）
+    p2 = subprocess.run([sys.executable, "-c", patch_10_code, str(fake_10)], capture_output=True, text=True, check=True)
+    assert "already_patched" in p2.stdout
+    assert fake_10.read_text(encoding="utf-8").count("--unrestricted") == 1
+
+    # setup-grub-lock.sh: verify_generated_grub_cfg（正常PASS・recovery誤付与FAIL）
+    verify_code = _extract_python_heredoc(grub_text, "verify_generated_grub_cfg")
+    good_cfg = tmp_path / "good_grub.cfg"
+    good_cfg.write_text(
+        'set superusers="cg-admin"\n'
+        "password_pbkdf2 cg-admin grub.pbkdf2.sha512.10000.ABCD.1234\n"
+        "menuentry 'Ubuntu' --unrestricted --class ubuntu {\n}\n"
+        "menuentry 'Ubuntu, with Linux 7.0 (recovery mode)' --class ubuntu {\n}\n"
+        "menuentry 'AI CleanGate Maintenance Console (cg-admin)' --users cg-admin --class ubuntu {\n}\n",
+        encoding="utf-8",
+    )
+    p_good = subprocess.run([sys.executable, "-c", verify_code, str(good_cfg), "cg-admin"], capture_output=True, text=True)
+    assert p_good.returncode == 0 and "GRUB_VERIFY_OK" in p_good.stdout
+
+    bad_rec_cfg = tmp_path / "bad_rec_grub.cfg"
+    bad_rec_cfg.write_text(
+        good_cfg.read_text(encoding="utf-8").replace(
+            "(recovery mode)' --class", "(recovery mode)' --unrestricted --class"
+        ),
+        encoding="utf-8",
+    )
+    p_bad_rec = subprocess.run([sys.executable, "-c", verify_code, str(bad_rec_cfg), "cg-admin"], capture_output=True, text=True)
+    assert p_bad_rec.returncode != 0
+
+    # 3. cleangate-usbguard.sh: build_rules_from_ledger（UASP・内蔵ハブ・OEM HID永続化・未登録ストレージ block）
+    usbg_text = (KIOSK_DIR / "cleangate-usbguard.sh").read_text(encoding="utf-8")
+    rules_code = _extract_python_heredoc(usbg_text, "build_rules_from_ledger")
+    ledger = tmp_path / "usb-whitelist.json"
+    ledger.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "approved_usb": [
+                    {
+                        "vid_pid": "1307:0165",
+                        "serial": "ec11c8e1f085d6",
+                        "interfaces": ["08:06:50"],
+                        "label": "評価USB",
+                        "status": "active",
+                    },
+                    {
+                        "vid_pid": "0781:5591",
+                        "serial": "UASP987654",
+                        "interfaces": ["08:06:50", "08:06:62"],
+                        "label": "UASP高速USB",
+                        "status": "active",
+                    },
+                    {
+                        "vid_pid": "0951:1666",
+                        "serial": "REVOKED999",
+                        "interfaces": ["08:06:50"],
+                        "label": "紛失USB",
+                        "status": "revoked",
+                    },
+                ],
+                "internal_hids": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    sample_gen_policy = "\n".join(
+        [
+            'allow id 1d6b:0002 serial "0000:00:14.0" name "xHCI" hash "AAA" parent-hash "BBB" with-interface 09:00:00 with-connect-type ""',
+            'allow id 05e3:0610 serial "" name "InternalHub" hash "HUB" with-interface 09:00:00 with-connect-type "hardwired"',
+            'allow id 04f2:b6fb serial "" name "Chicony USB2.0 Camera" hash "CCC" via-port "3-7" with-interface { 0e:01:00 0e:02:00 } with-connect-type "hardwired"',
+            'allow id 8087:0026 serial "" name "" hash "DDD" via-port "3-10" with-interface { e0:01:01 } with-connect-type "unknown"',
+            'allow id 046d:c52b serial "" name "BuiltInTouch" hash "EEE" with-interface 03:01:02 with-connect-type "hardwired"',
+        ]
+    )
+
+    p_rules = subprocess.run(
+        [sys.executable, "-c", rules_code, str(ledger), "0", "0", sample_gen_policy],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    out_rules = p_rules.stdout
+    assert "allow id 1d6b:0002" in out_rules
+    assert "allow id 05e3:0610" in out_rules  # OEM 内蔵 hardwired ハブ許可
+    assert "reject id 04f2:b6fb" in out_rules
+    assert "reject id 8087:0026" in out_rules
+    assert 'allow id 1307:0165 serial "ec11c8e1f085d6" with-interface equals { 08:06:50 }' in out_rules
+    assert 'allow id 0781:5591 serial "UASP987654" with-interface equals { 08:06:50 08:06:62 }' in out_rules
+    assert "all-of" not in out_rules
+    assert "REVOKED999" not in out_rules
+    assert "046d:c52b" not in out_rules
+    # BadUSB HID / NIC は reject、未登録ストレージは block（新規 enroll 可能）
+    assert "reject with-interface one-of { 03:01:01 03:01:02 02:06:00 e0:01:03 }" in out_rules
+    assert "block with-interface one-of { 08:06:50 08:06:62 }" in out_rules
+    assert out_rules.strip().endswith("block")
+
+    # allow_internal_hid=1 & persist_hid=1 で OEM 内蔵 HID が台帳へ永続化され、以降の allow_internal_hid=0 でも保持されること
+    p_rules_hid = subprocess.run(
+        [sys.executable, "-c", rules_code, str(ledger), "1", "1", sample_gen_policy],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert "046d:c52b" in p_rules_hid.stdout
+    persisted = json.loads(ledger.read_text(encoding="utf-8"))
+    assert len(persisted["internal_hids"]) == 1
+
+    p_rules_after_enroll = subprocess.run(
+        [sys.executable, "-c", rules_code, str(ledger), "0", "0", sample_gen_policy],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert "046d:c52b" in p_rules_after_enroll.stdout
+
+    # 4. setup-gnome-kiosk.sh: AccountsService セッション設定 & GDM 自動ログイン書換
+    gnome_text = (KIOSK_DIR / "setup-gnome-kiosk.sh").read_text(encoding="utf-8")
+    acct_svc_code = _extract_python_heredoc(gnome_text, "set_accounts_service_session")
+    as_file = tmp_path / "cleangate"
+    as_file.write_text("[User]\nSession=ubuntu\nSystemAccount=false\n", encoding="utf-8")
+    subprocess.run([sys.executable, "-c", acct_svc_code, str(as_file), "gnome-kiosk-script-wayland"], check=True)
+    assert "Session=gnome-kiosk-script-wayland\n" in as_file.read_text(encoding="utf-8")
+    assert "Session=ubuntu" not in as_file.read_text(encoding="utf-8")
+
+    gdm_code = _extract_python_heredoc(gnome_text, "update_gdm_autologin")
+    gdm_file = tmp_path / "custom.conf"
+    gdm_file.write_text("[daemon]\n#AutomaticLoginEnable=true\n\n[security]\n", encoding="utf-8")
+    subprocess.run([sys.executable, "-c", gdm_code, str(gdm_file), "enable", "cleangate"], check=True)
+    gdm_out = gdm_file.read_text(encoding="utf-8")
+    assert "WaylandEnable=true\n" in gdm_out
+    assert "AutomaticLoginEnable=true\n" in gdm_out
+    assert "AutomaticLogin=cleangate\n" in gdm_out
+
+    # 5. cleangate-airgap.sh: dracut & nftables 停止/復帰両対応確認
+    airgap_text = (PROJECT_ROOT / "scripts" / "cleangate-airgap.sh").read_text(encoding="utf-8")
+    assert "rebuild_initramfs_safe" in airgap_text
+    assert "dracut --force" in airgap_text
+    assert "cleangate_kiosk" in airgap_text
+    assert "systemctl disable --now nftables.service" in airgap_text
+
+    # 6. cleangate-install.sh: /opt/ai-cleangate & /run/cleangate-usb & 安全更新確認
+    install_text = (PROJECT_ROOT / "cleangate-install.sh").read_text(encoding="utf-8")
+    assert "--app-dir" in install_text
+    assert "/opt/ai-cleangate" in install_text
+    assert "/run/cleangate-usb" in install_text
+    assert "cleangate-app.service" in install_text
+    assert 'install -m 0755 "$STAGE_DIR/cleangate-install.sh"' in install_text
+    assert "chmod -R a+rX,go-w" in install_text

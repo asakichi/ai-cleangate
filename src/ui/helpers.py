@@ -78,6 +78,10 @@ AUDIT_ACTION_LABELS: dict[str, str] = {
     "TIME_CHECK": "時計の点検（ズレなし確認）",
     "TIME_ADJUST": "時計の合わせ（校正）",
     "CLOCK_ANOMALY": "時計の異常を検知",
+    "USB_EJECT": "USB の安全な取り外し",
+    "SYSTEM_POWEROFF": "端末の電源オフ",
+    "SYSTEM_REBOOT": "端末の再起動",
+    "MAINTENANCE_MODE_ENTER": "保守モードへ切替",
 }
 
 AUDIT_STATUS_LABELS: dict[str, str] = {

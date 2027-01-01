@@ -1,0 +1,60 @@
+[Unit]
+Description=AI CleanGate Hardened Streamlit Application
+After=local-fs.target cleangate-privd.service
+Wants=cleangate-privd.service
+
+[Service]
+Type=simple
+User=streamlit-svc
+Group=streamlit-svc
+WorkingDirectory=/opt/ai-cleangate
+Environment=HOME=/var/lib/cleangate
+Environment=XDG_CACHE_HOME=/tmp
+Environment=XDG_CONFIG_HOME=/tmp
+Environment=PYTHONUTF8=1
+Environment=CLEANGATE_DATA_DIR=/var/lib/cleangate/DATA
+Environment=CLEANGATE_USB_MOUNT_BASE=/run/cleangate-usb
+Environment=CLEANGATE_PRIVD_SOCKET=/run/cleangate-privd/control.sock
+ExecStart=/opt/ai-cleangate/.venv/bin/streamlit run /opt/ai-cleangate/app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true --browser.gatherUsageStats false
+Restart=always
+RestartSec=3
+
+# ファイルシステム隔離
+ProtectSystem=strict
+ReadOnlyPaths=/opt/ai-cleangate
+ReadWritePaths=/var/lib/cleangate/DATA -/run/cleangate-usb
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+UMask=0077
+
+# 権限・カーネル保護（network_status.py の /proc/modules, /proc/net/route 読取を維持）
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# システムコール・メモリ保護（Phase 4 実機検証対象：不適合時は drop-in オーバーライドで切り分け）
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryDenyWriteExecute=yes
+
+# cgroup v2 リソース上限（RAM 30Gi 実機・Presidio/spaCy モデル常駐を踏まえた安全上限）
+MemoryMax=6G
+CPUQuota=85%
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

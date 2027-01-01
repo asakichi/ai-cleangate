@@ -6,8 +6,18 @@ secondaryBackgroundColor = "#FFFFFF"
 textColor = "#0F172A"
 font = "sans serif"
 
+[server]
+address = "127.0.0.1"
+port = 8501
+headless = true
+runOnSave = false
+maxUploadSize = 1
+disconnectedSessionTTL = 30
+enableXsrfProtection = true
+
 [browser]
 gatherUsageStats = false
 
 [client]
+showErrorDetails = "none"
 toolbarMode = "minimal"

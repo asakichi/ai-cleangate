@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-APP_VERSION = "1.24"
-APP_BUILD_NUMBER = "2027010101"
-BUILD_TIMESTAMP = "2027-01-01 00:08 JST"
+APP_VERSION = "1.26"
+APP_BUILD_NUMBER = "2027010103"
+BUILD_TIMESTAMP = "2027-01-01 12:04 JST"
 _BUILD_AT_LINE_RE = re.compile(r"^\s*Built\s+At\s*:\s*(.+?)\s*$", re.IGNORECASE)
 _BUILD_NO_LINE_RE = re.compile(r"^\s*Build\s+No\s*:\s*([0-9]{10})\s*$", re.IGNORECASE)
 
@@ -57,6 +57,8 @@ CLOCK_REMINDER_DAYS = 30
 CLOCK_LARGE_ROLLBACK_SECONDS = 60
 CLOCK_LARGE_DELTA_SECONDS = 86400
 CLOCK_HELPER_PATH = Path("/usr/local/sbin/cleangate-set-time")
+PRIVD_SOCKET_PATH = Path(os.environ.get("CLEANGATE_PRIVD_SOCKET", "/run/cleangate-privd/control.sock"))
+KIOSK_USB_MOUNT_BASE = Path("/run/cleangate-usb")
 RELEASE_INFO_FILENAME = "RELEASE_INFO.txt"
 LOCAL_RELEASE_INFO_PATH = PROJECT_ROOT / RELEASE_INFO_FILENAME
 
@@ -214,7 +216,9 @@ def ensure_data_dirs() -> None:
 def find_usb_mounts(*, require_writable: bool = True) -> list[Path]:
     """フォルダ構成を問わず、マウント中の USB ドライブ一覧を返す.
 
-    環境変数 CLEANGATE_USB_ROOT が指定されている場合はそのディレクトリを優先する。
+    環境変数 CLEANGATE_USB_ROOT が指定されている場合は単一 USB ディレクトリとして最優先する。
+    環境変数 CLEANGATE_USB_MOUNT_BASE が指定されている場合はその配下の全マウントディレクトリを探索する。
+    未指定時はキオスク自動マウント先（/run/cleangate-usb）および通常デスクトップ先（/run/media/$USER, /media/$USER）を探索する。
     require_writable=False を指定すると読み取り専用の更新 USB も検出対象に含める。
     """
     override = os.environ.get("CLEANGATE_USB_ROOT", "").strip()
@@ -223,11 +227,18 @@ def find_usb_mounts(*, require_writable: bool = True) -> list[Path]:
         if override_path.is_dir():
             return [override_path]
 
-    user = os.environ.get("USER", "")
+    base_override = os.environ.get("CLEANGATE_USB_MOUNT_BASE", "").strip()
+    if base_override:
+        base_dirs: list[Path] = [Path(base_override)]
+    else:
+        user = os.environ.get("USER", "").strip()
+        base_dirs = [KIOSK_USB_MOUNT_BASE]
+        if user:
+            base_dirs.extend([Path(f"/run/media/{user}"), Path(f"/media/{user}")])
+
     seen: set[Path] = set()
     candidates: list[Path] = []
-    for base_str in (f"/run/media/{user}", f"/media/{user}"):
-        base = Path(base_str)
+    for base in base_dirs:
         if not base.is_dir():
             continue
         try:

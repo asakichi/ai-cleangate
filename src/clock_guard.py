@@ -34,6 +34,7 @@ from src.config import (
     RELEASE_INFO_FILENAME,
     find_usb_mounts,
 )
+from src.priv_helper import is_privd_available, request_set_time
 
 # RELEASE_INFO.txt の Built At 行（例: "Built At : 2026-12-25 14:17:14 +09:00"）
 _BUILT_AT_RE = re.compile(r"^\s*Built\s+At\s*:\s*(.+?)\s*$", re.IGNORECASE)
@@ -168,13 +169,15 @@ def find_release_floor(
 
 
 def is_clock_helper_available(helper_path: Path = CLOCK_HELPER_PATH) -> tuple[bool, str]:
-    """Ubuntu 側の最小権限時刻校正ヘルパーが利用可能か判定する."""
+    """Ubuntu 側の最小権限時刻校正ヘルパー（cleangate-privd 優先・sudo -n フォールバック）が利用可能か判定する."""
     if platform.system().lower() != "linux":
         return (
             False,
             "Windows 開発環境では OS 時刻の直接変更は実行されません（Ubuntu 本番・評価機でのみ有効です）。",
         )
     path = Path(helper_path)
+    if path == CLOCK_HELPER_PATH and is_privd_available():
+        return True, "時刻校正ヘルパー利用可能（cleangate-privd）"
     if not path.is_file():
         return (
             False,
@@ -217,7 +220,11 @@ def format_delta_human(delta_seconds: int) -> str:
 
 
 def _default_helper_executor(target_time_str: str, helper_path: Path = CLOCK_HELPER_PATH) -> tuple[bool, str]:
-    """sudo -n /usr/local/sbin/cleangate-set-time をシェル展開なしで安全実行する."""
+    """cleangate-privd ソケット優先、非キオスク環境では sudo -n /usr/local/sbin/cleangate-set-time を安全実行する."""
+    if Path(helper_path) == CLOCK_HELPER_PATH and is_privd_available():
+        resp = request_set_time(target_time_str)
+        return resp.ok, resp.message
+
     available, reason = is_clock_helper_available(helper_path)
     if not available:
         return False, reason

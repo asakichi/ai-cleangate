@@ -1,6 +1,10 @@
 # 個人情報・端末識別情報を含む実機生ログ（GitHub流出防止）
 docs/iiyama-note-PC_PC情報.txt
 
+# Git 100MB上限超過防止（オフライン搬入用 .deb パッケージ本体）
+docs/KIOSK_PREP_REPORT/packages/*.deb
+*.deb
+
 # 秘密情報・環境変数
 .env
 .env.*

@@ -21,6 +21,7 @@ from src.pipeline import (
     finalize_and_export_to_usb,
     list_error_files,
 )
+from src.priv_helper import execute_power_action, execute_usb_eject, is_privd_available
 from src.ui.detail_dialog import render_detail_pane
 from src.ui.helpers import (
     USB_ALL_FOLDERS_KEY,
@@ -64,12 +65,12 @@ def show_help_dialog() -> None:
         st.markdown(
             "- **取り込むとき**：USB メモリをパソコンに挿すと、画面にファイル一覧が表示されます（出ない場合は「USB を探す」または「USB を再読み込み」を押してください）。\n"
             "- **保存先**：USB メモリの中に自動で `安全化済み` フォルダが作られ、その中に保存されます。\n"
-            "- **抜くとき**：保存完了後、ファイル管理画面の取り出しアイコン（⏏️）を押してから USB メモリを抜いてください。"
+            "- **抜くとき**：保存完了後、画面の「⏏️ USB を安全に取り外す」ボタンを押してから USB メモリを抜いてください（通常デスクトップ構成ではファイル管理画面の取り出しアイコンを使用します）。"
         )
     with st.expander("赤く「外部通信が有効です」と出たとき"):
         st.markdown(
             "- このパソコンがインターネットや社内ネットワークにつながっている状態です。\n"
-            "- **対処方法**：LAN ケーブルが挿さっていれば抜くか、画面右上のメニューから **Wi-Fi をオフ** にしてください。\n"
+            "- **対処方法**：LAN ケーブルが挿さっていれば抜いてください。無線通信が有効な場合は導入元の保守窓口へ連絡してください。\n"
             "- 緑色の「● 外部通信 遮断中」に戻れば安全に作業できます。判断に迷う場合は導入元の保守窓口へ連絡してください。"
         )
     with st.expander("「要確認」が出たときの直し方"):
@@ -85,6 +86,90 @@ def show_help_dialog() -> None:
         )
 
 
+def _close_power_confirm_dialog() -> None:
+    st.session_state["power_confirm_mode"] = None
+
+
+@st.dialog("⏻ 電源操作の確認", **dialog_kwargs(_close_power_confirm_dialog))
+def _show_power_confirm_dialog(logger: AuditLogger, current_user: AuthUser | None) -> None:
+    """電源オフ／再起動の 2 段階確認モーダル（popover の rerun 自動クローズを回避）."""
+    confirm_mode = st.session_state.get("power_confirm_mode")
+    if confirm_mode not in ("poweroff", "reboot"):
+        st.session_state["power_confirm_mode"] = None
+        st.rerun()
+        return
+
+    priv_ok = is_privd_available()
+    is_off = confirm_mode == "poweroff"
+    st.warning(
+        "本当にこのパソコンの電源を切りますか？"
+        if is_off
+        else "本当にこのパソコンを再起動しますか？"
+    )
+    st.caption("※起動鍵 USB を抜いて保管する場合は、電源が切れた後に抜いてください。")
+    exec_label = "はい、電源を切る" if is_off else "はい、再起動する"
+    with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+        if st.button("キャンセル", key="power_confirm_cancel_btn"):
+            st.session_state["power_confirm_mode"] = None
+            st.rerun()
+        if st.button(
+            exec_label,
+            key="power_confirm_exec_btn",
+            disabled=not priv_ok,
+        ):
+            res = execute_power_action(confirm_mode, logger, current_user)
+            st.session_state["power_confirm_mode"] = None
+            if res.ok:
+                st.success(res.message)
+            else:
+                st.error(res.message)
+
+
+def _render_power_popover(logger: AuditLogger, current_user: AuthUser | None) -> None:
+    """トップバー右端の電源メニュー（1 段階目選択 → モーダルで 2 段階確認・全ボタン secondary）."""
+    _ = (logger, current_user)
+    priv_ok = is_privd_available()
+    with st.popover("⏻ 電源", help="端末の電源オフまたは再起動を行います"):
+        st.caption("操作を選んでください（実行前に確認画面が開きます）。")
+        if st.button("⏻ 電源を切る", key="power_req_poweroff_btn", disabled=not priv_ok):
+            st.session_state["show_settings"] = False
+            st.session_state["show_help"] = False
+            st.session_state["power_confirm_mode"] = "poweroff"
+            st.rerun()
+        if st.button("🔄 再起動する", key="power_req_reboot_btn", disabled=not priv_ok):
+            st.session_state["show_settings"] = False
+            st.session_state["show_help"] = False
+            st.session_state["power_confirm_mode"] = "reboot"
+            st.rerun()
+        if not priv_ok:
+            st.caption("※専用端末モード（Ubuntu 本番・評価機）の稼働時に有効です。")
+
+
+def _render_usb_eject_buttons(
+    usb_mounts: list[Path],
+    logger: AuditLogger,
+    current_user: AuthUser | None,
+    *,
+    key_prefix: str,
+) -> None:
+    """キオスク稼働時に接続中 USB の安全な取り外しボタンを表示する."""
+    if not usb_mounts or not is_privd_available():
+        return
+    if len(usb_mounts) == 1:
+        target = usb_mounts[0]
+        if st.button("⏏️ USB を安全に取り外す", key=f"{key_prefix}_usb_eject_btn"):
+            res = execute_usb_eject(target, logger, current_user)
+            st.session_state["usb_eject_flash"] = (res.ok, res.message)
+            st.rerun()
+    else:
+        for idx, mount in enumerate(usb_mounts):
+            label = mount.name or f"USB-{idx + 1}"
+            if st.button(f"⏏️ {label} を安全に取り外す", key=f"{key_prefix}_usb_eject_btn_{idx}"):
+                res = execute_usb_eject(mount, logger, current_user)
+                st.session_state["usb_eject_flash"] = (res.ok, res.message)
+                st.rerun()
+
+
 def _render_usb_direct_picker(
     anonymizer: JapaneseAnonymizer,
     logger: AuditLogger,
@@ -94,6 +179,14 @@ def _render_usb_direct_picker(
     key_prefix: str,
 ) -> None:
     """接続中 USB 内の対応ファイルをフォルダ絞り込み・一括選択・番号範囲・個別チェックで取り込む UI."""
+    eject_flash = st.session_state.pop("usb_eject_flash", None)
+    if isinstance(eject_flash, tuple) and len(eject_flash) == 2:
+        ok_flag, flash_msg = eject_flash
+        if ok_flag:
+            st.success(str(flash_msg))
+        else:
+            st.error(str(flash_msg))
+
     usb_files, is_truncated = discover_usb_input_files_with_limit()
     usb_mounts = find_usb_mounts(require_writable=False)
 
@@ -125,6 +218,7 @@ def _render_usb_direct_picker(
                     st.session_state[sel_key] = set()
                     st.session_state[editor_nonce_key] = int(st.session_state.get(editor_nonce_key, 0)) + 1
                     st.rerun()
+                _render_usb_eject_buttons(usb_mounts, logger, current_user, key_prefix=f"{key_prefix}_head")
 
         # 1. 表示フォルダ絞り込み ＋ プルダウンすぐ右に隣接した一括選択／解除ボタン
         folder_options = build_usb_folder_options(usb_files)
@@ -310,6 +404,7 @@ def _render_usb_direct_picker(
         with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
             if st.button("🔄 USB を再読み込み", key=f"{key_prefix}_usb_empty_reload_btn"):
                 st.rerun()
+            _render_usb_eject_buttons(usb_mounts, logger, current_user, key_prefix=f"{key_prefix}_empty")
     else:
         st.markdown(
             '<div class="cg-usb-empty-card">'
@@ -409,6 +504,7 @@ def render_top_bar(
                     help="設定を開く",
                 ):
                     persist_active_detail_draft()
+                    st.session_state["power_confirm_mode"] = None
                     st.session_state["show_help"] = False
                     st.session_state["settings_focus_clock"] = False
                     st.session_state["settings_focus_bcp"] = False
@@ -420,9 +516,11 @@ def render_top_bar(
                     help="かんたん使い方・トラブル対処を開く",
                 ):
                     persist_active_detail_draft()
+                    st.session_state["power_confirm_mode"] = None
                     st.session_state["show_settings"] = False
                     st.session_state["show_help"] = True
                     st.rerun()
+                _render_power_popover(logger, current_user)
     else:
         with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="right")):
             if st.button(
@@ -430,13 +528,18 @@ def render_top_bar(
                 key="open_help_btn",
                 help="かんたん使い方・トラブル対処を開く",
             ):
+                st.session_state["power_confirm_mode"] = None
                 st.session_state["show_help"] = True
                 st.rerun()
+            _render_power_popover(logger, None)
 
     st.markdown('<hr class="cg-min-divider">', unsafe_allow_html=True)
 
     if not net_status.is_isolated:
         st.markdown(render_network_warning_banner(net_status.reasons), unsafe_allow_html=True)
+
+    if st.session_state.get("power_confirm_mode") in ("poweroff", "reboot"):
+        _show_power_confirm_dialog(logger, current_user)
 
 
 def render_clock_blocked_screen(current_user: AuthUser) -> None:
@@ -453,6 +556,7 @@ def render_clock_blocked_screen(current_user: AuthUser) -> None:
                 key="clock_block_open_settings_btn",
             ):
                 persist_active_detail_draft()
+                st.session_state["power_confirm_mode"] = None
                 st.session_state["settings_focus_clock"] = True
                 st.session_state["show_settings"] = True
                 st.rerun()
@@ -475,6 +579,7 @@ def render_clock_reminder_bar(clock_status: ClockStatus) -> None:
         with st.container(**container_align_kwargs(horizontal_alignment="right")):
             if st.button("🕒 時刻点検を開く", key="clock_reminder_open_btn"):
                 persist_active_detail_draft()
+                st.session_state["power_confirm_mode"] = None
                 st.session_state["settings_focus_clock"] = True
                 st.session_state["show_settings"] = True
                 st.rerun()
@@ -818,7 +923,20 @@ def render_list_screen(
                     st.rerun()
 
 
-def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
+def render_complete_screen(
+    info: dict[str, Any],
+    logger: AuditLogger,
+    current_user: AuthUser | None = None,
+) -> None:
+    eject_flash = st.session_state.pop("usb_eject_flash", None)
+    if isinstance(eject_flash, tuple) and len(eject_flash) == 2:
+        ok_flag, flash_msg = eject_flash
+        if ok_flag:
+            st.success(str(flash_msg))
+        else:
+            st.error(str(flash_msg))
+
+    usb_mounts = find_usb_mounts(require_writable=False)
     with st.container(border=True):
         st.markdown(
             render_complete_card(
@@ -826,6 +944,7 @@ def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
                 dest_label=str(info["dest_label"]),
                 deleted_src=int(info.get("deleted_src", 0)),
                 show_usb_eject_hint=True,
+                use_app_eject_button=is_privd_available(),
             ),
             unsafe_allow_html=True,
         )
@@ -841,13 +960,14 @@ def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
                     note="complete_screen_lock",
                     notice="作業を終了してログアウトしました。次のユーザーはログインしてください。",
                 )
+            _render_usb_eject_buttons(usb_mounts, logger, current_user, key_prefix="complete")
             if st.button("続けて別のファイルを処理する", key="next_work_btn"):
                 st.session_state.pop("completed_info", None)
                 st.rerun()
 
     err_files = list_error_files()
-    usb_mounts = find_usb_mounts()
-    if err_files and usb_mounts:
+    writable_usb_mounts = find_usb_mounts(require_writable=True)
+    if err_files and writable_usb_mounts:
         st.write("")
         with st.container(**container_align_kwargs(horizontal_alignment="center")):
             if st.button(
@@ -855,7 +975,7 @@ def render_complete_screen(info: dict[str, Any], logger: AuditLogger) -> None:
                 key="done_export_err",
             ):
                 try:
-                    cnt, dest = export_quarantined_to_usb_root(usb_mounts[0])
+                    cnt, dest = export_quarantined_to_usb_root(writable_usb_mounts[0])
                     st.success(f"{cnt} 件を {dest.name} へ書き出しました。")
                 except OSError as exc:
                     st.error(f"書き出しに失敗しました: {exc}")

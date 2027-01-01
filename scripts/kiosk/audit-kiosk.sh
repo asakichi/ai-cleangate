@@ -1,0 +1,355 @@
+#!/usr/bin/env bash
+# AI CleanGate キオスク化 (M5): 定量自動監査＆USB レポート出力スクリプト
+#
+# - 5 層多層防御（GRUB / OS・カーネル・USBGuard・3ユーザー / GNOME Kiosk / Chrome / Streamlit・systemd・privd）
+#   の全主要チェックを自動評価し、PASS / WARN / FAIL サマリー付き Markdown レポートを保存する。
+# - 接続中 USB があれば KIOSK_AUDIT_REPORT/ へ自動コピー＋sync する。
+#
+# Usage:
+#   sudo bash scripts/kiosk/audit-kiosk.sh [--with-lynis] [--usb-dir /run/cleangate-usb/<USB>] [--report-dir /var/lib/cleangate/reports]
+
+set -euo pipefail
+
+REPORT_DIR="/var/lib/cleangate/reports"
+USB_DIR=""
+WITH_LYNIS=0
+
+PASS_COUNT=0
+WARN_COUNT=0
+FAIL_COUNT=0
+
+usage() {
+  cat <<'EOF'
+AI CleanGate キオスク定量自動監査スクリプト (audit-kiosk.sh)
+
+使い方:
+  sudo bash scripts/kiosk/audit-kiosk.sh [--with-lynis] [--usb-dir <path>] [--report-dir <path>]
+
+オプション:
+  --with-lynis       Lynis クイックシステム監査も実行して Hardening index を記録する
+  --usb-dir <path>   レポートコピー先の USB マウントパスを明示指定（省略時は自動検出）
+  --report-dir <dir> ローカルレポート保存先（既定: /var/lib/cleangate/reports）
+  -h, --help         このヘルプを表示
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --with-lynis) WITH_LYNIS=1; shift ;;
+    --usb-dir) USB_DIR="${2:-}"; shift 2 ;;
+    --report-dir) REPORT_DIR="${2:-}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "[ERROR] 不明なオプション: $1" >&2; usage; exit 1 ;;
+  esac
+done
+
+TS="$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$REPORT_DIR"
+REPORT_FILE="$REPORT_DIR/kiosk_audit_${TS}.md"
+LATEST_FILE="$REPORT_DIR/kiosk_audit_latest.md"
+
+record_result() {
+  local level="$1"
+  local area="$2"
+  local item="$3"
+  local detail="$4"
+  case "$level" in
+    PASS) PASS_COUNT=$((PASS_COUNT + 1)) ;;
+    WARN) WARN_COUNT=$((WARN_COUNT + 1)) ;;
+    FAIL) FAIL_COUNT=$((FAIL_COUNT + 1)) ;;
+  esac
+  printf '| **%s** | %s | %s | %s |\n' "$level" "$area" "$item" "$detail" >> "$REPORT_FILE"
+  printf '[%-4s] [%s] %s: %s\n' "$level" "$area" "$item" "$detail"
+}
+
+cat > "$REPORT_FILE" <<EOF
+# AI CleanGate キオスク定量監査レポート
+
+- **実行日時 (JST)**: \`$(date '+%Y-%m-%d %H:%M:%S %z')\`
+- **ホスト名**: \`$(hostname 2>/dev/null || echo unknown)\`
+- **カーネル**: \`$(uname -r)\`
+
+## チェック結果一覧
+
+| 判定 | 層 | 監査項目 | 実測値・詳細 |
+| :---: | :--- | :--- | :--- |
+EOF
+
+# --- 第 1 層: GRUB / ブート ---
+if [ -f /etc/grub.d/40_custom ] && grep -q 'password_pbkdf2' /etc/grub.d/40_custom 2>/dev/null; then
+  record_result PASS "L1:Boot" "GRUB2 PBKDF2 保護" "40_custom に password_pbkdf2 設定済 ($(stat -c '%a' /etc/grub.d/40_custom))"
+else
+  record_result FAIL "L1:Boot" "GRUB2 PBKDF2 保護" "/etc/grub.d/40_custom に password_pbkdf2 未設定"
+fi
+
+if [ -r /boot/grub/grub.cfg ]; then
+  grub_mode="$(stat -c '%a' /boot/grub/grub.cfg)"
+  if [ "$grub_mode" = "600" ] || [ "$grub_mode" = "400" ]; then
+    record_result PASS "L1:Boot" "grub.cfg 権限保護" "/boot/grub/grub.cfg mode=${grub_mode}"
+  else
+    record_result WARN "L1:Boot" "grub.cfg 権限保護" "/boot/grub/grub.cfg mode=${grub_mode} (推奨 600/400)"
+  fi
+  if python3 - /boot/grub/grub.cfg <<'PYEOF'
+from pathlib import Path
+import re, sys
+txt = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+entries = re.findall(r"^\s*menuentry\s+['\"]([^'\"]+)['\"]([^\n{]*)\{", txt, re.MULTILINE)
+norm = sum(1 for t, o in entries if "--unrestricted" in o and "recovery" not in t.lower() and "cleangate maintenance" not in t.lower())
+rec_bad = sum(1 for t, o in entries if "--unrestricted" in o and ("recovery" in t.lower() or "リカバリ" in t))
+sys.exit(0 if (norm >= 1 and rec_bad == 0) else 1)
+PYEOF
+  then
+    record_result PASS "L1:Boot" "grub.cfg --unrestricted 分離" "通常起動のみ --unrestricted / リカバリー認証保護済"
+  else
+    record_result FAIL "L1:Boot" "grub.cfg --unrestricted 分離" "通常起動またはリカバリーの --unrestricted 設定異常"
+  fi
+fi
+
+if [ -x /etc/grub.d/41_cleangate_maintenance ]; then
+  record_result PASS "L1:Boot" "GRUB2 認証付き保守非常口" "/etc/grub.d/41_cleangate_maintenance 配置済"
+else
+  record_result WARN "L1:Boot" "GRUB2 認証付き保守非常口" "未配置"
+fi
+
+# --- 第 2 層: OS・アカウント・カーネル・USBGuard・通信 ---
+if id cg-admin >/dev/null 2>&1 && id -nG cg-admin | tr ' ' '\n' | grep -qx sudo; then
+  record_result PASS "L2:Account" "保守管理者 (cg-admin)" "存在・sudo 所属"
+else
+  record_result FAIL "L2:Account" "保守管理者 (cg-admin)" "未作成または sudo 非所属"
+fi
+
+if id streamlit-svc >/dev/null 2>&1; then
+  record_result PASS "L2:Account" "アプリ実行専用 (streamlit-svc)" "$(id streamlit-svc)"
+else
+  record_result FAIL "L2:Account" "アプリ実行専用 (streamlit-svc)" "未作成"
+fi
+
+if id cleangate >/dev/null 2>&1; then
+  bad_grps=()
+  for g in sudo lxd adm cdrom dip plugdev lpadmin ollama docker; do
+    if id -nG cleangate | tr ' ' '\n' | grep -qx "$g"; then
+      bad_grps+=("$g")
+    fi
+  done
+  if [ "${#bad_grps[@]}" -eq 0 ]; then
+    record_result PASS "L2:Account" "キオスクユーザー権限剥奪 (cleangate)" "過剰グループ 0 件 ($(id -nG cleangate))"
+  else
+    record_result FAIL "L2:Account" "キオスクユーザー権限剥奪 (cleangate)" "残存特権グループ: ${bad_grps[*]}"
+  fi
+else
+  record_result FAIL "L2:Account" "キオスクユーザー (cleangate)" "未存在"
+fi
+
+if [ -d /opt/ai-cleangate ] && [ "$(stat -c '%U:%G' /opt/ai-cleangate)" = "root:root" ]; then
+  record_result PASS "L2:FS" "/opt/ai-cleangate 所有権" "root:root mode=$(stat -c '%a' /opt/ai-cleangate)"
+else
+  record_result FAIL "L2:FS" "/opt/ai-cleangate 所有権" "未配置または root:root 以外"
+fi
+
+if [ -d /var/lib/cleangate/DATA ] && [ "$(stat -c '%U:%G %a' /var/lib/cleangate/DATA)" = "streamlit-svc:streamlit-svc 700" ]; then
+  record_result PASS "L2:FS" "/var/lib/cleangate/DATA 隔離" "streamlit-svc:streamlit-svc mode=700"
+else
+  record_result FAIL "L2:FS" "/var/lib/cleangate/DATA 隔離" "所有権または 0700 不適合"
+fi
+
+sysrq_val="$(sysctl -n kernel.sysrq 2>/dev/null || echo '?')"
+if [ "$sysrq_val" = "0" ]; then
+  record_result PASS "L2:Kernel" "Magic SysRq 無効化" "kernel.sysrq=0"
+else
+  record_result FAIL "L2:Kernel" "Magic SysRq 無効化" "kernel.sysrq=${sysrq_val} (目標 0)"
+fi
+
+if [ -f /etc/systemd/logind.conf.d/99-cleangate-kiosk.conf ] && grep -q '^NAutoVTs=0$' /etc/systemd/logind.conf.d/99-cleangate-kiosk.conf; then
+  record_result PASS "L2:VT" "logind VT 制限" "NAutoVTs=0 設定済"
+else
+  record_result FAIL "L2:VT" "logind VT 制限" "未設定"
+fi
+
+if [ -f /etc/dconf/db/local.d/locks/20-cleangate-kiosk-lockdown ]; then
+  record_result PASS "L2:VT" "dconf VT/WM/a11y ロック" "ロックファイル配置済"
+else
+  record_result FAIL "L2:VT" "dconf VT/WM/a11y ロック" "未配置"
+fi
+
+if systemctl is-active usbguard.service >/dev/null 2>&1 && [ -f /etc/usbguard/rules.conf ] && [ "$(stat -c '%a' /etc/usbguard/rules.conf)" = "600" ]; then
+  record_result PASS "L2:USB" "USBGuard 稼働＆権限" "active, rules.conf mode=600"
+else
+  record_result WARN "L2:USB" "USBGuard 稼働＆権限" "active=$(systemctl is-active usbguard.service 2>/dev/null || echo unknown)"
+fi
+
+if [ -f /etc/udev/rules.d/98-cleangate-usb-automount.rules ]; then
+  if [ -d /run/cleangate-usb ] && [ "$(stat -c '%U:%G %a' /run/cleangate-usb)" = "root:streamlit-svc 750" ]; then
+    record_result PASS "L2:USB" "セキュア USB 自動マウント" "98-cleangate-usb-automount.rules 配置済 (/run/cleangate-usb root:streamlit-svc 750)"
+  else
+    record_result WARN "L2:USB" "セキュア USB 自動マウント" "udev ルール有、/run/cleangate-usb 権限要確認"
+  fi
+else
+  record_result FAIL "L2:USB" "セキュア USB 自動マウント" "未配置"
+fi
+
+if command -v nft >/dev/null 2>&1 && nft list table inet cleangate_kiosk >/dev/null 2>&1; then
+  record_result PASS "L2:Net" "nftables ループバック限定" "table inet cleangate_kiosk 適用済"
+else
+  record_result FAIL "L2:Net" "nftables ループバック限定" "未適用"
+fi
+
+if [ -f /etc/modprobe.d/blacklist-cleangate-net.conf ]; then
+  record_result PASS "L2:Net" "外部通信モジュール遮断 (airgap)" "blacklist-cleangate-net.conf 存在"
+else
+  record_result FAIL "L2:Net" "外部通信モジュール遮断 (airgap)" "未適用"
+fi
+
+for svc in avahi-daemon.service cups.service; do
+  st="$(systemctl is-active "$svc" 2>/dev/null || echo inactive)"
+  if [ "$st" != "active" ]; then
+    record_result PASS "L2:Service" "不要サービス停止 ($svc)" "active=$st"
+  else
+    record_result WARN "L2:Service" "不要サービス停止 ($svc)" "稼働中 (active)"
+  fi
+done
+
+# --- 第 3 層: GNOME Kiosk Wayland ---
+if [ -r /var/lib/AccountsService/users/cleangate ] && grep -q '^Session=gnome-kiosk-script-wayland$' /var/lib/AccountsService/users/cleangate; then
+  record_result PASS "L3:Wayland" "GNOME Kiosk セッション" "cleangate -> gnome-kiosk-script-wayland (GNOME 50 公式)"
+else
+  record_result FAIL "L3:Wayland" "GNOME Kiosk セッション" "gnome-kiosk-script-wayland 未設定"
+fi
+
+if [ -f /usr/local/libexec/cleangate-kiosk/session.sh ] && \
+   [ "$(stat -c '%U:%G %a' /usr/local/libexec/cleangate-kiosk/session.sh)" = "root:root 755" ] && \
+   [ -f /etc/systemd/user/org.gnome.Kiosk.Script.service.d/override.conf ] && \
+   grep -q '^ExecStart=/usr/local/libexec/cleangate-kiosk/session.sh$' /etc/systemd/user/org.gnome.Kiosk.Script.service.d/override.conf; then
+  if [ ! -e /home/cleangate/.config/systemd/user/org.gnome.Kiosk.Script.service ] && \
+     [ ! -e /home/cleangate/.config/systemd/user/org.gnome.Kiosk.Script.service.d ]; then
+    record_result PASS "L3:Wayland" "キオスクセッション改ざん保護" "systemd user drop-in + session.sh (root:root 755)・ユーザー上書きなし"
+  else
+    record_result FAIL "L3:Wayland" "キオスクセッション改ざん保護" "/home/cleangate/.config/systemd/user に不正な上書きユニットを検出"
+  fi
+else
+  record_result FAIL "L3:Wayland" "キオスクセッション改ざん保護" "org.gnome.Kiosk.Script.service drop-in または session.sh 未配置"
+fi
+
+# --- 第 4 層: Google Chrome マネージドポリシー ---
+CHROME_POLICY="/etc/opt/chrome/policies/managed/cleangate-kiosk.json"
+if [ -f "$CHROME_POLICY" ] && python3 - "$CHROME_POLICY" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("DeveloperToolsAvailability") == 2
+assert d.get("DownloadRestrictions") == 3
+assert d.get("PrintingEnabled") is False
+assert d.get("AllowFileSelectionDialogs") is False
+assert "http://127.0.0.1:8501" in d.get("URLAllowlist", [])
+assert "ws://127.0.0.1:8501" in d.get("URLAllowlist", [])
+assert "*" in d.get("URLBlocklist", [])
+PYEOF
+then
+  record_result PASS "L4:Browser" "Chrome マネージドポリシー" "必須キー全件検証 PASS ($CHROME_POLICY)"
+else
+  record_result FAIL "L4:Browser" "Chrome マネージドポリシー" "未配置または必須キー不足"
+fi
+
+# --- 第 5 層: Streamlit / systemd サンドボックス / cleangate-privd ---
+if systemctl is-active cleangate-privd.service >/dev/null 2>&1 && [ -S /run/cleangate-privd/control.sock ]; then
+  sock_stat="$(stat -c '%U:%G %a' /run/cleangate-privd/control.sock)"
+  if [ "$sock_stat" = "root:streamlit-svc 660" ]; then
+    record_result PASS "L5:Privd" "cleangate-privd ソケット" "active ($sock_stat)"
+  else
+    record_result FAIL "L5:Privd" "cleangate-privd ソケット" "権限異常 ($sock_stat)"
+  fi
+else
+  record_result FAIL "L5:Privd" "cleangate-privd ソケット" "未稼働またはソケット未存在"
+fi
+
+if systemctl is-active cleangate-app.service >/dev/null 2>&1 && python3 - <<'PYEOF'
+import sys, urllib.request
+for u in ("http://127.0.0.1:8501/_stcore/health", "http://127.0.0.1:8501"):
+    try:
+        with urllib.request.urlopen(u, timeout=2.0) as resp:
+            if 200 <= resp.status < 500:
+                sys.exit(0)
+    except Exception:
+        pass
+sys.exit(1)
+PYEOF
+then
+  record_result PASS "L5:App" "cleangate-app.service 稼働" "active / 127.0.0.1:8501 応答 OK"
+else
+  record_result FAIL "L5:App" "cleangate-app.service 稼働" "未稼働または 8501 無応答"
+fi
+
+if command -v systemd-analyze >/dev/null 2>&1 && [ -f /etc/systemd/system/cleangate-app.service ]; then
+  sec_line="$(LC_ALL=C systemd-analyze security cleangate-app.service --no-pager 2>/dev/null | grep -E 'Overall exposure level' || true)"
+  score="$(printf '%s' "$sec_line" | grep -oE '[0-9]+\.[0-9]+' | head -n 1 || echo '9.9')"
+  if python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) <= 4.0 else 1)" "$score"; then
+    record_result PASS "L5:Sandbox" "systemd-analyze security スコア" "score=${score} (目標 <= 4.0)"
+  else
+    record_result WARN "L5:Sandbox" "systemd-analyze security スコア" "score=${score} (目標 <= 4.0 / 詳細要確認)"
+  fi
+fi
+
+# --- リスニングポート・任意 Lynis ---
+{
+  echo ""
+  echo "## サマリー"
+  echo ""
+  echo "- **PASS**: ${PASS_COUNT} 件"
+  echo "- **WARN**: ${WARN_COUNT} 件"
+  echo "- **FAIL**: ${FAIL_COUNT} 件"
+  echo ""
+  echo "## リスニングポート一覧 (ss -tulpn)"
+  echo ""
+  echo '```text'
+  ss -tulpn 2>/dev/null || true
+  echo '```'
+} >> "$REPORT_FILE"
+
+if [ "$WITH_LYNIS" -eq 1 ] && command -v lynis >/dev/null 2>&1; then
+  echo "[INFO] Lynis クイック監査を実行しています..."
+  {
+    echo ""
+    echo "## Lynis 監査サマリー"
+    echo ""
+    echo '```text'
+    lynis audit system --quick --no-colors 2>&1 | grep -E '(Hardening index|Tests performed|Warnings|Suggestions)' || true
+    echo '```'
+  } >> "$REPORT_FILE"
+fi
+
+cp -f "$REPORT_FILE" "$LATEST_FILE"
+
+# 接続中 USB へレポート自動コピー＋sync
+detect_usb_dir() {
+  if [ -n "$USB_DIR" ] && [ -d "$USB_DIR" ]; then
+    printf '%s' "$USB_DIR"
+    return 0
+  fi
+  for base in /run/cleangate-usb "/run/media/${SUDO_USER:-${USER:-root}}" "/media/${SUDO_USER:-${USER:-root}}"; do
+    if [ -d "$base" ]; then
+      for d in "$base"/*; do
+        if [ -d "$d" ] && [ -w "$d" ] && [ "$(basename "$d")" != "CG_BOOTKEY" ]; then
+          printf '%s' "$d"
+          return 0
+        fi
+      done
+    fi
+  done
+  return 1
+}
+
+USB_TARGET="$(detect_usb_dir || true)"
+if [ -n "$USB_TARGET" ]; then
+  mkdir -p "$USB_TARGET/KIOSK_AUDIT_REPORT"
+  cp -f "$REPORT_FILE" "$USB_TARGET/KIOSK_AUDIT_REPORT/"
+  cp -f "$LATEST_FILE" "$USB_TARGET/KIOSK_AUDIT_REPORT/"
+  sync
+  echo ""
+  echo "[OK] 監査レポートを USB へ保存しました: $USB_TARGET/KIOSK_AUDIT_REPORT/$(basename "$REPORT_FILE")"
+fi
+
+echo ""
+echo "=== 監査完了: PASS=${PASS_COUNT} / WARN=${WARN_COUNT} / FAIL=${FAIL_COUNT} ==="
+echo "  ローカル保存先: $REPORT_FILE"
+
+if [ "$FAIL_COUNT" -gt 0 ]; then
+  exit 2
+fi

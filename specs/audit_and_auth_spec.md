@@ -3,7 +3,7 @@
 - **文書版数**: v1.6（要確認連動ジャンプ・フッター1行化・敬称誤検出除外・匿名化/再検査精度強化 v1.24 同期版）
 - **作成日**: 2026-12-24（最終改訂：2027-01-01）
 - **ステータス**: **実装・自動テスト検証済み（Version 1.24 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・育成辞書 2DB ＆ 敬称誤検出除外 ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・匿名化／独立再検査エンジン（[src/common.py](../src/common.py) / [src/anonymizer.py](../src/anonymizer.py) / [src/rechecker.py](../src/rechecker.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`・[src/ui/warning_jump.py](../src/ui/warning_jump.py)）・起動鍵 USB ＆ OS 自動ログイン（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh) / [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）まで実装・開発機ユニットテスト（99 passed）および 300 ファイル評価コーパス検証済み（起動鍵 USB・OS 自動ログイン・基本認証/監査基盤は Ubuntu 評価機実機検証済み。Version 1.19〜1.24 の追加 UI・敬称誤検出除外・匿名化/再検査強化の評価機実機確認は`【未検証】`）。
-- **関連文書**: [commercial_spec.md](commercial_spec.md) / [database_spec.md](database_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [setup_step1_record.md](../docs/setup_step1_record.md)
+- **関連文書**: [kiosk_spec.md](kiosk_spec.md) / [commercial_spec.md](commercial_spec.md) / [database_spec.md](database_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [setup_step1_record.md](../docs/setup_step1_record.md)
 - **想定適合水準**: 個人情報保護法ガイドライン、厚生労働省「医療情報システムの安全管理に関するガイドライン 第6.0版」、金融機関（FISC 安全対策基準）、自治体・行政受託案件および士業法人の内部監査・外部監査要件。
 
 ---
@@ -37,7 +37,7 @@
   - 平文保存を禁止し、ユーザー個別のランダムソルト付き鍵導出ハッシュ（Python 標準 `hashlib.scrypt` または `pbkdf2_hmac("sha256", ...)`）で保存する。
   - **連続失敗ロック**: 同一担当者または端末全体で連続 5 回認証失敗した場合、60 秒間ロックし `LOGIN_FAIL` を監査ログへ記録する。
 - **ブラウザ側のパスワード保存・自動生成の完全禁止（実装済み）**:
-  - Firefox エンタープライズポリシー（[scripts/setup-firefox-policy.sh](../scripts/setup-firefox-policy.sh) → `/etc/firefox/policies/policies.json`）で `PasswordManagerEnabled: false`・`OfferToSaveLogins: false`・`DisableFormHistory: true`・`DisableFirefoxAccounts: true` および関連 `Preferences` 5 項目を `Status: "locked"` で強制固定し、かつ UI 上の全パスワード／PIN／パスフレーズ入力欄に `autocomplete="off"` を設定する。
+  - キオスク専用機モード（[kiosk_spec.md](kiosk_spec.md)）では Google Chrome Stable（`.deb`）マネージドポリシー（[scripts/kiosk/setup-chrome-policy.sh](../scripts/kiosk/setup-chrome-policy.sh) → `/etc/opt/chrome/policies/managed/cleangate-kiosk.json`）でパスワード保存・自動入力・履歴・ファイル選択・印刷・DevTools・任意 URL 遷移を強制遮断する。通常デスクトップ互換環境では Firefox エンタープライズポリシー（[scripts/setup-firefox-policy.sh](../scripts/setup-firefox-policy.sh) → `/etc/firefox/policies/policies.json`）を維持し、さらに UI 上の全パスワード／PIN／パスフレーズ入力欄に `autocomplete="off"` を設定する。
 - **初期セットアップ**:
   - 初回起動時（有効な管理者が 0 名の場合）のみ「初回セットアップ（管理者登録 / バックアップ復元）」画面を表示し、管理者 ID・氏名・初期 PIN を設定する（ハードコードされた固定パスワードを残さない）。代替機移行時は同画面の「バックアップから復元」タブから `.cgbackup` で復元可能。
 
@@ -80,6 +80,8 @@
 | 育成辞書の USB エクスポート／マージインポート・更新辞書 USB 取込 | ❌ | ✅ | 自動記録（機密警告確認＋管理者再認証） |
 | 故障 BCP・移行用まるごとバックアップ／復元（暗号化アーカイブ） | ❌ | ✅ | 自動記録 |
 | オフライン時刻確認・時刻校正 | ❌ | ✅ | 自動記録 |
+| 端末電源オフ／再起動・承認済み USB の安全取り外し（キオスク UI 経由） | ✅ | ✅ | 自動記録（`SYSTEM_POWEROFF` / `SYSTEM_REBOOT` / `USB_EJECT`） |
+| キオスク保守モードへの切替（`cg-admin` 切替・管理者 PIN 再認証＋2 段階確認） | ❌ | ✅ | 自動記録（`MAINTENANCE_MODE_ENTER`） |
 | **監査ログの手動削除・編集・初期化** | **❌ 不可** | **❌ 不可** | **UI／アプリから完全禁止** |
 
 > **設定モーダルの権限制御（実装済み）**: 管理者は全 6 タブ（`地元辞書` / `ユーザー管理` / `詳細オプション` / `監査ログ` / `時刻点検・校正` / `BCP バックアップ`、空間記憶保護のため並び順を完全固定）を利用可能。AI 検出感度は 3 段階プリセット（「標準（おすすめ）」「厳しめ」「やや緩め」＋上級者向け数値調整）を提供する。一般ユーザーはタブ非表示とし、簡潔な案内と「管理者へ切替（ログアウト）」ボタン、および地元辞書の日常編集（閲覧・追加・無効化・再有効化）のみ表示する（画面簡素化のため役割比較表の展開 UI は廃止）。
@@ -162,6 +164,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 | **監査・保持** | `AUDIT_VERIFY` / `AUDIT_EXPORT` / `RETENTION_PRUNE` | 検証結果（改ざん件数）・エクスポート期間と CSV ハッシュ・自動ローテーション境界チェックポイント |
 | **BCP・バックアップ** | `BACKUP_EXPORT` / `BACKUP_RESTORE` | バックアップアーカイブ SHA-256・対象 DB スナップショット件数・復元元検証結果（ハッシュチェーン検証 PASS/FAIL） |
 | **オフライン時刻** | `TIME_CHECK` / `TIME_ADJUST` / `CLOCK_ANOMALY` | 点検確認結果・変更前後時刻＆補正秒数・巻き戻し／異常ジャンプ検知内容 |
+| **キオスク端末制御** | `USB_EJECT` / `SYSTEM_POWEROFF` / `SYSTEM_REBOOT` / `MAINTENANCE_MODE_ENTER` | 安全取外し対象 USB ラベル・電源操作種別・保守モード切替（管理者 PIN 再認証済） |
 
 ### 4.3 改ざん検知（ハッシュチェーン）と検証機能
 - 各レコード挿入時、`prev_hash`（直前 `id` の `entry_hash`。初回は `"GENESIS"`）および本行の全主要フィールドを正規化 JSON で結合し、SHA-256 を算出して `entry_hash` へ保存する。
@@ -209,11 +212,11 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
   1. **時刻巻き戻し検知（`rollback`）**: `T_now < T_last`（許容閾値 0 秒。1 秒でも過去なら検知し、時刻校正による復旧を要求）
   2. **異常な未来飛び検知（`future_jump`）**: `T_now > T_last + 30日`（※長期休業明けの正当な経過である場合は、管理者が時刻確認・承認を行うことで `TIME_CHECK` 記録の上、ブロック解除）
   3. **USB／ローカル控えリリース下限チェック（`release_floor`）**: 接続中 USB の `UPDATE/RELEASE_INFO.txt`・USB 直下 `RELEASE_INFO.txt`・ローカル控え `PROJECT_ROOT/RELEASE_INFO.txt` の最新 `Built At` 日時より `T_now` が過去である場合も電池切れ異常として警告・ブロック。
-- **時刻異常時のバイパス許可 13 アクションと非信頼時刻マーカー（実装済み）**:
-  - 復旧・監査・認証を阻害しないため、`CLOCK_GUARD_BYPASS_ACTIONS` の 13 種（`CLOCK_ANOMALY`, `TIME_CHECK`, `TIME_ADJUST`, `LOGIN_OK`, `LOGIN_FAIL`, `LOGOUT`, `AUTO_LOCK`, `USER_ADD`, `USER_DISABLE`, `USER_PIN_RESET`, `AUDIT_VERIFY`, `AUDIT_EXPORT`, `RETENTION_PRUNE`）のみ異常時も記録を許可し、時刻系 3 種以外のイベントには `note` へ `clock_untrusted=1` を自動付与して信頼基準時刻 `T_last` 算出から除外する。同一異常エピソード中の `CLOCK_ANOMALY` 重複記録は `audit_meta.last_clock_anomaly_signature` で抑止する。
+- **時刻異常時のバイパス許可 17 アクションと非信頼時刻マーカー（実装済み）**:
+  - 復旧・監査・認証・端末終了を阻害しないため、`CLOCK_GUARD_BYPASS_ACTIONS` の 17 種（`CLOCK_ANOMALY`, `TIME_CHECK`, `TIME_ADJUST`, `LOGIN_OK`, `LOGIN_FAIL`, `LOGOUT`, `AUTO_LOCK`, `USER_ADD`, `USER_DISABLE`, `USER_PIN_RESET`, `AUDIT_VERIFY`, `AUDIT_EXPORT`, `RETENTION_PRUNE`, `USB_EJECT`, `SYSTEM_POWEROFF`, `SYSTEM_REBOOT`, `MAINTENANCE_MODE_ENTER`）のみ異常時も記録を許可し、時刻系 3 種以外のイベントには `note` へ `clock_untrusted=1` を自動付与して信頼基準時刻 `T_last` 算出から除外する。同一異常エピソード中の `CLOCK_ANOMALY` 重複記録は `audit_meta.last_clock_anomaly_signature` で抑止する。
 
 #### ② 管理者専用のオフライン時刻校正 UI ＋ 最小権限ヘルパー
-- 業務ユーザー（`cleangate`）に汎用 `sudo` 権限を与えず、時刻設定のみを行う専用スクリプト `/usr/local/sbin/cleangate-set-time`（[scripts/setup-clock-helper.sh](../scripts/setup-clock-helper.sh) で配置、`timedatectl set-time` および `hwclock --systohc` を実行し、年レンジ `2020〜2099` および暦上の実在性を厳格検証）のみを `/etc/sudoers.d/cleangate-time` で限定許可する。
+- キオスク専用機モード（[kiosk_spec.md](kiosk_spec.md)）では `cleangate-app.service`（`User=streamlit-svc`, `NoNewPrivileges=yes`）から専用ローカル特権ヘルパーデーモン **`cleangate-privd`**（Unix ソケット `/run/cleangate-privd/control.sock`, `SO_PEERCRED` 検証）経由で `/usr/local/sbin/cleangate-set-time` を呼び出す。非キオスク互換環境では従来通り `/etc/sudoers.d/cleangate-time` による最小権限 `sudo -n` へフォールバックする（[scripts/setup-clock-helper.sh](../scripts/setup-clock-helper.sh)）。
 - 管理者はスマートフォン等の正確な時計と照合し、設定画面「時刻点検・校正」から現在時刻を入力＋管理者 PIN 再認証のうえ校正できる（**1 分超の巻き戻し［`> 60秒`］または 1 日超の変更［`> 86400秒`］時は変更理由の入力が必須**）。
 - 校正実行時、**変更前時刻・変更後時刻・補正差分（秒）・実施管理者 ID** を `TIME_ADJUST` として監査ログへ強制記録する。
 

@@ -95,15 +95,16 @@ def main() -> None:
         )
 
     # 3. 初回セットアップ / 入口認証ゲート（時刻異常時も管理者ログイン・校正のため許可）
+    power_dialog_open = st.session_state.get("power_confirm_mode") in ("poweroff", "reboot")
     if not auth_store.has_any_active_admin():
         render_initial_setup_screen(auth_store, logger)
-        if st.session_state.get("show_help"):
+        if not power_dialog_open and st.session_state.get("show_help"):
             show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
     if current_user is None:
         render_login_screen(auth_store, logger)
-        if st.session_state.get("show_help"):
+        if not power_dialog_open and st.session_state.get("show_help"):
             show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
@@ -113,11 +114,11 @@ def main() -> None:
     # 3.5 時刻異常検知中は匿名化・承認・保存処理を一時ブロック
     if not clock_status.ok:
         render_clock_blocked_screen(current_user)
-        if st.session_state.get("show_settings"):
+        if not power_dialog_open and st.session_state.get("show_settings"):
             show_settings_dialog(
                 anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
             )
-        elif st.session_state.get("show_help"):
+        elif not power_dialog_open and st.session_state.get("show_help"):
             show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
@@ -157,17 +158,18 @@ def main() -> None:
     if pending_items:
         render_list_screen(pending_items, anonymizer, logger, current_user, app_settings)
     elif completed_info:
-        render_complete_screen(completed_info, logger)
+        render_complete_screen(completed_info, logger, current_user)
     else:
         render_initial_screen(anonymizer, logger, current_user, app_settings)
 
-    # 7. アクティブモーダル描画（ファイル詳細は 2 ペイン右側へ常時表示）
-    if st.session_state.get("show_settings"):
-        show_settings_dialog(
-            anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
-        )
-    elif st.session_state.get("show_help"):
-        show_help_dialog()
+    # 7. アクティブモーダル描画（ファイル詳細は 2 ペイン右側へ常時表示・@st.dialog は 1 つだけ開く）
+    if not power_dialog_open:
+        if st.session_state.get("show_settings"):
+            show_settings_dialog(
+                anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
+            )
+        elif st.session_state.get("show_help"):
+            show_help_dialog()
 
     st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
 

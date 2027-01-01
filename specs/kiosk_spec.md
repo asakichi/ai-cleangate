@@ -1,0 +1,146 @@
+# AI CleanGate キオスク端末化 設計・運用仕様書（SSOT）
+
+- **文書版数**: v1.0（Phase 1〜3 実装・スクリプト化正本）
+- **作成日**: 2027-01-01
+- **位置づけ**: 本書は、オフライン専用匿名化端末 **AI CleanGate** を [Ubuntu Streamlitキオスク構築ガイド.md](../docs/research/Ubuntu%20Streamlit%E3%82%AD%E3%82%AA%E3%82%B9%E3%82%AF%E6%A7%8B%E7%AF%89%E3%82%AC%E3%82%A4%E3%83%89.md) の 5 層多層防御原則に基づきキオスク専用機化するための技術仕様・権限分離・例外統制・運用保守手順の単一参照正本（SSOT）である。
+- **関連文書**: [audit_and_auth_spec.md](audit_and_auth_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [commercial_spec.md](commercial_spec.md) / [database_spec.md](database_spec.md) / [kiosk_pentest_checklist.md](../docs/kiosk_pentest_checklist.md)
+- **事実区分表記**: 実測・一次確認済み事項を `【確認済み】`、実機検証待ち事項を `【未検証】`、推測・目安を `【推測】` と明示する。
+
+---
+
+## 1. 確定設計方針（5 大トレードオフ合意）
+
+| 項目 | 確定採用方針 | 採用理由・既存資産との整合 |
+| :--- | :--- | :--- |
+| **① ブラウザ** | **Google Chrome Stable（`.deb`・非 Snap）** | `/etc/opt/chrome/policies/managed/cleangate-kiosk.json` による厳格な強制ポリシー適用と、`snap-confine` 権限昇格脆弱性（CVE-2026-8933 等）の影響面回避を両立する。 |
+| **② USB 制御** | **USBGuard 承認済みデータ交換 USB ホワイトリスト** | `VID:PID` ＋ 固有シリアル ＋ マスストレージ限定（`08:06:50` / USB 3.0 UASP `08:06:62`）の登録済み USB のみ許可し、未登録ストレージを `block`（マウント遮断しつつ新規登録可）、BadUSB（未登録 HID）・USB-NIC・不要な内蔵カメラ／Bluetooth を即時 `reject` する。 |
+| **③ ルート FS 保護** | **OverlayFS 不採用 ＋ 所有権分離 ＋ systemd 厳格隔離** | 監査ログ DB・育成辞書 DB の永続書込とオフライン保守の確実性を優先し、`/opt/ai-cleangate`（`root:root` 読み取り専用）と `/var/lib/cleangate/DATA`（`streamlit-svc:streamlit-svc 0700` RW）の所有権分離＋`ProtectSystem=strict` で改ざん耐性を確保する。 |
+| **④ 特権操作分離** | **専用ローカル特権ヘルパーデーモン `cleangate-privd`** | Unix ソケット（`/run/cleangate-privd/control.sock`）とカーネル検証 `SO_PEERCRED`（`UID == streamlit-svc` 限定）により、`cleangate-app.service` の `NoNewPrivileges=yes` を完全維持したまま 4 操作（時刻校正・USB 安全取外し・電源制御・保守モード切替）を提供する。 |
+| **⑤ 適用対象** | **既存評価機移行 ＆ 外販納品標準の両対応スクリプト化** | 既存評価機（Ubuntu Desktop `26.04.1 LTS` / `iiyama NS70MU`）からの非破壊移行と、新規外販機への再現可能な標準構築を単一スクリプト群（`scripts/kiosk/`）で両立する。 |
+
+### 1.1 既存セキュリティ資産の 100% 非破壊継承
+
+- **LUKS2 フルディスク暗号化 ＆ 起動鍵 USB**: 持ち出し可能ノート PC 前提のため **TPM 2.0 自動復号は引き続き不採用** とする。既存の起動鍵 USB（`ext4` / `LABEL=CG_BOOTKEY`、正鍵スロット 1・予備スロット 2、スロット 0 手動パスフレーズ永久保護、未挿し時 8 秒フォールバック、`UDISKS_IGNORE=1`）をそのまま維持する。
+- **物理・カーネル通信遮断**: 既存の [cleangate-airgap.sh](../scripts/cleangate-airgap.sh)（全 21 通信モジュール blacklist・`rfkill`・ネットワーク／自動更新サービスマスク）を継承し、`dracut` / `update-initramfs` 両対応および `nftables` 連動へ拡張する。
+- **ハードウェア固有対策**: 評価機のタッチパッド恒久復旧ユニット（`reload-touchpad.service`）および第 2 段階ベンチマーク資産（`ollama.service`）を既定では非破壊維持する（外販機納品時のみ `--disable-ollama` で停止選択可）。
+- **アプリ層セキュリティ**: 個人 PIN（4〜6 桁・必須固定）、無操作自動ロック（既定 3 分）、手動修正ドラフト保護、追記専用ハッシュチェーン監査ログ、用途別 2DB、オフライン時刻防衛、暗号化 BCP バックアップを 100% 維持する。
+
+---
+
+## 2. 評価機ベースライン実測値（`【確認済み】`）
+
+評価機事前調査レポート（[kiosk_prep_auto_20270101_113823.md](../docs/KIOSK_PREP_REPORT/kiosk_prep_auto_20270101_113823.md)）に基づく確定環境情報：
+
+| 区分 | 実測値（`【確認済み】`） | 設計への反映 |
+| :--- | :--- | :--- |
+| **OS / Kernel** | Ubuntu Desktop `26.04.1 LTS` (`resolute`) / Kernel `7.0.0-56-generic`（`dracut`・`update-initramfs` 有） | `dracut` 優先・有効カーネル限定再生成を標準化 |
+| **systemd** | `systemd 259`（AppArmor / Seccomp / BPF / Audit 有効） | cgroup v2 サンドボックス完全活用 |
+| **Python / Streamlit** | Python `3.14.4` / Streamlit `1.68.0` / RAM `30Gi`（空き `28Gi`）・Swap `8.0Gi` | `MemoryMax=6G`・`CPUQuota=85%`・`TasksMax=256` で十分な余裕を確保 |
+| **導入済みキオスク関連パッケージ** | `gnome-kiosk` (`50.0-1`), `gnome-kiosk-script-session` (`50.0-1`), `usbguard` (`1.1.4+ds-2`), `nftables` (`1.1.6-1`), `auditd` (`1:4.1.2-1ubuntu0.1`), `lynis` (`3.1.6-1`), `udisks2` (`2.10.91-1ubuntu2.1`), `google-chrome-stable` (`159.0.8154.112-1`), `ibus` (`1.5.34~rc2`), `ibus-mozc` (`2.29.5160`), `dconf-cli`, `zenity`, `exfatprogs` | 評価機は追加オンライン接続なしで Phase 3 セットアップを実行可能 |
+| **Wayland セッション定義** | `/usr/share/wayland-sessions/` に `gnome-kiosk-script-wayland.desktop` / `ubuntu.desktop`（`/usr/share/xsessions/` は空） | `cleangate` = `gnome-kiosk-script-wayland`、`cg-admin` = `ubuntu` に確定 |
+| **現行過剰権限（要解消）** | `cleangate` (uid 1000) が `sudo`, `lxd`, `adm`, `cdrom`, `dip`, `plugdev`, `lpadmin`, `ollama` に所属 | `cg-admin` 実ログイン確認後（Stage 2）に一括剥奪 |
+| **不要リスニングサービス** | `avahi-daemon` (`*:5353`), `cupsd` (`127.0.0.1:631`), `chronyd` (`127.0.0.1:323`) | `setup-os-hardening.sh` で停止・無効化（`ollama` は既定維持） |
+| **USB 実構成** | 内蔵キーボード（PS/2）・タッチパッド（I2C）は USB 外。USB バス上はルートハブ 4 基（`1d6b:0002`×2, `1d6b:0003`×2）、内蔵カメラ `04f2:b6fb`（`via-port "3-7"`）、内蔵 BT `8087:0026`（`via-port "3-10"`）、データ交換 USB `1307:0165`（`serial="ec11c8e1f085d6"`, `08:06:50` 単一） | 内蔵カメラ・BT を明示 `reject`、データ交換 USB のみ固有シリアル＋`equals { 08:06:50 }` で許可 |
+
+---
+
+## 3. 5 層多層防御アーキテクチャ ＆ 3 ユーザー権限分離
+
+### 3.1 3 アカウント役割・権限分離マトリクス
+
+| OS アカウント | 種別 | セッション | 所属グループ | 許可範囲 | 禁止範囲 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`cg-admin`** | 保守管理者 | `ubuntu`（Wayland） | `cg-admin`, `sudo`, `adm` | オフライン更新・USBGuard 台帳登録・GRUB/監査確認・保守モード解除 | 日常の匿名化業務利用（パスワード封印管理） |
+| **`cleangate`** | キオスク表示専用 | `gnome-kiosk-script-wayland`（GNOME 50 公式） | `cleangate` のみ | Google Chrome（`--kiosk`）と IBus の実行のみ | `sudo`・`lxd`・その他特権グループ全剥奪。`/var/lib/cleangate/DATA`・`/run/cleangate-usb`・`cleangate-privd` ソケットへの直接アクセス不可 |
+| **`streamlit-svc`** | アプリ実行専用 | `/usr/sbin/nologin` | `streamlit-svc` のみ | `/opt/ai-cleangate` 読取、`/var/lib/cleangate/DATA` RW、`/run/cleangate-usb/*` RW、`cleangate-privd` ソケット通信、`127.0.0.1:8501` 待受 | 対話ログイン、アプリコード書換、外部通信、`sudo` / `setuid` 昇格（`NoNewPrivileges=yes`） |
+
+### 3.2 ファイルシステム所有権・パーミッション設計
+
+| パス | 所有者:グループ | 権限 | 用途 |
+| :--- | :--- | :---: | :--- |
+| `/opt/ai-cleangate/` | `root:root` | `0755`（内部ファイル `0644` / 実行可 `0755`） | アプリ本体・`.venv`・`config/`・`scripts/`（`streamlit-svc`・`cleangate` からは読み取り専用） |
+| `/var/lib/cleangate/DATA/` | `streamlit-svc:streamlit-svc` | `0700` | 業務一時領域 5 フォルダ ＋ 永続 2DB（`db/audit.db`, `db/dictionary.db`）。`cleangate` からは閲覧・改ざん不可 |
+| `/run/cleangate-usb/` | `root:streamlit-svc` | `0750` | 承認済みデータ交換 USB 自動マウント親ディレクトリ（`cleangate` からラベル含め完全不可視。配下各 USB は `exfat`/`vfat`/`ntfs` 限定で `uid=streamlit-svc,gid=streamlit-svc,fmask=0077,dmask=0077,noexec,nosuid,nodev`） |
+| `/run/cleangate-privd/control.sock` | `root:streamlit-svc` | `0660` | 特権ヘルパーデーモン通信用 Unix ソケット |
+| `/etc/cleangate/` | `root:root` | `0700` | 起動鍵台帳・USBGuard ホワイトリスト台帳（`usb-whitelist.json`）・初期設定バックアップ |
+| `/usr/local/libexec/cleangate-kiosk/session.sh` | `root:root` | `0755` | キオスクセッション起動スクリプト（`/etc/systemd/user/org.gnome.Kiosk.Script.service.d/override.conf`［`root:root 0644`］経由で GNOME 50 公式 `gnome-kiosk-script-wayland` セッションから起動し、`cleangate` によるリネーム置換・改ざんを根本遮断） |
+| `/run/user/<cleangate_uid>/cleangate-chrome-profile` | `cleangate:cleangate` | `0700` | Chrome 一時プロファイル（起動毎に初期化、tmpfs 上で揮発） |
+
+### 3.3 5 層防御マッピング
+
+1. **第 1 層（物理・ファームウェア・ブート）**: UEFI/BIOS 管理者パスワード・USB 起動禁止・Secure Boot（導入時手動設定）、LUKS2＋起動鍵 USB（スロット 0 永久保護）、GRUB2 PBKDF2 パスワード保護（通常起動のみ `--unrestricted`＋認証付き保守非常口エントリー `41_cleangate_maintenance`）。
+2. **第 2 層（OS・カーネル・USB・通信隔離）**: `cleangate-airgap`（全 21 通信モジュール blacklist）、`nftables`（`lo` のみ許可・他すべて `drop`）、`USBGuard`（承認済みデータ交換 USB ホワイトリスト・内蔵カメラ/BT/未登録 HID/USB-NIC 遮断）、`sysctl`（`kernel.sysrq=0`, `dmesg_restrict=1`, `kptr_restrict=2`, `yama.ptrace_scope=2`）、`logind`（`NAutoVTs=0`, `HandlePowerKey=ignore`, `HandleLidSwitch=suspend`）、不要サービス（`avahi-daemon`, `cups`, `chrony`）停止、`auditd` 重要パス監視。
+3. **第 3 層（Wayland コンポジタ）**: `gnome-kiosk-script-wayland` セッション、GDM3 自動ログイン（`cleangate`）、`dconf` ロックによる VT 切替（`switch-to-session-1..12`）・WM ショートカット・a11y ショートカット無効化、Chrome 監視ループ＋揮発プロファイル毎回初期化＋IBus/Mozc 日本語入力連携。
+4. **第 4 層（ブラウザ強制ポリシー）**: `/etc/opt/chrome/policies/managed/cleangate-kiosk.json` による単一 JSON 一元統制（`DeveloperToolsAvailability=2`, `DownloadRestrictions=3`, `PrintingEnabled=false`, `AllowFileSelectionDialogs=false`, `URLBlocklist=["*","chrome://*","file://*","view-source:*","javascript:*"]`, `URLAllowlist=["http://127.0.0.1:8501","ws://127.0.0.1:8501"]`, パスワード保存・履歴・WebUSB/BT/カメラ/マイク全無効）。
+5. **第 5 層（アプリ・プロセス隔離・特権分離）**: `.streamlit/config.toml`（`127.0.0.1:8501` 限定、`headless=true`, `runOnSave=false`, `maxUploadSize=1`, `disconnectedSessionTTL=30`, `enableXsrfProtection=true`, `showErrorDetails="none"`, `toolbarMode="minimal"`）、`cleangate-app.service`（`User=streamlit-svc`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `SystemCallFilter=@system-service`, `SystemCallErrorNumber=EPERM`, `MemoryDenyWriteExecute=yes`, `MemoryMax=6G`, `CPUQuota=85%`, `TasksMax=256`）、および特権分離デーモン `cleangate-privd`。
+
+---
+
+## 4. ローカル特権ヘルパーデーモン（`cleangate-privd`）仕様
+
+### 4.1 認証・プロトコル制約
+- **配置先**: `/usr/local/libexec/cleangate-privd/cleangate-privd.py`（Python 3 標準ライブラリのみ、外部依存ゼロ）
+- **ソケット**: `/run/cleangate-privd/control.sock`（`root:streamlit-svc`, `0660`）
+- **呼び出し元検証**: すべての接続に対し `getsockopt(SOL_SOCKET, SO_PEERCRED)` でピア `(pid, uid, gid)` を取得し、`uid == getpwnam("streamlit-svc").pw_uid` 以外は即時拒否する。
+- **フレーム制約**: UTF-8 JSON 1 行（改行 `\n` 終端）、最大 `1024` バイト、受信タイムアウト `5.0` 秒。シェル実行（`shell=True`）は一切禁止し、固定コマンド配列のみ実行する。
+
+### 4.2 許可操作（4 操作固定）
+
+| `action` | 必須パラメータ | 検証・実行内容 | 対応監査ログ |
+| :--- | :--- | :--- | :--- |
+| `set_time` | `target_time` (`YYYY-MM-DD HH:MM:SS`) | 形式＋暦実在性（2020〜2099 年）検証後、`/usr/local/sbin/cleangate-set-time`（または `timedatectl set-time` + `hwclock --systohc`）を実行 | `TIME_ADJUST` |
+| `eject_usb` | `mount_path` (`/run/cleangate-usb/<LABEL>`) | シンボリックリンク解決後パスが `/run/cleangate-usb` 直下 1 階層かつ `/proc/mounts` 実マウントであることを検証。`sync` → `umount` → ブロックデバイス `udisksctl power-off`（ベストエフォート）→ 空ディレクトリ削除 | `USB_EJECT` |
+| `power` | `mode` (`"poweroff"` \| `"reboot"`) | 先に応答 JSON を返却し、`1.0` 秒後に `systemctl poweroff` または `systemctl reboot` を実行 | `SYSTEM_POWEROFF` / `SYSTEM_REBOOT` |
+| `enter_maintenance` | なし（※アプリ側で管理者 PIN 再認証＋DB 実ロール検証＋2 段階確認必須） | 先に応答 JSON を返却し、`1.0` 秒後に `/usr/local/sbin/cleangate-enter-maintenance` を実行（GDM 自動ログイン一時 OFF ＋ マーカー作成 ＋ `cleangate` セッション終了 → GDM ログイン画面停止） | `MAINTENANCE_MODE_ENTER` |
+
+---
+
+## 5. CIS Benchmark 例外統制マトリクス（補償コントロール）
+
+キオスク端末の業務要件と CIS Ubuntu Benchmark の一般サーバー要件が衝突する項目について、以下を正式な承認済み例外と補償コントロールとして定義する。
+
+| 統制領域 | 一般基準との差分（例外内容） | 業務上の必須理由 | 補償コントロール |
+| :--- | :--- | :--- | :--- |
+| **GDM3 自動ログイン** | `AutomaticLoginEnable=true` (`cleangate`) | 現場利用者が OS パスワードを意識せず 3 秒で業務開始するため | 起動鍵 USB（LUKS2 物理鍵）＋ アプリ個人 PIN（4〜6 桁・5 回失敗 60 秒ロック）＋ 無操作 3 分自動ロック ＋ `cleangate` 権限全剥奪 |
+| **USB ストレージ許可** | `usb-storage` を完全無効化せず USBGuard ホワイトリスト許可 | 物理オフライン環境における業務データ・監査ログ・BCP バックアップの唯一のデータ受渡経路 | `VID:PID` ＋ 固有シリアル ＋ 純粋マスストレージ限定（`08:06:50` / USB 3.0 UASP `08:06:62`、`equals` 厳密集合一致）、`/run/cleangate-usb`（`0750 root:streamlit-svc`）配下へ `noexec,nosuid,nodev,uid=streamlit-svc,fmask=0077,dmask=0077` 専用マウント |
+| **NTP 時刻同期停止** | `chrony` / `systemd-timesyncd` を無効化 | 物理オフライン（外部通信完全遮断）の絶対要件 | オフライン時刻異常検知（巻戻し・30 日未来飛び・リリース下限）＋ 30 日点検リマインド ＋ 管理者 PIN 再認証付き `TIME_ADJUST` ＋ 5 年電池予防交換 |
+| **OverlayFS 不採用** | ルート FS を読み取り専用 OverlayFS 化しない | 追記専用 SQLite 監査ログ・育成辞書 DB の永続書込とオフライン保守確実性の両立 | `/opt/ai-cleangate` の `root:root` RO 分離 ＋ `ProtectSystem=strict` ＋ `NoNewPrivileges=yes` ＋ `auditd` 改ざん監視 ＋ 定期 BCP バックアップ |
+| **OS スリープ復帰ロック抑止** | `lock-enabled=false` / `ubuntu-lock-on-suspend=false` | 日中フタ閉め復帰時の二重認証による形骸化防止 | アプリ側無操作自動ロック（既定 3 分）＋ 起動鍵 USB（電源断／盗難時ディスク暗号化） |
+
+---
+
+## 6. オフライン保守・USB 登録・緊急復旧フロー
+
+### 6.1 通常保守（キオスク UI からの保守モード切替）
+1. 管理者が AI CleanGate の「⚙️ 設定」→「詳細オプション」→「🔧 保守モードへ切替」を開き、確認チェック＋管理者 PIN 再認証で実行する（`MAINTENANCE_MODE_ENTER` が監査ログへ記録される）。
+2. `cleangate-privd` が GDM3 自動ログインを一時 OFF にして `cleangate` セッションを終了し、GDM ログイン画面で停止する。
+3. 保守管理者が `cg-admin` でログインし、オフラインコード更新（`sudo bash /opt/ai-cleangate/cleangate-install.sh`）、USBGuard ホワイトリスト登録（`sudo cleangate-usbguard enroll`）、監査（`sudo bash /opt/ai-cleangate/scripts/kiosk/audit-kiosk.sh`）等を実施する。
+4. 作業完了後、`sudo cleangate-exit-maintenance` を実行して GDM3 自動ログイン（`cleangate`）を復元し、再起動してキオスク通常稼働へ戻す。
+
+### 6.2 緊急復旧（アプリ・GUI 不起動時）
+1. 起動時 GRUB メニューで **「AI CleanGate Maintenance Console (cg-admin)」** を選択し、GRUB 管理者（`cg-admin`）パスワードで認証して `multi-user.target`（CUI 保守コンソール）へ入る。
+2. 必要に応じ `sudo cleangate-usbguard emergency-disable`（未登録キーボード等が必要な場合）または `sudo bash /opt/ai-cleangate/scripts/kiosk/setup-kiosk-all.sh rollback` で通常デスクトップ構成へ切り戻す。
+
+---
+
+## 7. M1〜M5 スキルモジュール ＆ 成果物対応表
+
+| モジュール | 責務 | 実装成果物 |
+| :--- | :--- | :--- |
+| **M1. Architecture & Threat Selector** | 5 層設計・脅威モデル・例外統制 | [specs/kiosk_spec.md](kiosk_spec.md) |
+| **M2. OS & Hardware Hardening** | 3 ユーザー分離・GRUB・USBGuard・カーネル/VT/dconf/nftables/auditd・USB 自動マウント | `scripts/kiosk/setup-kiosk-accounts.sh`, `setup-grub-lock.sh`, `setup-usbguard.sh`, `cleangate-usbguard.sh`, `setup-os-hardening.sh`, `setup-usb-automount.sh`, `scripts/cleangate-airgap.sh` |
+| **M3. Display & Browser Lockdown** | GNOME Kiosk Wayland・Chrome マネージドポリシー・保守入退出 | `scripts/kiosk/setup-gnome-kiosk.sh`, `setup-chrome-policy.sh` |
+| **M4. Streamlit Secure Runtime & Privd** | 本番 `config.toml`・systemd サンドボックス・`cleangate-privd`・アプリ UI 統合 | `.streamlit/config.toml`, `scripts/kiosk/cleangate-privd.py`, `cleangate-privd.service`, `cleangate-app.service`, `setup-kiosk-services.sh`, `src/priv_helper.py`, `src/config.py`, `src/clock_guard.py`, `src/ui/` |
+| **M5. Audit, Escape Pentest & Lifecycle** | 統合セットアップ・自動定量監査・7 領域脱出テスト・ロールバック | `scripts/kiosk/setup-kiosk-all.sh`, `audit-kiosk.sh`, `cleangate-install.sh`, [docs/kiosk_pentest_checklist.md](../docs/kiosk_pentest_checklist.md) |
+
+---
+
+## 8. Phase 4 実機検証ゲート（`【未検証】` 5 大項目）
+
+以下 5 項目は Ubuntu Desktop `26.04.1 LTS` 評価機実機での適用・確認完了をもって `【確認済み】` へ昇格させる（手順詳細：[docs/kiosk_pentest_checklist.md](../docs/kiosk_pentest_checklist.md)）：
+
+1. `【未検証】` GNOME Kiosk Wayland ＋ Google Chrome（`--ozone-platform=wayland --enable-wayland-ime`）上での IBus / Mozc 日本語入力・変換候補表示。
+2. `【未検証】` `cleangate-app.service` の `MemoryDenyWriteExecute=yes` および `SystemCallFilter=@system-service` 下での Python `3.14.4` / spaCy / Presidio / NumPy / `network_status.py`（`/proc/modules`, `/proc/net/route` 読取）の正常動作と `systemd-analyze security` スコア（目標 `4.0` 以下）。
+3. `【未検証】` アプリ内「保守モードへ切替」（`enter_maintenance`）実行後、GDM3 自動ログインループにならずログイン画面で確実に停止し、`cg-admin` ログイン→`cleangate-exit-maintenance` でキオスク復帰すること。
+4. `【未検証】` Chrome マネージドポリシー（`URLBlocklist: ["*"]` ＋ `URLAllowlist: ["http://127.0.0.1:8501", "ws://127.0.0.1:8501"]`）下での Streamlit WebSocket・`st.data_editor`・2 ペイン確認・要確認ジャンプ・モーダル全機能の正常動作。
+5. `【未検証】` `reload-touchpad.service` による 2 本指スクロール維持、フタ閉めサスペンド復帰＋アプリ無操作 3 分自動ロック、および 7 領域脱出テスト全 PASS。

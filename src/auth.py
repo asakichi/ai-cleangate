@@ -74,6 +74,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "manage_dictionary_transfer",
             "manage_backup",
             "manage_clock",
+            "manage_maintenance",
         }
     ),
 }

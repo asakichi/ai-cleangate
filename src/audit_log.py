@@ -72,6 +72,10 @@ CLOCK_GUARD_BYPASS_ACTIONS: frozenset[str] = frozenset(
         "AUDIT_VERIFY",
         "AUDIT_EXPORT",
         "RETENTION_PRUNE",
+        "USB_EJECT",
+        "SYSTEM_POWEROFF",
+        "SYSTEM_REBOOT",
+        "MAINTENANCE_MODE_ENTER",
     }
 )
 CLOCK_UNTRUSTED_MARKER = "clock_untrusted=1"

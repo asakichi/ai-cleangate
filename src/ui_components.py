@@ -670,6 +670,7 @@ def render_complete_card(
     *,
     title: str = "保存しました",
     show_usb_eject_hint: bool = False,
+    use_app_eject_button: bool = False,
 ) -> str:
     """保存完了画面のメイン表示."""
     sub_html = (
@@ -677,13 +678,15 @@ def render_complete_card(
         if deleted_src > 0
         else ""
     )
-    eject_html = (
-        '<div class="cg-done-eject">'
-        "💡 USB メモリを抜くときは、ファイル管理画面の取り出しアイコン（⏏️）を押してから安全に取り外してください。"
-        "</div>"
-        if show_usb_eject_hint
-        else ""
-    )
+    if show_usb_eject_hint:
+        eject_text = (
+            "💡 USB メモリを抜くときは、下の「⏏️ USB を安全に取り外す」ボタンを押してから安全に取り外してください。"
+            if use_app_eject_button
+            else "💡 USB メモリを抜くときは、ファイル管理画面の取り出しアイコン（⏏️）を押してから安全に取り外してください。"
+        )
+        eject_html = f'<div class="cg-done-eject">{eject_text}</div>'
+    else:
+        eject_html = ""
     return (
         '<div class="cg-done-wrap">'
         f'<div class="cg-done-circle">{SVG_ICONS["check"]}</div>'

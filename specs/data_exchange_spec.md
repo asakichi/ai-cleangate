@@ -16,6 +16,7 @@
 > [!NOTE]
 > `exFAT` 上では Linux の実行権限（`chmod +x`）は保持されないため、スクリプトやプログラムは USB 上から直接実行せず、必ず Ubuntu 側のローカルディレクトリへコピーしてから実行する。
 > また、本仕様で規定する「データ受け渡し用 USB（`exFAT`）」とは別に、OS 起動時の LUKS 自動復号に使用する **起動鍵 USB（`ext4` / `LABEL=CG_BOOTKEY`、生涯オフライン専用・オンライン Windows PC 接続厳禁）** は物理的に別媒体として厳格分離する（詳細：[docs/ubuntu_install_guide.md](../docs/ubuntu_install_guide.md) §8.5）。起動鍵 USB には `udev` ルール（`UDISKS_IGNORE=1`）が適用されるため、OS 起動後は自動マウント・デスクトップ表示・AI CleanGate の USB 一覧から完全除外される。
+> キオスク専用機モード（[kiosk_spec.md](kiosk_spec.md)）では、承認済みデータ交換 USB のみ USBGuard（`cleangate-usbguard`：`VID:PID`＋固有シリアル＋`08:06:50` 単一検証）で許可され、専用 `udev`＋`systemd` により `/run/cleangate-usb/<LABEL>` へ `streamlit-svc` 専用権限（`noexec,nosuid,nodev,fmask=0077,dmask=0077`）で自動マウントされる。取り外しはアプリ UI の「⏏️ USB を安全に取り外す」（`cleangate-privd` 経由）から実行する。
 
 ---
 
@@ -42,7 +43,7 @@ USB:/
 
 ### 2.2 Ubuntu 本体側（LUKS 暗号化ローカルディスク内の内部作業・永続領域）
 
-Ubuntu 内のローカル作業ディレクトリ（例：`~/ai-cleangate/DATA/`）は、**利用者には見せない裏側の安全な処理パイプライン領域（5 フォルダ）**と、**永続管理 DB 領域（`db/`）**で構成する。
+Ubuntu 内のローカル作業ディレクトリ（キオスク専用機モード：`/var/lib/cleangate/DATA/`［`streamlit-svc:streamlit-svc 0700`］、アプリ本体は `/opt/ai-cleangate/`［`root:root` 読み取り専用］／通常デスクトップ構成：`~/ai-cleangate/DATA/`）は、**利用者には見せない裏側の安全な処理パイプライン領域（5 フォルダ）**と、**永続管理 DB 領域（`db/`）**で構成する。
 
 ```text
 ~/ai-cleangate/DATA/
@@ -105,7 +106,12 @@ Ubuntu 内のローカル作業ディレクトリ（例：`~/ai-cleangate/DATA/`
    > **外販顧客納品前の必須チェック**：開発・テスト用リポジトリの `config/local_dictionary.json` には評価用地域語句が含まれるため、顧客端末への初回納品時は必ず顧客別の固有辞書および契約プランに応じた `config/plan_policy.json`（`standard` 1825 日 / `direct` 7 日）へ置換してから初期起動すること。
 
 2. **Ubuntu 側（安全化 PC）での取り込み・反映**：
-   * **通常の更新（2 回目以降）**：
+   * **キオスク専用機モードでの保守更新（`cg-admin` で実行）**：
+     ```bash
+     sudo bash /opt/ai-cleangate/cleangate-install.sh
+     ```
+     （`/opt/ai-cleangate` 存在＋root 実行時は自動で `/opt/ai-cleangate` を更新し、`/run/cleangate-usb/` 配下の `UPDATE/cleangate-release.tar.gz` も自動探索、`cleangate-app.service` を安全に再起動する）
+   * **通常デスクトップ構成での更新（2 回目以降）**：
      ```bash
      bash ~/ai-cleangate/cleangate-install.sh
      ```

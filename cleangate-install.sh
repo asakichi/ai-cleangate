@@ -10,12 +10,13 @@
 
 set -euo pipefail
 
-APP_DIR="$HOME/ai-cleangate"
+APP_DIR=""
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ARCHIVE_NAME="cleangate-release.tar.gz"
 ARCHIVE_PATH=""
 CUSTOM_CATEGORIES_MODE="keep"
 CUSTOM_CATEGORIES_STATUS="無効（デフォルト・未配置）"
+KIOSK_MODE=0
 
 show_usage() {
   cat <<'EOF'
@@ -25,6 +26,9 @@ AI CleanGate インストール・更新スクリプト (cleangate-install.sh)
   bash cleangate-install.sh [オプション] [/path/to/cleangate-release.tar.gz]
 
 選択できるオプション:
+  --app-dir <path>             インストール先アプリディレクトリを明示指定
+                               （省略時: root 実行かつ /opt/ai-cleangate 存在時は /opt/ai-cleangate、
+                                それ以外は $HOME/ai-cleangate）
   --with-custom-categories     カスタム辞書カテゴリ機能を有効化してインストールする
                                （config/.custom_dict_categories を配置）
   --without-custom-categories  カスタム辞書カテゴリ機能を無効化する
@@ -49,6 +53,10 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --app-dir)
+      APP_DIR="${2:-}"
+      shift 2
+      ;;
     --with-custom-categories)
       CUSTOM_CATEGORIES_MODE="enable"
       shift
@@ -76,6 +84,20 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# インストール先ディレクトリの自動判定（キオスク配置 /opt/ai-cleangate と従来 $HOME/ai-cleangate の両対応）
+if [ -z "$APP_DIR" ]; then
+  if [ "$(id -u)" -eq 0 ] && [ -f "/opt/ai-cleangate/app.py" ]; then
+    APP_DIR="/opt/ai-cleangate"
+  else
+    APP_DIR="$HOME/ai-cleangate"
+  fi
+fi
+if [ "$APP_DIR" = "/opt/ai-cleangate" ] || [ -f /etc/systemd/system/cleangate-app.service ]; then
+  if [ "$(id -u)" -eq 0 ] && [ "$APP_DIR" = "/opt/ai-cleangate" ]; then
+    KIOSK_MODE=1
+  fi
+fi
+
 # 1. 配布アーカイブの検出（引数 → 同ディレクトリ → USB 自動探索）
 if [ -n "$ARCHIVE_PATH" ]; then
   if [ ! -f "$ARCHIVE_PATH" ]; then
@@ -85,7 +107,7 @@ if [ -n "$ARCHIVE_PATH" ]; then
 elif [ -f "$SCRIPT_DIR/$ARCHIVE_NAME" ]; then
   ARCHIVE_PATH="$SCRIPT_DIR/$ARCHIVE_NAME"
 else
-  for base in "/run/media/$USER" "/media/$USER"; do
+  for base in "/run/cleangate-usb" "/run/media/${SUDO_USER:-${USER:-root}}" "/media/${SUDO_USER:-${USER:-root}}" "/run/media/${USER:-root}" "/media/${USER:-root}"; do
     if [ -d "$base" ]; then
       found=$(find "$base" -maxdepth 3 -type f -name "$ARCHIVE_NAME" 2>/dev/null | head -n 1 || true)
       if [ -n "$found" ]; then
@@ -116,7 +138,14 @@ fi
 
 # 2. 一時ディレクトリへ展開
 STAGE_DIR="$(mktemp -d)"
-trap 'rm -rf "$STAGE_DIR"' EXIT
+TMP_TEST_DATA=""
+cleanup_temp_dirs() {
+  rm -rf "$STAGE_DIR"
+  if [ -n "$TMP_TEST_DATA" ] && [ -d "$TMP_TEST_DATA" ]; then
+    rm -rf "$TMP_TEST_DATA"
+  fi
+}
+trap 'cleanup_temp_dirs' EXIT
 
 echo "[2/5] アーカイブを展開しています..."
 tar -xzf "$ARCHIVE_PATH" -C "$STAGE_DIR"
@@ -168,12 +197,15 @@ for dir_name in src scripts tests assets; do
   fi
 done
 
-# 単体ファイル反映
-for file_name in app.py pyproject.toml requirements.txt cleangate-install.sh .streamlit/config.toml; do
+# 単体ファイル反映（cleangate-install.sh 自身は新 inode 置換し実行中スクリプトの上書き破損を防止）
+for file_name in app.py pyproject.toml requirements.txt .streamlit/config.toml; do
   if [ -f "$STAGE_DIR/$file_name" ]; then
     cp "$STAGE_DIR/$file_name" "$APP_DIR/$file_name"
   fi
 done
+if [ -f "$STAGE_DIR/cleangate-install.sh" ]; then
+  install -m 0755 "$STAGE_DIR/cleangate-install.sh" "$APP_DIR/cleangate-install.sh"
+fi
 
 # オフライン時刻防衛のリリース下限チェック用に RELEASE_INFO.txt のローカル控えを保持
 if [ -f "$ARCHIVE_DIR/RELEASE_INFO.txt" ] && [ ! "$ARCHIVE_DIR/RELEASE_INFO.txt" -ef "$APP_DIR/RELEASE_INFO.txt" ]; then
@@ -236,9 +268,18 @@ fi
 
 # 念のためスクリプト類の改行コード・実行権限を整える
 if command -v dos2unix >/dev/null 2>&1; then
-  dos2unix "$APP_DIR/cleangate-install.sh" "$APP_DIR/scripts/"*.sh >/dev/null 2>&1 || true
+  dos2unix "$APP_DIR/cleangate-install.sh" "$APP_DIR/scripts/"*.sh "$APP_DIR/scripts/kiosk/"*.sh "$APP_DIR/scripts/kiosk/"*.py >/dev/null 2>&1 || true
 fi
-chmod +x "$APP_DIR/cleangate-install.sh" "$APP_DIR/scripts/"*.sh 2>/dev/null || true
+chmod +x "$APP_DIR/cleangate-install.sh" "$APP_DIR/scripts/"*.sh "$APP_DIR/scripts/kiosk/"*.sh "$APP_DIR/scripts/kiosk/"*.py 2>/dev/null || true
+
+# キオスク配置 (/opt/ai-cleangate) 時は root:root RO 所有権と全ファイル読取権限を維持
+if [ "$KIOSK_MODE" -eq 1 ]; then
+  chown -R root:root "$APP_DIR"
+  chmod -R a+rX,go-w "$APP_DIR"
+  chmod 0755 "$APP_DIR"
+  find "$APP_DIR/scripts" -type f \( -name "*.sh" -o -name "*.py" \) -exec chmod 0755 {} + 2>/dev/null || true
+  chmod 0755 "$APP_DIR/cleangate-install.sh" 2>/dev/null || true
+fi
 
 AFTER_TP_HASH="$(_hash_touchpad)"
 TOUCHPAD_UPDATED=0
@@ -248,23 +289,45 @@ fi
 
 AFTER_CLK_HASH="$(_hash_clock_helper)"
 CLOCK_HELPER_UPDATED=0
-if [ "$BEFORE_CLK_HASH" != "$AFTER_CLK_HASH" ] || [ ! -x /usr/local/sbin/cleangate-set-time ] || ! sudo -n -l /usr/local/sbin/cleangate-set-time >/dev/null 2>&1; then
-  CLOCK_HELPER_UPDATED=1
+if [ "$KIOSK_MODE" -eq 0 ]; then
+  if [ "$BEFORE_CLK_HASH" != "$AFTER_CLK_HASH" ] || [ ! -x /usr/local/sbin/cleangate-set-time ] || ! sudo -n -l /usr/local/sbin/cleangate-set-time >/dev/null 2>&1; then
+    CLOCK_HELPER_UPDATED=1
+  fi
 fi
 
 AFTER_FF_HASH="$(_hash_firefox_policy)"
 FIREFOX_POLICY_UPDATED=0
-if [ "$BEFORE_FF_HASH" != "$AFTER_FF_HASH" ] || [ ! -f /etc/firefox/policies/policies.json ]; then
-  FIREFOX_POLICY_UPDATED=1
+if [ "$KIOSK_MODE" -eq 0 ]; then
+  if [ "$BEFORE_FF_HASH" != "$AFTER_FF_HASH" ] || [ ! -f /etc/firefox/policies/policies.json ]; then
+    FIREFOX_POLICY_UPDATED=1
+  fi
 fi
 
-# デスクトップアイコン・ランチャーが設置済みなら最新へ同期
-if [ -d "$HOME/.local/share/applications" ] && [ -f "$APP_DIR/scripts/install-desktop-shortcuts.sh" ]; then
+# デスクトップアイコン・ランチャーが設置済みなら最新へ同期（通常デスクトップ構成のみ）
+if [ "$KIOSK_MODE" -eq 0 ] && [ -d "$HOME/.local/share/applications" ] && [ -f "$APP_DIR/scripts/install-desktop-shortcuts.sh" ]; then
   bash "$APP_DIR/scripts/install-desktop-shortcuts.sh" >/dev/null 2>&1 || true
 fi
 
 echo "[4/5] 起動中の AI CleanGate (Streamlit) を安全に停止しています..."
-pkill -f "streamlit run.*app\.py" 2>/dev/null || true
+if [ "$KIOSK_MODE" -eq 1 ] && systemctl list-unit-files cleangate-app.service --no-legend 2>/dev/null | grep -q .; then
+  systemctl stop cleangate-app.service 2>/dev/null || true
+  # キオスク関連システムコマンド・特権ヘルパーを最新へ同期
+  if [ -f "$APP_DIR/scripts/kiosk/cleangate-privd.py" ] && [ -d /usr/local/libexec/cleangate-privd ]; then
+    install -o root -g root -m 0755 "$APP_DIR/scripts/kiosk/cleangate-privd.py" /usr/local/libexec/cleangate-privd/cleangate-privd.py
+    systemctl restart cleangate-privd.service 2>/dev/null || true
+  fi
+  if [ -f "$APP_DIR/scripts/cleangate-set-time.sh" ] && [ -f /usr/local/sbin/cleangate-set-time ]; then
+    install -o root -g root -m 0755 "$APP_DIR/scripts/cleangate-set-time.sh" /usr/local/sbin/cleangate-set-time
+  fi
+  if [ -f "$APP_DIR/scripts/kiosk/cleangate-usbguard.sh" ] && [ -f /usr/local/sbin/cleangate-usbguard ]; then
+    install -o root -g root -m 0755 "$APP_DIR/scripts/kiosk/cleangate-usbguard.sh" /usr/local/sbin/cleangate-usbguard
+  fi
+  if [ -f "$APP_DIR/scripts/cleangate-airgap.sh" ] && [ -f /usr/local/sbin/cleangate-airgap ]; then
+    install -o root -g root -m 0755 "$APP_DIR/scripts/cleangate-airgap.sh" /usr/local/sbin/cleangate-airgap
+  fi
+else
+  pkill -f "streamlit run.*app\.py" 2>/dev/null || true
+fi
 
 echo "[5/5] Python 依存パッケージ確認・ユニットテストを実行しています..."
 if [ -x "$APP_DIR/.venv/bin/python" ]; then
@@ -302,7 +365,17 @@ PY
     echo "========================================================================" >&2
     exit 1
   fi
-  (cd "$APP_DIR" && .venv/bin/python -m pytest -v)
+  if [ "$KIOSK_MODE" -eq 1 ]; then
+    TMP_TEST_DATA="$(mktemp -d)"
+    (cd "$APP_DIR" && CLEANGATE_DATA_DIR="$TMP_TEST_DATA" .venv/bin/python -m pytest -v)
+    rm -rf "$TMP_TEST_DATA"
+    if systemctl list-unit-files cleangate-app.service --no-legend 2>/dev/null | grep -q .; then
+      echo "      cleangate-app.service を再起動しています..."
+      systemctl start cleangate-app.service
+    fi
+  else
+    (cd "$APP_DIR" && .venv/bin/python -m pytest -v)
+  fi
 else
   echo "[WARN] $APP_DIR/.venv が見つからないため依存確認・テストをスキップしました。"
 fi
@@ -371,8 +444,13 @@ if [ "$FIREFOX_POLICY_UPDATED" -eq 1 ]; then
 fi
 
 echo ""
-echo "[参考] 起動鍵 USB・自動ログイン設定は端末管理者が手動で管理します："
-echo "       sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh status"
-echo "       sudo bash ~/ai-cleangate/scripts/setup-kiosk-autologin.sh status \"\$USER\""
-echo ""
-echo "サイドバーの「AI CleanGate」アイコンをクリックして起動してください。"
+if [ "$KIOSK_MODE" -eq 1 ]; then
+  echo "[キオスク保守完了案内] 作業終了後は以下のコマンドでキオスク稼働へ戻してください:"
+  echo "       sudo cleangate-exit-maintenance && sudo reboot"
+else
+  echo "[参考] 起動鍵 USB・自動ログイン設定は端末管理者が手動で管理します："
+  echo "       sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh status"
+  echo "       sudo bash ~/ai-cleangate/scripts/setup-kiosk-autologin.sh status \"\$USER\""
+  echo ""
+  echo "サイドバーの「AI CleanGate」アイコンをクリックして起動してください。"
+fi

@@ -141,6 +141,8 @@ def clear_auth_session(*, notice: str = "", preselect_user_id: str | None = None
     st.session_state.pop("dict_flash_success", None)
     st.session_state.pop("bcp_flash_success", None)
     st.session_state.pop("clock_flash_success", None)
+    st.session_state.pop("power_confirm_mode", None)
+    st.session_state.pop("usb_eject_flash", None)
     for clock_key in ("clock_adj_date", "clock_adj_hour", "clock_adj_min", "clock_adj_sec"):
         st.session_state.pop(clock_key, None)
     for prefix in ("init", "addmore"):

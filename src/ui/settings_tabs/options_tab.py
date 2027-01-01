@@ -17,10 +17,12 @@ from src.config import (
 )
 from src.network_status import NetworkStatus
 from src.pipeline import clear_error_files, export_quarantined_to_usb_root, list_error_files
+from src.priv_helper import execute_enter_maintenance, is_privd_available
 from src.ui.helpers import (
     DETECTION_PRESETS,
     NARROW_FIELD_COLUMNS,
     container_align_kwargs,
+    normalize_pin_input,
     operator_kwargs,
     preset_key_to_threshold,
     render_chips,
@@ -157,6 +159,49 @@ def render_admin_options_tab(
                     st.rerun()
     else:
         st.caption("隔離されたファイルはありません。")
+
+    st.divider()
+    with st.expander("🔧 保守モードへ切替（端末メンテナンス用）", expanded=False):
+        st.caption(
+            "専用端末画面を終了し、保守管理者（cg-admin）のログイン画面へ切り替えます。"
+            "オフライン更新や承認 USB の追加登録を行うときに使用してください。"
+        )
+        priv_ok = is_privd_available()
+        if not priv_ok:
+            st.caption("※専用端末モード（Ubuntu 本番・評価機）の稼働中のみ利用できます。")
+        _, m_col, _ = st.columns(NARROW_FIELD_COLUMNS)
+        with m_col:
+            with st.form("admin_maintenance_mode_form", clear_on_submit=False):
+                maint_confirmed = st.checkbox(
+                    "未保存の作業がないことを確認し、保守モードへ切り替えます",
+                    key="maint_confirm_chk",
+                )
+                maint_pin = st.text_input(
+                    "管理者 PIN 再確認（4〜6桁数字・必須）",
+                    type="password",
+                    max_chars=6,
+                    autocomplete="off",
+                    key="maint_admin_pin",
+                )
+                maint_submitted = st.form_submit_button(
+                    "🔧 保守モードへ切り替える",
+                    type="secondary",
+                    disabled=not priv_ok,
+                )
+            if maint_submitted:
+                if not maint_confirmed:
+                    st.error("確認チェックを入れてから実行してください。")
+                else:
+                    res = execute_enter_maintenance(
+                        admin_pin=normalize_pin_input(maint_pin),
+                        auth_store=auth_store,
+                        logger=logger,
+                        current_user=current_user,
+                    )
+                    if res.ok:
+                        st.success(res.message)
+                    else:
+                        st.error(res.message)
 
     st.divider()
     st.caption(format_app_version())

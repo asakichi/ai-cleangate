@@ -1,0 +1,21 @@
+[Unit]
+Description=AI CleanGate Privileged Helper Daemon (cleangate-privd)
+After=local-fs.target systemd-udevd.service
+
+[Service]
+Type=simple
+User=root
+Group=streamlit-svc
+RuntimeDirectory=cleangate-privd
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/usr/bin/python3 /usr/local/libexec/cleangate-privd/cleangate-privd.py --socket /run/cleangate-privd/control.sock --allowed-user streamlit-svc --usb-mount-base /run/cleangate-usb
+Restart=always
+RestartSec=2
+# ホストの Mount Namespace を共有する必要があるため ProtectHome / PrivateTmp は設定しない
+# （MS_SLAVE 隔離下では eject_usb の umount がホスト側へ伝播しないため）
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+NoNewPrivileges=no
+
+[Install]
+WantedBy=multi-user.target
