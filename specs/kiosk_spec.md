@@ -119,7 +119,23 @@
 4. USB を取り外す際は、ダーティビット残存・活線抜去を防ぐため、端末のカレントディレクトリを USB 外へ戻した上で必ず `cd ~ && sudo cleangate-sysusb umount`（`sync` → 同期 `umount` → 電源断 → 一時許可の自動再ブロック）を実行してから引き抜く。
 5. 作業完了後、`sudo cleangate-exit-maintenance` を実行して GDM3 自動ログイン（`cleangate`）を復元し、再起動してキオスク通常稼働へ戻す。
 
-### 6.2 緊急復旧（アプリ・GUI 不起動時）
+### 6.2 `cg-admin` 保守管理者専用：システム／更新用 USB の一時許可・マウント・安全取外し運用
+- **実行主体**: 保守管理者アカウント **`cg-admin`** 専用（`sudo` 必須。キオスク利用者 `cleangate` からは実行不可）。
+- **標準ツール（`/usr/local/sbin/cleangate-sysusb` / 実装: [scripts/kiosk/cleangate-sysusb.sh](../scripts/kiosk/cleangate-sysusb.sh)）**:
+  - **マウント**: `sudo cleangate-sysusb mount` — USBGuard で `block` 中のシステム USB を今回限り一時許可（`usbguard allow-device`）し、`/run/cleangate-usb/<LABEL>` へ `noexec,nosuid,nodev` で安全マウントする（`UPDATE/cleangate-install.sh` 検出時は実行コマンドも案内）。
+  - **状態確認**: `sudo cleangate-sysusb status` — マウント状況・未マウント USB・USBGuard の純粋マスストレージ状態（一時許可／承認済み／ブロック）を一覧表示する。
+  - **安全取外し**: `cd ~ && sudo cleangate-sysusb umount` — `sync` → 同期 `umount`（ダーティビット解除、`umount -l` 不使用）→ `udisksctl power-off`（パーティションなし USB 対応）→ 一時許可していた USBGuard デバイスの自動再ブロック（`block-device`）を一括実行する。
+- **内蔵安全ガードレール**:
+  - 引用符内リテラルを分離する構造パーサにより、製品名偽装（`name "Fake with-interface 08:06:50"` 等）を含む BadUSB（HID 併設）・USB-NIC・内蔵カメラ／Bluetooth を厳格拒否し、純粋マスストレージ（`08:06:50` / `08:06:62`）のみ対象とする。
+  - 起動鍵 USB（`LABEL=CG_BOOTKEY` および `/etc/cleangate/bootkey-slots.json` 登録シリアル）および内蔵ディスク（`ID_BUS=usb` 検証）を 3 重防御で完全除外する。
+  - 複数 USB 同時接続時も `VID:PID`・`serial`・`via-port`（物理ポート）の 3 点照合により、マウント継続中の別 USB（シリアル空 USB 含む）の誤ブロックおよび ID 再利用による承認済み USB 誤ブロックを防止する。
+- **初回／未導入時の手動フォールバック手順**:
+  - `cleangate-sysusb` 未配置の旧環境（v1.28 以前）では、`sudo usbguard list-devices` で `block` かつ `with-interface 08:06:50`（または `08:06:62`）かつ **起動鍵 USB 以外の行** を特定し、`sudo usbguard allow-device <番号>`（`--permanent` なし＝再起動で自動失効）を実行して `mount | grep cleangate-usb` でマウント先を確認する。
+  - ※起動鍵 USB の `block` 行は **絶対に許可しない**（迷う場合は正鍵 USB を先に抜いてから確認する）。
+- **ダーティビット防止規律**:
+  - キオスク構成では `UDISKS_IGNORE="1"` により GNOME 画面に USB アイコンが表示されないため、裏側で `/run/cleangate-usb/` にマウントされたまま抜去・強制再起動すると exFAT / FAT32 のダーティビットが残り Windows 側で「スキャンして修復しますか？」と警告される。システム USB を抜く前および再起動前には、必ず `cd ~ && sudo cleangate-sysusb umount`（または `sync && sudo umount /run/cleangate-usb/<USB名>`）を実行する。
+
+### 6.3 緊急復旧（アプリ・GUI 不起動時）
 1. 起動時 GRUB メニューで **「AI CleanGate Maintenance Console (cg-admin)」** を選択し、GRUB 管理者（`cg-admin`）パスワードで認証して `multi-user.target`（CUI 保守コンソール）へ入る。
 2. 必要に応じ `sudo cleangate-usbguard emergency-disable`（未登録キーボード等が必要な場合）または `sudo bash /opt/ai-cleangate/scripts/kiosk/setup-kiosk-all.sh rollback` で通常デスクトップ構成へ切り戻す。
 
