@@ -443,6 +443,8 @@ def test_powershell_scripts_dual_compatible_5x_and_7x() -> None:
     assert "[System.IO.DriveInfo]::GetDrives()" in text
     assert "Get-Volume" not in text
     assert "[System.Globalization.CultureInfo]::InvariantCulture" in text
+    assert "function Wait-ExitEnter" in text
+    assert 'Read-Host "終了するには Enter キーを押してください"' in text
 
     # 3. ランチャー bat が pwsh (7.x) と powershell (5.1) の両方をサポートしていること
     if bundle_bat.is_file():
