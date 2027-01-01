@@ -129,7 +129,7 @@ python3 -m venv .venv
 
 ### 8.2 Windows 開発機での配布 USB 作成
 ```powershell
-# 変更コミット済み状態で実行（PowerShell 7.x 優先・5.1 フォールバック、46項目標準ホワイトリスト出力／-WithBenchmarks 指定時 51項目）
+# 変更コミット済み状態で実行（PowerShell 7.x 優先・5.1 フォールバック、67項目標準ホワイトリスト出力／-WithBenchmarks 指定時 72項目）
 .\cleangate-bundle.bat
 ```
 USB の `UPDATE/` 配下へ `cleangate-release.tar.gz`・`.sha256`・`cleangate-install.sh`・`RELEASE_INFO.txt` が生成される。
@@ -142,10 +142,10 @@ bash /run/media/$USER/<USB名>/UPDATE/cleangate-install.sh
 # 2回目以降の通常更新（.venv / DATA / 既存 local_dictionary.json / plan_policy.json / .custom_dict_categories は自動保護）
 bash ~/ai-cleangate/cleangate-install.sh
 
-# オプション確認（custom-categories の有効化 --with-custom-categories / 無効化 --without-custom-categories 等）
+# オプション確認（インストール先指定 --app-dir / custom-categories の有効化 --with-custom-categories / 無効化 --without-custom-categories 等）
 bash ~/ai-cleangate/cleangate-install.sh --help
 ```
-> 既定（オプションなし）では `config/.custom_dict_categories` を新規配置しません（配置済みの契約端末では既存設定を保持）。有効化・無効化を切り替える場合のみ `--with-custom-categories` / `--without-custom-categories` を指定し、完了時に表示される `custom-categories` の適用状態を確認してください。
+> 既定（オプションなし）では `config/.custom_dict_categories` を新規配置しません（配置済みの契約端末では既存設定を保持）。有効化・無効化を切り替える場合のみ `--with-custom-categories` / `--without-custom-categories` を指定し、完了時に表示される `custom-categories` の適用状態を確認してください。また、アーカイブ内に新版 `cleangate-install.sh` が含まれる場合は、構文検証のうえ 1 回限り新版プロセスへ自動切替（自己再実行）して最新配備処理を適用します。
 `cleangate-install.sh` は SHA-256 検証 ➔ コード・スクリプト・テスト・`assets/` 同期 ➔ `RELEASE_INFO.txt` ローカル配置 ➔ デスクトップショートカット再同期（`install-desktop-shortcuts.sh`）➔ `.venv` 依存パッケージチェック ➔ `pytest -v` 実行 ➔ システム側設定 3 種（未適用・更新時に対話案内）を順に実施する：
 1. タッチパッド恒久対策：`sudo bash ~/ai-cleangate/scripts/fix-touchpad-permanently.sh`（対象機種時）
 2. オフライン時刻校正ヘルパー：`sudo bash ~/ai-cleangate/scripts/setup-clock-helper.sh "$USER"`（`/usr/local/sbin/cleangate-set-time` ＋ `/etc/sudoers.d/cleangate-time`）
@@ -206,7 +206,7 @@ sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh disable
 - まず上記 ② の状態で **「正鍵 USB 挿し再起動（自動復号）」** と **「正鍵 USB 抜き再起動（約 8 秒後手動パスフレーズ入力へフォールバック）」** の 2 パターンが正常動作することを確認してから、以下を実行する。
 
 ```bash
-# OS 自動ログイン (GDM3) ＋ CleanGate 自動起動 ＋ キーリング警告抑止 ＋ 日中OSロック抑止を一括有効化
+# OS 自動ログイン (GDM3) ＋ CleanGate 自動起動 ＋ 日中OSロック抑止を一括有効化
 sudo bash ~/ai-cleangate/scripts/setup-kiosk-autologin.sh enable "$USER"
 
 # 状態確認 / 解除（元の手動 OS ログインへ戻す）
@@ -214,8 +214,8 @@ sudo bash ~/ai-cleangate/scripts/setup-kiosk-autologin.sh status "$USER"
 sudo bash ~/ai-cleangate/scripts/setup-kiosk-autologin.sh disable "$USER"
 ```
 
-- 既定では認証を **「朝＝起動鍵 USB（LUKS）」「日中＝CleanGate 無操作 3 分自動ロック＋個人 PIN（4〜6 桁）」** に一本化するため、日中スタンバイ復帰時の OS 画面ロックを抑止する（OS 側ロックを残したい場合は `--keep-os-lock` を付与）。
-- 起動時は `~/.config/autostart/cleangate-ui.desktop`（`X-GNOME-Autostart-Delay=3` ＋ `scripts/launch-cleangate-ui.sh --autostart`）で CleanGate が自動起動し、`zenity --progress` による起動中表示ののち Firefox で PIN 入力画面が開く。
+- 既定では認証を **「朝＝起動鍵 USB（LUKS）」「日中＝CleanGate 無操作 3 分自動ロック＋個人 PIN（4〜6 桁）」** に一本化するため、日中スタンバイ復帰時の OS 画面ロックを抑止する（OS 側ロックを残したい場合は `--keep-os-lock` を付与。※GNOME キーリングのロック解除画面抑止は同スクリプトでは行わず、キオスク専用機モードの Chrome `--password-store=basic` 側で実装している）。
+- 起動時は `~/.config/autostart/cleangate-ui-autostart.desktop`（`X-GNOME-Autostart-Delay=3` ＋ `scripts/launch-cleangate-ui.sh --autostart`）で CleanGate が自動起動し、`zenity --progress` による起動中表示ののち Firefox で PIN 入力画面が開く。
 - 終了時の「電源オフ / 再起動」メニュー（[scripts/cleangate-power-menu.sh](../scripts/cleangate-power-menu.sh)）には、電源オフ後の起動鍵 USB 抜去・金庫保管のリマインドを表示する。
 
 #### ④ 実機検証結果（2026-12-30〜31・`iiyama NS70MU` / Ubuntu 26.04.1 LTS / `7.0.0-56-generic`）【確認済み】

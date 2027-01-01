@@ -1,10 +1,10 @@
 # AI CleanGate データベース仕様書（SQLite）
 
-- **文書版数**: v1.3（敬称チェック誤検出除外リスト・監査アクション 30 種同期版）
-- **作成日**: 2026-12-25（最終改訂：2027-01-01）
-- **ステータス**: **実装準拠（SSOT）** — 現行実装コード（Version 1.24・SQLite 2DB 分離・全 9 テーブル・5 インデックス）に基づくデータベース構造の単一仕様書
+- **文書版数**: v1.4（Version 1.39 実装同期：監査アクション 34 種・キオスク端末制御・priv_helper・カテゴリ／BCP 制約反映版）
+- **作成日**: 2026-12-25（最終改訂：2027-01-02）
+- **ステータス**: **実装準拠（SSOT）** — 現行実装コード（Version 1.39・SQLite 2DB 分離・全 9 テーブル・5 インデックス）に基づくデータベース構造の単一仕様書
 - **文字コード / 改行**: UTF-8（BOM なし） / LF
-- **関連文書**: [audit_and_auth_spec.md](audit_and_auth_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [commercial_spec.md](commercial_spec.md)
+- **関連文書**: [audit_and_auth_spec.md](audit_and_auth_spec.md) / [kiosk_spec.md](kiosk_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [commercial_spec.md](commercial_spec.md)
 - **対応ソースコード**:
   - パス・定数定義: [src/config.py](../src/config.py)
   - 共通 DB 接続・時刻・ハッシュ・操作者・表記ゆれ SSOT 基盤: [src/common.py](../src/common.py)
@@ -18,6 +18,7 @@
   - 育成辞書エクスポート・インポート: [src/dict_transfer.py](../src/dict_transfer.py)
   - BCP バックアップ・復元: [src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)
   - オフライン時刻防衛: [src/clock_guard.py](../src/clock_guard.py)
+  - 特権分離デーモン通信・キオスク端末制御監査: [src/priv_helper.py](../src/priv_helper.py)
   - オフライン更新保護: [cleangate-install.sh](../cleangate-install.sh)
 
 ---
@@ -45,7 +46,7 @@ DATA/                                   # 既定: {PROJECT_ROOT}/DATA（環境�
 **SQLite 外の関連設定ファイル（参考）**:
 - `config/plan_policy.json`: 監査ログ保持期間（標準プラン `1825` 日／直販プラン `7` 日）。納品時固定・UI 変更不可。
 - `config/local_dictionary.json`: 初期地元辞書シード（初回起動時に `dictionary.db` へ自動登録。以後も初期シード兼後方互換フォールバックとして保持）。
-- `config/.custom_dict_categories`: カスタム辞書カテゴリ管理 UI の隠し機能フラグ（JSON 形式：`{"allow_custom_dictionary_categories": true, "max_categories": 12}`）。ファイル存在かつ `allow_custom_dictionary_categories === true` の二重条件で有効化（上限既定 `12`・最大 `50`）。環境変数 `CLEANGATE_CUSTOM_CATEGORIES_FLAG_PATH` でパス上書き可。通常インストール時は新規配置されず、`cleangate-install.sh --with-custom-categories` / `--without-custom-categories` で明示制御する。
+- `config/.custom_dict_categories`: カスタム辞書カテゴリ管理 UI の隠し機能フラグ（JSON 形式：`{"allow_custom_dictionary_categories": true, "max_categories": 12}`）。ファイル存在かつ `allow_custom_dictionary_categories === true` の二重条件で有効化（上限既定 `12`・最大 `50`）。環境変数 `CLEANGATE_CUSTOM_CATEGORIES_FLAG_PATH` でパス上書き可。開発リポジトリ上は `true` で Git 追跡され配布アーカイブにも同梱されるが、`cleangate-install.sh` の既定インストールでは新規配置せず、`--with-custom-categories` / `--without-custom-categories` で明示制御する（配置済みの契約端末では既存設定を保持）。
 
 ### 1.2 接続パラメータ・PRAGMA・トランザクション・共通規約
 
@@ -338,9 +339,9 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 | 1 | `id` | `INTEGER` | 不可 | 自動採番 | `PRIMARY KEY AUTOINCREMENT` | 単調増加シーケンス ID（削除後も再利用されない） |
 | 2 | `timestamp` | `TEXT` | 不可 | — | — | イベント発生日時（ISO 8601 JST、秒精度） |
 | 3 | `operator_id` | `TEXT` | 不可 | `'SYSTEM'` | — | 操作者 ID。システム自動処理時は `'SYSTEM'` |
-| 4 | `operator_name` | `TEXT` | 不可 | `'システム'` | — | 操作時点の担当者表示名スナップショット（論理無効化後も当時の氏名を保持） |
+| 4 | `operator_name` | `TEXT` | 不可 | `'システム'` | — | 操作時点の担当者表示名スナップショット（論理無効化後も当時の氏名を保持）。未ログイン画面からのキオスク端末操作時は `'未ログイン画面'`（`operator_id='SYSTEM'`, `operator_role='system'`）を格納 |
 | 5 | `operator_role` | `TEXT` | 不可 | `'system'` | — | 操作時点のロール（`'operator'` / `'admin'` / `'system'`。未登録 ID での通常ログイン失敗・再認証失敗時は `'unknown'` を記録する場合あり） |
-| 6 | `action` | `TEXT` | 不可 | — | — | イベント種別コード（下表の全 30 種） |
+| 6 | `action` | `TEXT` | 不可 | — | — | イベント種別コード（下表の全 34 種） |
 | 7 | `status` | `TEXT` | 不可 | — | — | 結果ステータス（`'PASS'` / `'WARN'` / `'ERROR'` / `'BLOCKED'` / `'INFO'`） |
 | 8 | `filename` | `TEXT` | 不可 | `''` | — | 対象ファイル名（パス除外のファイル名のみ。該当なしは空文字） |
 | 9 | `input_sha256` | `TEXT` | 不可 | `''` | — | 処理前ファイル・取込ファイル・復元アーカイブの SHA-256（小文字 64 桁 hex） |
@@ -361,7 +362,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 | `idx_audit_logs_ts` | `audit_logs` | `(timestamp)` | 日時順参照・期間フィルタリング補助 |
 | `idx_audit_logs_action` | `audit_logs` | `(action)` | アクション別フィルタリング（`fetch_recent(action=...)` 等） |
 
-#### 記録対象 `action` 一覧（コード確認済み 30 種）
+#### 記録対象 `action` 一覧（コード確認済み 34 種・`CLOCK_GUARD_BYPASS_ACTIONS` 全 17 種）
 
 | カテゴリ | `action` | 時刻異常時バイパス (`CLOCK_GUARD_BYPASS_ACTIONS`) | 主な記録内容 |
 | :--- | :--- | :---: | :--- |
@@ -395,6 +396,12 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 | **オフライン時刻防衛** | `TIME_CHECK` | ✅ | 管理者時刻点検（ズレなし確認／30日超未来飛び解除アンカー） |
 | | `TIME_ADJUST` | ✅ | 管理者時刻校正（`before`, `after`, `delta_sec`, `reason`。成功時は時刻アンカー更新） |
 | | `CLOCK_ANOMALY` | ✅ | 時刻異常検知（`kind=rollback\|future_jump\|release_floor`, `now`, `reference`） |
+| **キオスク端末制御** | `USB_EJECT` | ✅ | 承認済み USB の安全取り外し（`label=<name>[; error=...]`。UI 上はログイン後 3 画面から実行、API `src/priv_helper.py` は `current_user=None` も許容） |
+| | `SYSTEM_POWEROFF` | ✅ | キオスク UI からの端末電源オフ（未ログイン画面からも実行可、`mode=poweroff; source=logged_in\|login_screen[; error=...]`、`src/priv_helper.py`） |
+| | `SYSTEM_REBOOT` | ✅ | キオスク UI からの端末再起動（未ログイン画面からも実行可、`mode=reboot; source=logged_in\|login_screen[; error=...]`、`src/priv_helper.py`） |
+| | `MAINTENANCE_MODE_ENTER` | ✅ | 保守モード切替（管理者 PIN 再認証＋DB 実ロール検証済、`trigger=admin_settings_reauth[; error=...]`、`src/priv_helper.py`） |
+
+> ※上記の運用アクション 34 種とは別に、旧 DB 移行時に `action` 列が空の破損行が存在した場合の防御用フォールバックとして `action='LEGACY'`（`src/audit_migration.py`）を補完する場合がある。
 
 #### ハッシュチェーン算出・検証規則
 
@@ -593,8 +600,12 @@ CREATE TABLE IF NOT EXISTS dictionary_categories (
 | 8 | `created_at` | `TEXT` | 不可 | — | — | 作成日時（ISO 8601 JST） |
 | 9 | `updated_at` | `TEXT` | 不可 | — | — | 最終更新日時（ISO 8601 JST） |
 
-#### 運用・連携ルール
-- 辞書エクスポート／インポート（`.json` / `.cgdict`）では、`payload["category_metadata"]` を通じてカスタムカテゴリ定義も引き継がれる（[src/dict_transfer.py](../src/dict_transfer.py)）。
+#### 運用・連携ルール・アプリ層バリデーション
+- **キー・名称・配色の制約（`src/dictionary.py`）**:
+  - `category_key`: `^[A-Z][A-Z0-9_]{1,23}$`（2〜24 文字・通常は `CUSTOM_01` 形式で自動採番）。標準 8 カテゴリおよび内部エンティティ・予約名を含む **予約キー 20 種**（`LOCAL_FACILITY`, `LOCAL_ORG`, `LOCAL_AREA`, `PERSON`, `LOCAL_PRODUCT`, `LOCAL_PROJECT`, `LOCAL_DEPT`, `LOCAL_OTHER`, `JP_PHONE`, `EMAIL_ADDRESS`, `JP_POSTAL_CODE`, `JP_ADDRESS`, `JP_MY_NUMBER`, `JP_DATE`, `DATE_TIME`, `LOCATION`, `ORG`, `ORGANIZATION`, `PII`, `ALL`）は作成・無効化禁止。
+  - `display_label`: 1〜30 文字、標準 8 カテゴリ表示名および既存カスタムカテゴリ名との重複禁止。`short_label` は 6 文字以内（未指定時は `display_label[:4]`）。
+  - `bg_color` / `fg_color`: 8 色 WCAG AA パステルパレット（`CUSTOM_CATEGORY_COLOR_PALETTE`）から自動割当（他拠点インポート時は `^#[0-9A-Fa-f]{6}$` を検証）。
+- 辞書エクスポート／インポート（`.json` / `.cgdict`）では、`payload["category_metadata"]` を通じてカスタムカテゴリ定義も非破壊で引き継がれる（[src/dict_transfer.py](../src/dict_transfer.py)）。
 - 隠しフラグ（`config/.custom_dict_categories`）が無効な端末でも、既存の DB テーブル・定義済みカスタムカテゴリ語句のデータ保全を妨げない。
 
 ---
@@ -673,18 +684,18 @@ CREATE INDEX IF NOT EXISTS idx_recheck_excl_active ON recheck_exclusions(is_acti
   1. 稼働中ファイルへの直接コピーを禁止し、`sqlite3.Connection.backup()` により `audit.db` と `dictionary.db` の一貫スナップショットを取得する。
   2. スナップショット上の `audit.db` に対して全件ハッシュチェーン検証を実施（改ざん検知時は作成中止）。
   3. 両スナップショットへ `PRAGMA wal_checkpoint(TRUNCATE);` ➔ `PRAGMA journal_mode=DELETE;` を実行し `-wal`/`-shm`/`-journal` 残骸を排除したうえで `PRAGMA integrity_check;` を通過させる。
-  4. `db/audit.db`, `db/dictionary.db`, `config/plan_policy.json`, `config/local_dictionary.json`, `backup_manifest.json`（全ファイル SHA-256・サイズ・件数・`dictionary_sha256`・検証結果）を `scrypt`＋`AES-256-GCM` で暗号化し、`USB:/バックアップ_出力/cleangate_backup_YYYYMMDD_HHMMSS.cgbackup`（＋`.sha256`）へ出力する。
+  4. `db/audit.db`, `db/dictionary.db`, `config/plan_policy.json`, `config/local_dictionary.json`, `backup_manifest.json`（全ファイル SHA-256・サイズ・件数・`dictionary_sha256`・検証結果。※`config/.custom_dict_categories` は端末契約フラグのため意図的に非同梱）を `scrypt`（`N=32768, r=8, p=1`）＋`AES-256-GCM`（マジック `CGBKP001`、アーカイブ／展開上限 512 MiB・200 ファイルの DoS 防御付き）で暗号化し、`USB:/バックアップ_出力/cleangate_backup_YYYYMMDD_HHMMSS.cgbackup`（＋`.sha256`）へ出力する。
   5. ライブ `audit.db` へ `BACKUP_EXPORT` を追記する。
 - **復元 6 ステップ検証と自動ロールバック（`restore_bcp_backup`）**:
   1. `.sha256` 検証 ➔ パスフレーズ復号 ➔ `backup_manifest.json` の全ファイル構成・サイズ・SHA-256 照合。
-  2. 両 DB の `PRAGMA integrity_check;`、必須テーブル存在確認（`audit.db`: `users`, `audit_logs` ／ `dictionary.db`: `dictionary_terms`, `dictionary_packs`。※`dictionary_categories`・`recheck_exclusions` も `dictionary.db` スナップショット内に丸ごと同梱・復元され、旧版バックアップ復元時は起動時初期化で自動補完）、`dictionary_sha256` 照合、`audit.db` 全件ハッシュチェーン検証（改ざん 0 件）、有効管理者 1 名以上の存在確認。
+  2. 両 DB の `PRAGMA integrity_check;`、必須テーブル存在確認（`audit.db`: `users`, `audit_logs` ／ `dictionary.db`: `dictionary_terms`, `dictionary_packs`。※`dictionary_categories`・`recheck_exclusions` も `dictionary.db` スナップショット内に丸ごと同梱・復元され、旧版バックアップ復元時は起動時初期化で自動補完）、`dictionary_sha256` 照合、`audit.db` 全件ハッシュチェーン検証（改ざん 0 件）、有効管理者 1 名以上の存在確認、および **3 下限時刻検証**（現在時刻がバックアップ内 `audit.db` の最新信頼時刻・`backup_manifest.json` の作成日時・ローカル `RELEASE_INFO.txt` のビルド日時のいずれより過去でないこと）。
   3. 既存ローカル DB を `DATA/db/_pre_restore_backups/pre_restore_YYYYMMDD_HHMMSS/` へオンラインバックアップ退避。
-  4. `sqlite3.Connection.backup()` で復元適用（既存 `config/plan_policy.json` は原則保護し未存在時のみ復元）。
+  4. `sqlite3.Connection.backup()` で復元適用（既存の `config/plan_policy.json` および `config/local_dictionary.json` は保護し、未存在時のみ復元配置）。
   5. 復元済み `audit.db` 末尾へ `BACKUP_RESTORE` を追記し、事後ハッシュチェーン検証を実施。途中失敗・検証 NG 時は退避ディレクトリから元の両 DB を自動ロールバック復元する。
 
 ### 4.4 オフライン更新時の永続データ保護
 
-[cleangate-install.sh](../cleangate-install.sh) によるコード更新時、`src/`・`scripts/`・`tests/`・`assets/` のみがクリーン同期され、以下の永続 DB・設定領域は上書き・削除対象外として保護される。
+[cleangate-install.sh](../cleangate-install.sh) によるコード更新時、`src/`・`scripts/`・`tests/`・`assets/` のみがクリーン同期され、以下の永続 DB・設定領域は上書き・削除対象外として保護される（キオスク配置時は `/opt/ai-cleangate/` が `root:root` 読み取り専用で同期され、データ領域 `/var/lib/cleangate/DATA/` は別ディレクトリとして非接触保護される）。
 - `DATA/`（`DATA/db/audit.db`, `DATA/db/dictionary.db`, `DATA/db/_pre_restore_backups/`, 旧 `DATA/02_Processing/audit_log.db` を含む）
 - `config/local_dictionary.json`（既存優先でスキップ）
 - `config/plan_policy.json`（既存優先でスキップ）

@@ -1,8 +1,8 @@
 # AI CleanGate 認証・監査・オフライン時刻防衛 設計仕様書
 
-- **文書版数**: v1.6（要確認連動ジャンプ・フッター1行化・敬称誤検出除外・匿名化/再検査精度強化 v1.24 同期版）
-- **作成日**: 2026-12-24（最終改訂：2027-01-01）
-- **ステータス**: **実装・自動テスト検証済み（Version 1.24 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・育成辞書 2DB ＆ 敬称誤検出除外 ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・匿名化／独立再検査エンジン（[src/common.py](../src/common.py) / [src/anonymizer.py](../src/anonymizer.py) / [src/rechecker.py](../src/rechecker.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`・[src/ui/warning_jump.py](../src/ui/warning_jump.py)）・起動鍵 USB ＆ OS 自動ログイン（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh) / [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）まで実装・開発機ユニットテスト（99 passed）および 300 ファイル評価コーパス検証済み（起動鍵 USB・OS 自動ログイン・基本認証/監査基盤は Ubuntu 評価機実機検証済み。Version 1.19〜1.24 の追加 UI・敬称誤検出除外・匿名化/再検査強化の評価機実機確認は`【未検証】`）。
+- **文書版数**: v1.7（Version 1.39 実装同期：キオスク UI 統合・起動鍵抜去ガイド・電源／USB 安全取外し・監査アクション 34 種反映版）
+- **作成日**: 2026-12-24（最終改訂：2027-01-02）
+- **ステータス**: **実装・自動テスト検証済み（Version 1.39 準拠）** — 認証（[src/auth.py](../src/auth.py)）・監査ログ（[src/audit_log.py](../src/audit_log.py) / [src/audit_migration.py](../src/audit_migration.py) / [src/audit_policy.py](../src/audit_policy.py) / [src/audit_verify.py](../src/audit_verify.py)）・時刻防衛（[src/clock_guard.py](../src/clock_guard.py)）・特権分離クライアント（[src/priv_helper.py](../src/priv_helper.py)）・育成辞書 2DB ＆ 敬称誤検出除外 ＆ 転送（[src/dictionary.py](../src/dictionary.py) / [src/dict_transfer.py](../src/dict_transfer.py)）・匿名化／独立再検査エンジン（[src/common.py](../src/common.py) / [src/anonymizer.py](../src/anonymizer.py) / [src/rechecker.py](../src/rechecker.py)）・暗号化 BCP バックアップ（[src/bcp_backup.py](../src/bcp_backup.py) / [src/crypto_archive.py](../src/crypto_archive.py)）・通信遮断検知（[src/network_status.py](../src/network_status.py)）・UI 群（`src/ui/`・[src/ui/warning_jump.py](../src/ui/warning_jump.py)）・起動鍵 USB ＆ OS 自動ログイン（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh) / [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）・キオスク専用機化スクリプト群（`scripts/kiosk/`）まで実装・開発機ユニットテスト（**113 passed**）および 300 ファイル評価コーパス検証済み（Ubuntu 評価機でのキオスク実機確認進捗は [kiosk_spec.md](kiosk_spec.md) §8 参照：5 大項目のうち 3 項目`【確認済み】`、残 2 項目`【未検証】`）。
 - **関連文書**: [kiosk_spec.md](kiosk_spec.md) / [commercial_spec.md](commercial_spec.md) / [database_spec.md](database_spec.md) / [data_exchange_spec.md](data_exchange_spec.md) / [setup_step1_record.md](../docs/setup_step1_record.md)
 - **想定適合水準**: 個人情報保護法ガイドライン、厚生労働省「医療情報システムの安全管理に関するガイドライン 第6.0版」、金融機関（FISC 安全対策基準）、自治体・行政受託案件および士業法人の内部監査・外部監査要件。
 
@@ -12,8 +12,8 @@
 
 1. **現場で形骸化しない実効性（キオスク型＋アプリ層 3 秒認証）**:
    - Ubuntu の OS アカウントを人数分作成する方式は、切り替えの手間（20〜40秒）・Streamlit ポート競合・USB マウント権限トラブルを招き、現場で「共用ログインしっぱなし」に形骸化するため採用しない。
-   - OS は単一の非管理者アカウント（`cleangate`）＋ LUKS フルディスク暗号化のアプライアンス構成に固定し、**利用者の識別・認証はアプリ層の入口（個人 PIN 必須）**で行う。
-   - **起動鍵 USB ＋ OS 自動ログインによる現場運用最適化（実装・実機確認済み）**: 朝の起動操作を簡素化しつつ盗難時のディスク保護を維持するため、生涯オフライン専用の起動鍵 USB（`ext4` / `LABEL=CG_BOOTKEY`、正鍵＝既定スロット 1・予備合鍵＝既定スロット 2、スロット 0 の手動パスフレーズは永久保護・未挿し時 8 秒フォールバック、`UDISKS_IGNORE=1` で OS 起動後非表示かつ即時抜去保管可）と、OS 自動ログイン（GDM3）・AI CleanGate 自動起動・キーリング警告抑止・日中サスペンド時 OS ロック抑止を組み合わせ、**「朝＝起動鍵 USB（物理鍵）」「日中＝CleanGate 個人 PIN（4〜6 桁）＋無操作 3 分自動ロック」**へ認証を一本化できる（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh), [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)）。
+   - OS はキオスク専用機モードでは **3 アカウント分離**（保守管理者 `cg-admin` ／ キオスク表示専用 `cleangate` ／ アプリ実行専用 `streamlit-svc`、[kiosk_spec.md](kiosk_spec.md) 参照）、通常デスクトップ互換環境では単一の非管理者アカウント（`cleangate`）＋ LUKS フルディスク暗号化のアプライアンス構成に固定し、**利用者の識別・認証はアプリ層の入口（個人 PIN 必須）**で行う。
+   - **起動鍵 USB ＋ OS 自動ログインによる現場運用最適化（実装・実機確認済み）**: 朝の起動操作を簡素化しつつ盗難時のディスク保護を維持するため、生涯オフライン専用の起動鍵 USB（`ext4` / `LABEL=CG_BOOTKEY`、正鍵＝既定スロット 1・予備合鍵＝既定スロット 2、スロット 0 の手動パスフレーズは永久保護・未挿し時 8 秒フォールバック、`UDISKS_IGNORE=1` で OS 起動後非表示かつ即時抜去保管可）と、OS 自動ログイン（GDM3）・AI CleanGate 自動起動・日中サスペンド時 OS ロック抑止を組み合わせ、**「朝＝起動鍵 USB（物理鍵）」「日中＝CleanGate 個人 PIN（4〜6 桁）＋無操作 3 分自動ロック」**へ認証を一本化できる（[scripts/cleangate-bootkey.sh](../scripts/cleangate-bootkey.sh), [scripts/setup-kiosk-autologin.sh](../scripts/setup-kiosk-autologin.sh)。キオスク専用機モードでは Chrome 起動オプション `--password-store=basic` による Keyring ダイアログ抑止およびアプリ起動時の起動鍵 USB 抜去保管ポップアップ・常時警告帯も自動動作する）。
 2. **生データ本文の非保存原則（維持）**:
    - 変更前・変更後の生データ本文を監査ログ DB に保存すると、監査ログ自体が個人情報・要配慮個人情報の蓄積庫となり漏洩リスクを生むため、**本文は一切保存しない**。
    - 代わりに、**入力ファイルハッシュ（`input_sha256`）・出力ファイルハッシュ（`output_sha256`）・使用辞書ハッシュ（`dictionary_sha256`）・検出件数サマリ・手修正有無**によって処理の正当性を暗号学的に証明する。
@@ -42,17 +42,20 @@
   - 初回起動時（有効な管理者が 0 名の場合）のみ「初回セットアップ（管理者登録 / バックアップ復元）」画面を表示し、管理者 ID・氏名・初期 PIN を設定する（ハードコードされた固定パスワードを残さない）。代替機移行時は同画面の「バックアップから復元」タブから `.cgbackup` で復元可能。
 
 ### 2.2 自動ロックと連続作業の両立
-- **完了画面の導線**: USB 保存完了画面に以下の 2 ボタンを並置する（※オフライン専用端末としての運用徹底のため、PC 直接ダウンロード画面は廃止し USB 未接続時は再接続して保存する。過去の `APPROVE_DOWNLOAD` 監査ログ表示互換のみ維持）。
+- **完了画面の導線 ＆ USB 安全取外しボタン（実装済み）**: USB 保存完了画面には以下のボタンを配置する（※オフライン専用端末としての運用徹底のため、PC 直接ダウンロード画面は廃止し USB 未接続時は再接続して保存する。過去の `APPROVE_DOWNLOAD` 監査ログ表示互換のみ維持）。
   1. **「終了してログアウト（次のユーザーへ）」**（主ボタン・推奨）➔ 即座にログアウト（`LOGOUT` 記録）し、入口ログイン画面へ戻る。
-  2. **「続けて別のファイルを処理する」** ➔ 同一ユーザーのまま連続処理可能。
+  2. **「⏏️ USB を安全に取り外す」**（キオスク稼働時 `is_privd_available()` かつ USB 接続時のみ表示。複数 USB 接続時はマウント別ラベルで個別表示）➔ `cleangate-privd` 経由で安全解除（`USB_EJECT` 記録）。同ボタンは初期／追加の USB ファイル選択画面右上および USB 接続・未処理ファイルなし画面にも配置する。
+  3. **「続けて別のファイルを処理する」** ➔ 同一ユーザーのまま連続処理可能。
+  4. **「隔離ファイル（N件）を USB へ書き出す」**（隔離ファイルあり＋書込可能 USB 接続時のみカード外下部に表示）。
 - **処理待ち一覧の 2 ペイン確認・2 系統連続確定・重複ファイル名保護（実装済み）**:
   - 投入ファイルは USB フォルダ絞り込み・一括選択・番号範囲選択・個別チェックに対応し、異なるサブフォルダ内の同名・同一ハッシュファイルでも一意な `item_id`（`_allocate_item_id`）および `proc_filename` を採番して衝突を防止する。
   - 確認画面はワイド 2 ペイン構成（左：絞り込み付きカードリスト一覧、右：選択中ファイルの原文／匿名化後常時プレビュー）を採用し、「中身を見る」押下の往復操作を廃止。右ペイン下部に **`✓ 確認OK → 次の未確認へ`**（残り 0 件時は `✓ 確認OK（確定）`）と **`✓ 確認OK → 次の⚠️要確認へ`**（他の要確認 0 件時は無効化）の 2 ボタン、および上部に **`← 前へ` / `次へ →`** を配置する。
   - 「自動チェック済」と人間による「確認済」の件数を独立軸で集計し（`summarize_pending_counts`）、確認済へ切り替えても投入時の要確認有無・ファイル名昇順による行順は変動しない（`sort_items`）。ファイル切替時および自動ロック時の編集中ドラフト保護も維持する。
   - **要確認箇所の原文⇔匿名化後 左右連動ジャンプ（実装済み：[src/ui/warning_jump.py](../src/ui/warning_jump.py)）**: 確認画面に要確認箇所がある際、上部のジャンプバー（1 件時は「`📍 要確認箇所へ移動`」、複数件時は「`◀ 前の箇所` / `次の箇所 ▶`」＋件数表示）および要確認チップから該当箇所へ即座にスクロール移動し、対となる**原文ペインの対応位置も左右同時にジャンプ＆強調表示**する。2 段階位置マッピングにより手動修正後も正確な原文位置を追従し、原文に存在しない手動追記語句の場合は原文側へ挿入点ピンを表示する（HTML タグ非交差・単一行出力・XSS 防御・巨大テキスト `SequenceMatcher` 上限保護付き）。
   - **確認画面下部フッター 1 行化 ＆ 1 画面 1 主アクション原則（実装済み）**: 確認画面下部アクションを 1 行へ統合し（左：`USB に保存`・`＋ ファイルを追加`、右端：`最初からやり直す（すべて取り消し）`［2 段階確認付き］）、全件確認済かつ未保存編集・確認ダイアログ・ファイル追加欄が非展開のときのみ下部保存ボタンを Primary へ昇格させる（[src/ui/workspace_views.py](../src/ui/workspace_views.py) / [src/ui/minimal.css](../src/ui/minimal.css)）。
-- **トップバー構成・アカウント切替・ヘルプ・フッター表記（実装済み）**:
-  - 2 段トップバーを採用（1 段目：公式ロゴ＋外部通信状態バッジ＋全画面共通「❓ 困ったとき」ヘルプダイアログ［ログイン前／ログイン後とも利用可能、WCAG 2.2 3.2.6 準拠］、2 段目：ログイン中の氏名・ロールバッジ＋「アカウント切替」ポップオーバー［他有効ユーザーへの切替／ログアウト］＋「⚙️ 設定」ボタン）。
+- **トップバー構成・アカウント切替・ヘルプ・電源メニュー・起動鍵抜去ガイド・フッター表記（実装済み）**:
+  - 2 段トップバーを採用（1 段目：公式マーク SVG `cleangate-mark.svg`＋`AI CleanGate`＋外部通信状態バッジ、2 段目ログイン済：左に氏名・ロールバッジ、右に「アカウント切替」ポップオーバー［他有効ユーザーへの切替／ログアウト］＋「⚙️ 設定」＋全画面共通「❓ 困ったとき」ヘルプダイアログ［WCAG 2.2 3.2.6 準拠］＋「⏻ 電源」ポップオーバー［`⏻ 電源を切る` / `🔄 再起動する` → 2 段階確認モーダル、`cleangate-privd` 稼働時有効］。未ログイン／初回セットアップ時も 2 段目右寄せで「❓ 困ったとき」＋「⏻ 電源」を表示し、ログイン前から電源操作可能）。
+  - **起動鍵 USB 抜去保管ポップアップ ＆ 上部常時警告帯（実装済み）**: `request_bootkey_status()` で起動鍵 USB の挿入継続を検知した場合、初回は「🔑 起動鍵 USB を抜いて保管してください」ポップアップ（`show_bootkey_reminder_dialog`：「✅ 抜いたことを確認」／「あとで抜く（閉じる）」、未抜去のまま押下時は赤エラー再警告、抜去確認で緑フラッシュ通知）を表示する。閉鎖後も挿入継続中であれば上部に常時警告帯（`render_bootkey_reminder_bar`＋再確認ボタン）を表示し続ける。モーダル優先順は **電源確認 ＞ 起動鍵抜去 ＞ 設定／ヘルプ** に統制する（[app.py](../app.py) / [src/ui/workspace_views.py](../src/ui/workspace_views.py)）。
   - 全画面最下部フッターに `AI CleanGate Version X.YY (Build YYYYMMDDNN)`（`src/config.py:format_app_version()` 経由）を常時表示する。
   - **誤操作防止・アクセシビリティ強化（実装済み）**: 破壊的操作（一覧「最初からやり直す」、詳細「問題あり（隔離）」、前ユーザー未保存作業の破棄、隔離ファイル消去、ユーザー無効化）への 2 段階確認ガード、残存疑い残存時の誤確定防止チェック＋手動修正支援（書き換え目安・残存疑いチップ・一括 `[マスク済]` 置換・再チェック）、主要管理フォームのエラー時入力保持（`clear_on_submit=False`）・全角 PIN/ID の自動半角正規化・BCP 復元パスワードのセッション内再利用による 2 重入力省略（WCAG 2.2 3.3.7）、WCAG 2.2 AA コントラスト比およびフォーカス可視化対応、`zenity --progress` による起動待機表示を備える。
 - **無操作タイムアウト ＆ 手動修正ドラフト自動保護（実装済み）**:
@@ -73,18 +76,20 @@
 | :--- | :---: | :---: | :--- |
 | ファイル投入・匿名化・目視確認・手修正・隔離・USB 保存 | ✅ | ✅ | 自動記録 |
 | **地元辞書の日常育成（閲覧・追加・無効化・再有効化）** | ✅ | ✅ | **自動記録**（操作者・語句カテゴリ・操作種別） |
+| **カスタム辞書カテゴリ管理（隠し機能フラグ有効時）** | ❌ | ✅ | **自動記録**（`DICT_CATEGORY_ADD` / `DICT_CATEGORY_DISABLE`・二重管理者権限検証） |
 | **敬称チェック誤検出の除外リスト管理（閲覧・追加・無効化・再有効化）** | ❌ | ✅ | **自動記録**（`RECHECK_EXCL_ADD` / `RECHECK_EXCL_DELETE`・語句平文非保存・保留中警告の即時再同期） |
 | ユーザー管理（追加・削除［内部論理無効化］・PIN リセット） | ❌ | ✅ | 自動記録 |
-| 詳細オプション設定（無操作ロック時間・AI検出感度・元ファイル削除既定・隔離ファイル管理・バージョン確認） | ❌ | ✅ | 自動記録 |
+| 詳細オプション設定（無操作ロック時間・AI検出感度・元ファイル削除既定・隔離ファイル管理・外部通信異常表示・保守モード切替・バージョン確認） | ❌ | ✅ | 自動記録 |
 | 監査ログ閲覧・改ざん整合性検証・期間指定 USB エクスポート | ❌ | ✅ | 自動記録 |
 | 育成辞書の USB エクスポート／マージインポート・更新辞書 USB 取込 | ❌ | ✅ | 自動記録（機密警告確認＋管理者再認証） |
 | 故障 BCP・移行用まるごとバックアップ／復元（暗号化アーカイブ） | ❌ | ✅ | 自動記録 |
 | オフライン時刻確認・時刻校正 | ❌ | ✅ | 自動記録 |
-| 端末電源オフ／再起動・承認済み USB の安全取り外し（キオスク UI 経由） | ✅ | ✅ | 自動記録（`SYSTEM_POWEROFF` / `SYSTEM_REBOOT` / `USB_EJECT`） |
+| 端末電源オフ／再起動（キオスク UI 経由・未ログイン画面可）・承認済み USB の安全取り外し（キオスク UI 経由・ログイン後 3 画面） | ✅ | ✅ | 自動記録（`SYSTEM_POWEROFF` / `SYSTEM_REBOOT` / `USB_EJECT`。未ログイン画面からの電源操作時は `operator_name="未ログイン画面"`） |
 | キオスク保守モードへの切替（`cg-admin` 切替・管理者 PIN 再認証＋2 段階確認） | ❌ | ✅ | 自動記録（`MAINTENANCE_MODE_ENTER`） |
 | **監査ログの手動削除・編集・初期化** | **❌ 不可** | **❌ 不可** | **UI／アプリから完全禁止** |
 
-> **設定モーダルの権限制御（実装済み）**: 管理者は全 6 タブ（`地元辞書` / `ユーザー管理` / `詳細オプション` / `監査ログ` / `時刻点検・校正` / `BCP バックアップ`、空間記憶保護のため並び順を完全固定）を利用可能。AI 検出感度は 3 段階プリセット（「標準（おすすめ）」「厳しめ」「やや緩め」＋上級者向け数値調整）を提供する。一般ユーザーはタブ非表示とし、簡潔な案内と「管理者へ切替（ログアウト）」ボタン、および地元辞書の日常編集（閲覧・追加・無効化・再有効化）のみ表示する（画面簡素化のため役割比較表の展開 UI は廃止）。
+> **実装上の権限キー体系（`src/auth.py:ROLE_PERMISSIONS`）**: `operator` は 5 権限（`anonymize`, `review`, `quarantine`, `export_usb`, `edit_dictionary`）、`admin` はこれに 8 権限（`manage_users`, `manage_settings`, `view_audit_logs`, `export_audit_logs`, `manage_dictionary_transfer`, `manage_backup`, `manage_clock`, `manage_maintenance`）を加えた全 13 権限を保持する。
+> **設定モーダルの権限制御（実装済み）**: 管理者は全 6 タブ（`地元辞書` / `ユーザー管理` / `詳細オプション` / `操作の記録（監査ログ）` / `時計の点検・合わせ` / `バックアップと復元`、空間記憶保護のため並び順を完全固定）を利用可能。AI 検出感度は 3 段階プリセット（「厳しめ」0.30 / 「標準（おすすめ）」0.50 / 「やや緩め」0.70）を提供する。「詳細オプション」タブ内には外部通信異常時の警告表示および展開式の「🔧 保守モードへ切替（端末メンテナンス用）」パネルを備える。一般ユーザーはタブ非表示とし、簡潔な案内と「管理者へ切替（ログアウト）」ボタン、および地元辞書の日常編集（閲覧・追加・無効化・再有効化）のみ表示する（役割比較表の展開 UI は一般ユーザー画面では非表示とし、管理者の「ユーザー管理」タブ内のみ存置）。
 
 ### 3.1 ユーザー削除時の内部処理（論理無効化）
 - 管理者が設定画面からユーザーを「削除」した場合、過去の監査ログとの整合性・追跡性を保つため DB レコードは物理削除せず **`is_active = 0`（論理無効化）** とする。
@@ -128,7 +133,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     operator_id TEXT NOT NULL DEFAULT 'SYSTEM',     -- 操作者ID（システム自動処理時は "SYSTEM"）
     operator_name TEXT NOT NULL DEFAULT 'システム', -- 操作時点の表示名スナップショット
     operator_role TEXT NOT NULL DEFAULT 'system',   -- 'operator' / 'admin' / 'system' / 'unknown'
-    action TEXT NOT NULL,                  -- 下記 4.2 のイベント種別（全30種）
+    action TEXT NOT NULL,                  -- 下記 4.2 のイベント種別（全34種）
     status TEXT NOT NULL,                  -- 'PASS' / 'WARN' / 'ERROR' / 'BLOCKED' / 'INFO'
     filename TEXT NOT NULL DEFAULT '',
     input_sha256 TEXT NOT NULL DEFAULT '', -- 処理前ファイルの SHA-256
@@ -168,7 +173,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 
 ### 4.3 改ざん検知（ハッシュチェーン）と検証機能
 - 各レコード挿入時、`prev_hash`（直前 `id` の `entry_hash`。初回は `"GENESIS"`）および本行の全主要フィールドを正規化 JSON で結合し、SHA-256 を算出して `entry_hash` へ保存する。
-- 管理者は設定画面「監査ログ」タブの **「整合性検証」** ボタンで、全レコードの `prev_hash` 連鎖および `entry_hash` 再計算を一括検証できる（検証結果自体も `AUDIT_VERIFY` として記録）。
+- 管理者は設定画面「操作の記録（監査ログ）」タブの **「記録の改ざんチェックを実行」** ボタンで、全レコードの `prev_hash` 連鎖および `entry_hash` 再計算を一括検証できる（検証結果自体も `AUDIT_VERIFY` として記録）。なお、一覧表は既定で平易な日本語 8 列を表示し、「技術情報（ユーザーID・詳細メモ・識別値）も表示する」チェックボックスで 5 列を追加開示できる。
 - もし SQLite ファイルが外部ツールで 1 文字でも改変・途中行削除されていれば、不整合が発生した `id` を特定して赤色警告する。
 
 ### 4.4 保持期間制御（設定ファイル固定・プラン差別化）
@@ -216,8 +221,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
   - 復旧・監査・認証・端末終了を阻害しないため、`CLOCK_GUARD_BYPASS_ACTIONS` の 17 種（`CLOCK_ANOMALY`, `TIME_CHECK`, `TIME_ADJUST`, `LOGIN_OK`, `LOGIN_FAIL`, `LOGOUT`, `AUTO_LOCK`, `USER_ADD`, `USER_DISABLE`, `USER_PIN_RESET`, `AUDIT_VERIFY`, `AUDIT_EXPORT`, `RETENTION_PRUNE`, `USB_EJECT`, `SYSTEM_POWEROFF`, `SYSTEM_REBOOT`, `MAINTENANCE_MODE_ENTER`）のみ異常時も記録を許可し、時刻系 3 種以外のイベントには `note` へ `clock_untrusted=1` を自動付与して信頼基準時刻 `T_last` 算出から除外する。同一異常エピソード中の `CLOCK_ANOMALY` 重複記録は `audit_meta.last_clock_anomaly_signature` で抑止する。
 
 #### ② 管理者専用のオフライン時刻校正 UI ＋ 最小権限ヘルパー
-- キオスク専用機モード（[kiosk_spec.md](kiosk_spec.md)）では `cleangate-app.service`（`User=streamlit-svc`, `NoNewPrivileges=yes`）から専用ローカル特権ヘルパーデーモン **`cleangate-privd`**（Unix ソケット `/run/cleangate-privd/control.sock`, `SO_PEERCRED` 検証）経由で `/usr/local/sbin/cleangate-set-time` を呼び出す。非キオスク互換環境では従来通り `/etc/sudoers.d/cleangate-time` による最小権限 `sudo -n` へフォールバックする（[scripts/setup-clock-helper.sh](../scripts/setup-clock-helper.sh)）。
-- 管理者はスマートフォン等の正確な時計と照合し、設定画面「時刻点検・校正」から現在時刻を入力＋管理者 PIN 再認証のうえ校正できる（**1 分超の巻き戻し［`> 60秒`］または 1 日超の変更［`> 86400秒`］時は変更理由の入力が必須**）。
+- キオスク専用機モード（[kiosk_spec.md](kiosk_spec.md)）では `cleangate-app.service`（`User=streamlit-svc`, `NoNewPrivileges=yes`）から専用ローカル特権ヘルパーデーモン **`cleangate-privd`**（Unix ソケット `/run/cleangate-privd/control.sock`、環境変数 `CLEANGATE_PRIVD_SOCKET` で上書き可、`SO_PEERCRED` 検証、クライアント側 [src/priv_helper.py](../src/priv_helper.py) タイムアウト `10.0` 秒）経由で `/usr/local/sbin/cleangate-set-time` を呼び出す。非キオスク互換環境では従来通り `/etc/sudoers.d/cleangate-time` による最小権限 `sudo -n`（タイムアウト `15` 秒）へフォールバックする（[scripts/setup-clock-helper.sh](../scripts/setup-clock-helper.sh)）。
+- 管理者はスマートフォン等の正確な時計と照合し、設定画面「時計の点検・合わせ」タブから現在時刻を入力＋管理者 PIN 再認証のうえ校正できる（**1 分超の巻き戻し［`> 60秒`］または 1 日超の変更［`> 86400秒`］時は変更理由の入力が必須**）。
 - 校正実行時、**変更前時刻・変更後時刻・補正差分（秒）・実施管理者 ID** を `TIME_ADJUST` として監査ログへ強制記録する。
 
 #### ③ 30 日定期点検リマインド ＋ 5 年サイクルでの電池予防交換
@@ -234,7 +239,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 
 ## 6. 配布・アップグレード時のデータ保護ルール
 
-[cleangate-install.sh](../cleangate-install.sh) によるオフライン更新時は、以下のファイル・ディレクトリを**上書き・削除対象外として厳格保護**する：
+[cleangate-install.sh](../cleangate-install.sh) によるオフライン更新時（アーカイブ内の新版スクリプトを検知した際の 1 回限り自己再実行機構付き）は、以下のファイル・ディレクトリを**上書き・削除対象外として厳格保護**する（キオスク配置時は `/opt/ai-cleangate/` を `root:root` 読み取り専用で同期し、`/var/lib/cleangate/DATA/` は分離ディレクトリとして保護する）：
 - `.venv/`（Python 仮想環境・日本語 NER モデル）
 - `DATA/`（永続 DB 領域 `DATA/db/audit.db`・`DATA/db/dictionary.db`、および旧 `DATA/02_Processing/audit_log.db` を含む）
 - `config/local_dictionary.json`（初期シード兼用・既存優先で保持）
@@ -328,8 +333,8 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
      - 他拠点展開・再取込用 JSON（UTF-8 BOM なし ＋ 改ざん・破損検知用 `.sha256`）
      - 任意オプション：パスフレーズ（**12〜256 文字**）付き AES-256-GCM 暗号化アーカイブ（`.cgdict` ＋ `.cgdict.sha256`）
    - 実行時に `DICT_EXPORT`（出力対象区分・件数・出力ファイル SHA-256）を監査ログへ記録する。
-2. **他拠点辞書・CSV/JSON のマージインポート**:
-   - 管理者が USB 内の辞書 JSON/CSV を取り込む際、既存レコードを破壊せず新規語句のみ `source = 'user_custom'` として重複スキップ追加し、`DICT_IMPORT` を記録する。
+2. **他拠点辞書・CSV/JSON/暗号化 `.cgdict` のマージインポート**:
+   - 管理者が USB 内の辞書ファイル（`.json` / `.csv` / 暗号化 `.cgdict`［既定で `.sha256` 検証必須］）を取り込む際、既存レコードを破壊せず新規語句のみ `source = 'user_custom'` として重複スキップ追加し、`DICT_IMPORT` を記録する。`.json` / `.cgdict` に `category_metadata` が含まれる場合はカスタム辞書カテゴリ定義も非破壊で復元する。
 3. **更新辞書 USB（月額サービス／買い切りオプション）の安全マージ取込**:
    - 署名付き（`.sha256` 同梱）更新辞書パッケージを管理者が UI からワンクリックで取り込む。
    - **顧客育成資産 100% 非破壊ルール**:
@@ -345,7 +350,7 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
 2. **同梱ファイル構成**:
    - `db/audit.db`（5 テーブルの完全スナップショット、WAL チェックポイント＋DELETE ジャーナル確定済）
    - `db/dictionary.db`（4 テーブルの完全スナップショット：`dictionary_terms` / `dictionary_packs` / `dictionary_categories` / `recheck_exclusions`、同上）
-   - `config/plan_policy.json` および `config/local_dictionary.json`（存在時同梱）
+   - `config/plan_policy.json` および `config/local_dictionary.json`（存在時同梱。※`config/.custom_dict_categories` は端末契約フラグのため意図的に非同梱）
    - `backup_manifest.json`（アプリ版数、バックアップ作成日時、実行管理者 ID・氏名、各ファイルの SHA-256・サイズ・件数、`dictionary_sha256`、スナップショット時点の `audit.db` ハッシュチェーン検証結果）
 3. **暗号化保護と出力形式（管理者専用）**:
    - 管理者が入力したバックアップ用パスフレーズ（**12〜256 文字**、`src/config.py:MIN_PASSPHRASE_LENGTH`）と KDF（`scrypt`）＋ **`AES-256-GCM`**（ヘッダ AAD 認証付き）を用いて上記一式を暗号化アーカイブ（`cleangate_backup_YYYYMMDD_HHMMSS.cgbackup`）へ格納し、改ざん・破損検知用 `.sha256` と合わせて `USB:/バックアップ_出力/` へ出力する。
@@ -353,7 +358,7 @@ CREATE TABLE IF NOT EXISTS dictionary_packs (
    - **運用上のトレードオフと必須ルール**: 非暗号化 USB を誤用した場合の育成辞書・ユーザーハッシュ・監査履歴流出を防止できる反面、**バックアップ用パスフレーズを紛失すると復元不能**となるため、導入時運用ガイドにてパスフレーズのオフライン厳重保管（金庫保管等）を徹底する。
 4. **代替機・新端末での復元手順**:
    - 管理者設定画面（稼働中端末：現行管理者 PIN 再認証必須）または初回セットアップ画面の「バックアップから復元」タブ（有効管理者 0 名時：バックアップ内 `audit.db` の有効管理者 ID・PIN で照合）から USB 内の `.cgbackup` を指定する。
-   - ① `.sha256` 整合性検証 ➔ ② パスフレーズ復号・展開（パストラバーサル／DoS 防御付き）➔ ③ `backup_manifest.json` 構成・SHA-256・サイズ照合 ➔ ④ 両 DB `PRAGMA integrity_check`・必須テーブル確認・`dictionary_sha256` 照合・`audit.db` 全件ハッシュチェーン検証（改ざん 0 件）・有効管理者 1 名以上確認 ➔ ⑤ 既存ローカル DB の `DATA/db/_pre_restore_backups/pre_restore_YYYYMMDD_HHMMSS/` への自動退避のうえ復元適用（**既存 `config/plan_policy.json` は契約保持期間改ざん防止のため上書きせず保護**、未存在時のみ配置）➔ ⑥ 復元完了イベント **`BACKUP_RESTORE`** を復元済み `audit.db` のハッシュチェーン末尾へ追記記録し事後検証（異常時は退避領域から自動ロールバック）。
+   - ① `.sha256` 整合性検証 ➔ ② パスフレーズ復号・展開（パストラバーサル／DoS 防御付き）➔ ③ `backup_manifest.json` 構成・SHA-256・サイズ照合 ➔ ④ 両 DB `PRAGMA integrity_check`・必須テーブル確認・`dictionary_sha256` 照合・`audit.db` 全件ハッシュチェーン検証（改ざん 0 件）・有効管理者 1 名以上確認・**3 下限時刻検証**（バックアップ内 `audit.db` 最新信頼時刻・`backup_manifest.json` 作成日時・ローカル `RELEASE_INFO.txt` ビルド日時より現在時刻が過去でないこと） ➔ ⑤ 既存ローカル DB の `DATA/db/_pre_restore_backups/pre_restore_YYYYMMDD_HHMMSS/` への自動退避のうえ復元適用（**既存 `config/plan_policy.json` および `config/local_dictionary.json` は保護し未存在時のみ配置**）➔ ⑥ 復元完了イベント **`BACKUP_RESTORE`** を復元済み `audit.db` のハッシュチェーン末尾へ追記記録し事後検証（異常時は退避領域から自動ロールバック）。
 
 ### 8.6 匿名化・独立再検査エンジンの精度・安全仕様（Version 1.24 実装済み）
 オフライン端末上の第 1 段階匿名化（[src/anonymizer.py](../src/anonymizer.py)）および第 3 段階独立再検査（[src/rechecker.py](../src/rechecker.py)）において、誤結合による構造化 PII の取りこぼし・表記ゆれ漏れ・同一文書内の敬称付き人名見落としを防ぐため、以下を実装・検証済みである。

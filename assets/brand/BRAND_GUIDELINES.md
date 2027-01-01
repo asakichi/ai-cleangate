@@ -26,7 +26,7 @@
 | :--- | :--- | :--- | :--- |
 | **操作プライマリ（青）** | `--cg-primary` / `primaryColor` | `#2563EB` | 主要ボタン、フォーカスリング、アクティブタブ |
 | **アプリ背景** | `--cg-bg-top` / `backgroundColor` | `#F8FAFC`（〜`#EEF2F7`） | 画面地色（サーフェスカードは `#FFFFFF`） |
-| **本文・補足テキスト** | `--cg-ink` / `--cg-ink-muted` | `#0F172A` / `#64748B` | 本文、ラベル、フッター表記 |
+| **本文・補足テキスト** | `--cg-ink` / `--cg-ink-muted` | `#0F172A` / `#475569` | 本文、ラベル、フッター表記（※WCAG 2.2 AA コントラスト確保のため `#475569` を適用。旧 `#64748B` は補助トークン `--cg-slate-500` へ退避） |
 | **セマンティック（安全／注意／危険）** | `--cg-safe-ink` / `--cg-warn-ink` / `--cg-danger-ink`（`--cg-danger-accent`） | `#047857` / `#92400E` / `#991B1B`（`#EF4444`） | 通信遮断・PASS／要確認／残存疑い・時刻異常警告 |
 
 ### カラー運用の厳守ルール
@@ -52,7 +52,7 @@
   ```
 - **オフラインアプリ UI（Streamlit）フォント規定**:
   - AI CleanGate アプリ本体は**外部通信を完全遮断したオフライン環境**で稼働するため、Google Fonts 等の外部 CDN 参照は**一切行わない**。
-  - OS 標準のシステムゴシックフォントスタック（`Noto Sans CJK JP`, `Yu Gothic UI`, `Meiryo`, `sans-serif` 等、`src/ui/minimal.css` 定義）を使用する。
+  - OS 標準のシステムゴシックフォントスタック（`"Noto Sans CJK JP", "Yu Gothic UI", "Meiryo", "Ubuntu", sans-serif`、`src/ui/minimal.css` 定義。`.streamlit/config.toml` は `font = "sans serif"`）を使用し、マスクタグ表示（`.cg-hl-masked`）には等幅フォント（`Consolas, monospace`）を使用する。
 - **PowerPoint（`.pptx`）運用ルール**:
   - Windows には Google Fonts から取得した **静的 `.ttf`（`static/` フォルダ内）** をインストールする（可変フォントや `.otf` は PowerPoint の埋め込み・PDF出力不具合を避けるため非推奨）。
   - 顧客への配布資料は原則 **PDF 書き出し** を行う。`.pptx` のまま他社へ渡す場合は「ファイルにフォントを埋め込む（TrueType）」を有効化する。
@@ -68,12 +68,12 @@
 
 | ファイル名 | 種別 | 主用途 |
 | :--- | :--- | :--- |
-| `cleangate-mark.svg` | シンボル単体（白地用） | ファビコン、アプリ内ミニバッジ、図解素材 |
+| `cleangate-mark.svg` | シンボル単体（白地用） | Streamlit トップバー左上マーク（38×38px）、アプリ内ミニバッジ、図解素材 |
 | `cleangate-mark-reverse.svg` | シンボル単体（濃緑反転） | 濃緑背景・ダークUI用 |
 | `cleangate-mark-mono.svg` | シンボル単体（黒単色） | モノクロ印刷、FAX、白黒ドキュメント |
 | `cleangate-app-icon-white.svg` / `*.png` | アプリアイコン（白角丸） | Ubuntuデスクトップアイコン、ランチャー（512/256/128/48px） |
-| `cleangate-app-icon-green.svg` / `*.png` | アプリアイコン（濃緑角丸） | 同上・濃緑バリエーション（512/256/128/48px） |
-| `cleangate-logo-horizontal.svg` / `.png` | 横組みロゴ（白地用） | 営業スライド（PNG貼付可）、チラシHTML、Streamlit左上ワンポイント |
+| `cleangate-app-icon-green.svg` / `*.png` | アプリアイコン（濃緑角丸） | Ubuntuデスクトップアイコン、ランチャー（512/256/128/48px）、Streamlit ファビコン（128px PNG）、ログイン／初回セットアップ画面ヒーローアイコン（64×64px SVG） |
+| `cleangate-logo-horizontal.svg` / `.png` | 横組みロゴ（白地用） | 営業スライド（PNG貼付可）、チラシHTML |
 | `cleangate-logo-horizontal-reverse.svg` / `.png` | 横組みロゴ（濃緑反転） | スライド表紙（PNG貼付可）、濃緑ヘッダー帯 |
 
 ### ロゴ使用時の禁止事項
