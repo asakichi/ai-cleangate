@@ -23,6 +23,7 @@ SKIP_GRUB=0
 SKIP_USBGUARD=0
 ALLOW_INTERNAL_HID=0
 DISABLE_OLLAMA=0
+SKIP_CLEANUP=0
 ASSUME_YES=0
 USB_DIR=""
 
@@ -46,12 +47,13 @@ AI CleanGate キオスク統合セットアップ (setup-kiosk-all.sh)
 
   sudo bash scripts/kiosk/setup-kiosk-all.sh install [オプション]
       Stage 1: 3 アカウント作成＆移行 → USB 自動マウント → cleangate-privd/app 起動 →
-      Chrome ポリシー → GNOME Kiosk → OS 堅牢化 → GRUB 保護 → USBGuard → 定量監査を一気通貫適用する。
-      ※ロックアウト防止のため、cleangate の sudo 等特権剥奪は次段階 (finalize-lockdown) で実行します。
+      Chrome ポリシー → GNOME Kiosk (GDM 自動ログイン一時 OFF) → OS 堅牢化 → GRUB 保護 → USBGuard → 定量監査を一気通貫適用する。
+      ※再起動時に確実に GDM ログイン画面で停止し cg-admin で直接ログインできるよう、
+        Stage 1 完了時点では GDM 自動ログインを保留 (--defer-autologin) します。
 
-  sudo bash scripts/kiosk/setup-kiosk-all.sh finalize-lockdown [--yes]
+  sudo bash scripts/kiosk/setup-kiosk-all.sh finalize-lockdown [--skip-cleanup] [--yes]
       Stage 2: cg-admin 実ログイン＆ sudo 動作確認後に実行。
-      cleangate の sudo / lxd / adm / lpadmin / plugdev / cdrom / dip / ollama 権限を全剥奪し再監査する。
+      cleangate の特権グループ全剥奪 → Firefox＆旧ファイル掃除 → GDM 自動ログイン (cleangate) 有効化 → 最終定量監査を実行する。
 
   sudo bash scripts/kiosk/setup-kiosk-all.sh status
       全キオスク構成モジュールの状態を一括表示する。
@@ -65,6 +67,7 @@ AI CleanGate キオスク統合セットアップ (setup-kiosk-all.sh)
   --skip-usbguard       USBGuard 有効化をスキップ（後で単独実行可）
   --allow-internal-hid  内蔵 USB キーボード／タッチパネル（hardwired HID）を許可（外販機向け）
   --disable-ollama      ollama.service も停止・無効化（外販機向け。評価機では省略推奨）
+  --skip-cleanup        Stage 2 の Firefox アンインストール・不要ファイル掃除をスキップ
   --usb-dir <path>      実行ログコピー先 USB パスを明示指定
   --yes                 確認プロンプトを自動承認
   -h, --help            このヘルプを表示
@@ -92,7 +95,7 @@ export_log_to_usb() {
     for base in /run/cleangate-usb "/run/media/${SUDO_USER:-${USER:-root}}" "/media/${SUDO_USER:-${USER:-root}}"; do
       if [ -d "$base" ]; then
         for d in "$base"/*; do
-          if [ -d "$d" ] && [ -w "$d" ] && [ "$(basename "$d")" != "CG_BOOTKEY" ]; then
+          if [ -d "$d" ] && [ -w "$d" ] && [ "$(basename "$d")" != "CG_BOOTKEY" ] && mountpoint -q "$d" 2>/dev/null; then
             target="$d"
             break 2
           fi
@@ -163,8 +166,8 @@ cmd_install() {
   bash "$SCRIPT_DIR/setup-chrome-policy.sh" enable
 
   echo ""
-  echo ">>> [Step 5/8] GNOME Kiosk Wayland セッション ＆ 保守切替コマンド配置"
-  bash "$SCRIPT_DIR/setup-gnome-kiosk.sh" enable
+  echo ">>> [Step 5/8] GNOME Kiosk Wayland セッション ＆ 保守切替コマンド配置（GDM 自動ログインは Stage 2 まで保留）"
+  bash "$SCRIPT_DIR/setup-gnome-kiosk.sh" enable --defer-autologin
 
   echo ""
   echo ">>> [Step 6/8] OS・カーネル・VT・dconf・nftables・auditd 堅牢化"
@@ -204,12 +207,11 @@ cmd_install() {
 
   echo ""
   echo "========================================================================"
-  echo " [Stage 1 完了] 次の手順で Stage 2（最終権限剥奪）を完了してください:"
-  echo "   1. 再起動してキオスク画面（AI CleanGate）が自動表示されることを確認"
-  echo "   2. 管理者でログイン → 設定 → 詳細オプション → 保守モードへ切替"
-  echo "   3. 保守管理者 cg-admin でログインし、端末で以下を実行:"
+  echo " [Stage 1 完了] 次の手順で Stage 2（最終ロックダウン ＆ 不要ファイル掃除）を完了してください:"
+  echo "   1. sudo reboot で再起動（GDM ログイン画面で停止します）"
+  echo "   2. 保守管理者 cg-admin でログインし、端末で以下を実行:"
   echo "        sudo bash /opt/ai-cleangate/scripts/kiosk/setup-kiosk-all.sh finalize-lockdown"
-  echo "   4. sudo cleangate-exit-maintenance && sudo reboot"
+  echo "   3. sudo cleangate-airgap status を確認後、sudo reboot で完成版キオスク起動！"
   echo "========================================================================"
 }
 
@@ -221,15 +223,39 @@ cmd_finalize_lockdown() {
   echo "========================================================================"
   echo " AI CleanGate キオスク最終ロックダウン (Stage 2) - $(date '+%Y-%m-%d %H:%M:%S %z')"
   echo "========================================================================"
+
+  echo ">>> [1/4] キオスクユーザー (cleangate) の過剰特権を全剥奪しています..."
   local args=(revoke-kiosk-privs)
   [ "$ASSUME_YES" -eq 1 ] && args+=(--yes)
   bash "$SCRIPT_DIR/setup-kiosk-accounts.sh" "${args[@]}"
 
   echo ""
-  echo ">>> 最終定量監査を実行しています..."
+  if [ "$SKIP_CLEANUP" -eq 1 ]; then
+    echo ">>> [2/4] 不要パッケージ（Firefox）＆旧ファイル掃除（--skip-cleanup 指定によりスキップ）"
+  else
+    echo ">>> [2/4] 不要パッケージ（Firefox）＆旧ファイルを掃除しています..."
+    bash "$SCRIPT_DIR/cleanup-legacy-eval.sh" run --yes
+  fi
+
+  echo ""
+  echo ">>> [3/4] GDM3 キオスク自動ログイン (cleangate) を有効化しています..."
+  if [ -x /usr/local/sbin/cleangate-exit-maintenance ]; then
+    /usr/local/sbin/cleangate-exit-maintenance
+  else
+    bash "$SCRIPT_DIR/setup-gnome-kiosk.sh" enable
+  fi
+
+  echo ""
+  echo ">>> [4/4] 最終定量監査を実行しています..."
   local audit_args=()
   [ -n "$USB_DIR" ] && audit_args+=(--usb-dir "$USB_DIR")
   bash "$SCRIPT_DIR/audit-kiosk.sh" "${audit_args[@]}"
+
+  echo ""
+  echo "========================================================================"
+  echo " [Stage 2 完了] 完成版キオスク端末の構成が確定しました。"
+  echo "   sudo cleangate-airgap status で遮断を確認後、sudo reboot でキオスク起動を確認してください。"
+  echo "========================================================================"
 }
 
 cmd_status() {
@@ -248,6 +274,8 @@ cmd_status() {
   bash "$SCRIPT_DIR/setup-os-hardening.sh" status
   echo ""
   bash "$SCRIPT_DIR/setup-grub-lock.sh" status
+  echo ""
+  bash "$SCRIPT_DIR/cleanup-legacy-eval.sh" status
 }
 
 cmd_rollback() {
@@ -275,6 +303,7 @@ while [ $# -gt 0 ]; do
     --skip-usbguard) SKIP_USBGUARD=1; shift ;;
     --allow-internal-hid) ALLOW_INTERNAL_HID=1; shift ;;
     --disable-ollama) DISABLE_OLLAMA=1; shift ;;
+    --skip-cleanup) SKIP_CLEANUP=1; shift ;;
     --usb-dir) USB_DIR="${2:-}"; shift 2 ;;
     --yes) ASSUME_YES=1; shift ;;
     -h|--help) usage; exit 0 ;;

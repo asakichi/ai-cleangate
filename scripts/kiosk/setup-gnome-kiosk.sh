@@ -33,15 +33,18 @@ KIOSK_USER="cleangate"
 ADMIN_USER="cg-admin"
 KIOSK_SESSION="gnome-kiosk-script-wayland"
 ADMIN_SESSION="ubuntu"
+DEFER_AUTOLOGIN=0
 
 usage() {
   cat <<'EOF'
 AI CleanGate GNOME Kiosk Wayland セットアップスクリプト (setup-gnome-kiosk.sh)
 
 使い方:
-  sudo bash scripts/kiosk/setup-gnome-kiosk.sh enable [--kiosk-user cleangate] [--admin-user cg-admin]
+  sudo bash scripts/kiosk/setup-gnome-kiosk.sh enable [--kiosk-user cleangate] [--admin-user cg-admin] [--defer-autologin]
       GNOME 50 公式セッション (gnome-kiosk-script-wayland) ＋ /etc/systemd/user drop-in 経由の
-      root 管理監視ループ・GDM3 自動ログイン・保守入退出コマンドを設定する。
+      root 管理監視ループ・GDM3 設定・保守入退出コマンドを設定する。
+      --defer-autologin 指定時は Stage 2 で cg-admin が確実に直接ログインできるよう
+      GDM3 自動ログインを一時 OFF (AutomaticLoginEnable=false) のまま終了する。
 
   sudo bash scripts/kiosk/setup-gnome-kiosk.sh disable [--kiosk-user cleangate]
       cleangate のセッションを ubuntu へ戻し、systemd user drop-in・session.sh・保守コマンドを撤去する。
@@ -143,15 +146,24 @@ else:
 if "[User]" not in text:
     text = "[User]\n" + text
 
+# 旧 XSession 行が残っていると Wayland セッション選択と干渉するため整理する
+text = re.sub(r"^\s*XSession\s*=.*\n?", "", text, flags=re.MULTILINE)
+
 if re.search(r"^\s*Session\s*=.*$", text, re.MULTILINE):
     text = re.sub(r"^\s*Session\s*=.*$", f"Session={session}", text, count=1, flags=re.MULTILINE)
 else:
     text = re.sub(r"(\[User\]\n)", rf"\1Session={session}\n", text, count=1)
 
+if re.search(r"^\s*SessionType\s*=.*$", text, re.MULTILINE):
+    text = re.sub(r"^\s*SessionType\s*=.*$", "SessionType=wayland", text, count=1, flags=re.MULTILINE)
+else:
+    text = re.sub(r"(^Session=[^\n]*\n)", r"\1SessionType=wayland\n", text, count=1, flags=re.MULTILINE)
+
 path.write_text(text.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
 PYEOF
   chown root:root "$user_file"
   chmod 0600 "$user_file"
+  systemctl try-restart accounts-daemon.service 2>/dev/null || true
 }
 
 install_kiosk_session_files() {
@@ -374,8 +386,13 @@ cmd_enable() {
     set_accounts_service_session "$ADMIN_USER" "$ADMIN_SESSION"
   fi
 
-  echo "[3/4] GDM3 自動ログイン ($GDM_CONF) を設定しています..."
-  update_gdm_autologin "enable" "$KIOSK_USER"
+  if [ "$DEFER_AUTOLOGIN" -eq 1 ]; then
+    echo "[3/4] GDM3 設定 ($GDM_CONF) を更新しています（--defer-autologin: cg-admin 直接ログイン待機のため自動ログイン一時 OFF）..."
+    update_gdm_autologin "disable" "$KIOSK_USER"
+  else
+    echo "[3/4] GDM3 自動ログイン ($GDM_CONF) を設定しています..."
+    update_gdm_autologin "enable" "$KIOSK_USER"
+  fi
 
   echo "[4/4] 保守モード入退出コマンドを配置しています..."
   install_maintenance_switch_commands
@@ -428,6 +445,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --kiosk-user) KIOSK_USER="${2:-}"; shift 2 ;;
     --admin-user) ADMIN_USER="${2:-}"; shift 2 ;;
+    --defer-autologin) DEFER_AUTOLOGIN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[ERROR] 不明なオプション: $1" >&2; usage; exit 1 ;;
   esac

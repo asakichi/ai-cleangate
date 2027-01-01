@@ -398,10 +398,10 @@ if [ "$TOUCHPAD_UPDATED" -eq 1 ]; then
   echo "[重要] タッチパッド関連スクリプト（fix-touchpad-permanently.sh /"
   echo "       reload-touchpad.service）が更新（または未適用）されています。"
   echo "       システム側へ反映するため、必ず以下を実行してください："
-  echo "         sudo bash ~/ai-cleangate/scripts/fix-touchpad-permanently.sh"
+  echo "         sudo bash $APP_DIR/scripts/fix-touchpad-permanently.sh"
   echo "========================================================================"
   if [ -t 0 ]; then
-    read -r -p "今すぐ sudo bash ~/ai-cleangate/scripts/fix-touchpad-permanently.sh を実行しますか？ [y/N]: " ans
+    read -r -p "今すぐ sudo bash $APP_DIR/scripts/fix-touchpad-permanently.sh を実行しますか？ [y/N]: " ans
     if [[ "$ans" =~ ^[yY]$ ]]; then
       sudo bash "$APP_DIR/scripts/fix-touchpad-permanently.sh"
     fi
@@ -410,7 +410,7 @@ else
   echo ""
   echo "[案内] fix-touchpad-permanently.sh / reload-touchpad.service を更新した場合は、"
   echo "       必ず以下を実行してシステム側へ反映してください："
-  echo "         sudo bash ~/ai-cleangate/scripts/fix-touchpad-permanently.sh"
+  echo "         sudo bash $APP_DIR/scripts/fix-touchpad-permanently.sh"
 fi
 if [ "$CLOCK_HELPER_UPDATED" -eq 1 ]; then
   echo ""

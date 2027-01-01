@@ -15,6 +15,14 @@ set -euo pipefail
 
 POLICY_DIR="/etc/opt/chrome/policies/managed"
 POLICY_FILE="/etc/opt/chrome/policies/managed/cleangate-kiosk.json"
+TMP_POLICY=""
+
+cleanup_tmp_policy() {
+  if [ -n "${TMP_POLICY:-}" ] && [ -f "$TMP_POLICY" ]; then
+    rm -f "$TMP_POLICY"
+  fi
+}
+trap cleanup_tmp_policy EXIT
 
 usage() {
   cat <<'EOF'
@@ -90,14 +98,14 @@ EOF
 
 cmd_enable() {
   require_root
-  local tmp
-  tmp="$(mktemp)"
-  trap 'rm -f "$tmp"' EXIT
-  render_chrome_policy_json > "$tmp"
-  python3 -m json.tool "$tmp" >/dev/null
+  TMP_POLICY="$(mktemp)"
+  render_chrome_policy_json > "$TMP_POLICY"
+  python3 -m json.tool "$TMP_POLICY" >/dev/null
 
   install -d -o root -g root -m 0755 "$POLICY_DIR"
-  install -o root -g root -m 0644 "$tmp" "$POLICY_FILE"
+  install -o root -g root -m 0644 "$TMP_POLICY" "$POLICY_FILE"
+  rm -f "$TMP_POLICY"
+  TMP_POLICY=""
 
   echo "[完了] Google Chrome マネージドポリシーを配置しました: $POLICY_FILE"
 }

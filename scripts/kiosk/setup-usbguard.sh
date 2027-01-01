@@ -143,7 +143,11 @@ cmd_enable() {
   fi
 
   echo "[4/4] usbguard.service を有効化・起動しています..."
-  systemctl enable --now usbguard.service
+  systemctl enable usbguard.service
+  systemctl restart usbguard.service
+  # USBGuard 再起動直後の USB 再認識・自動マウント完了を待機（直後の監査レポート USB 出力安定化）
+  udevadm settle --timeout=10 2>/dev/null || true
+  sleep 2
   echo ""
   echo "[完了] USBGuard を有効化しました。承認 USB の追加・失効は 'sudo cleangate-usbguard enroll/revoke' を使用してください。"
 }

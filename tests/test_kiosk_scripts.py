@@ -25,6 +25,7 @@ KIOSK_SHELL_SCRIPTS = [
     KIOSK_DIR / "setup-gnome-kiosk.sh",
     KIOSK_DIR / "setup-kiosk-services.sh",
     KIOSK_DIR / "audit-kiosk.sh",
+    KIOSK_DIR / "cleanup-legacy-eval.sh",
     KIOSK_DIR / "setup-kiosk-all.sh",
     PROJECT_ROOT / "scripts" / "cleangate-airgap.sh",
     PROJECT_ROOT / "cleangate-install.sh",
@@ -212,11 +213,54 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     gnome_code_lines = [ln for ln in gnome_sh.splitlines() if not ln.lstrip().startswith("#")]
     assert not any("curl " in ln for ln in gnome_code_lines)
 
-    # setup-grub-lock.sh: 41_cleangate_maintenance に part_ プレフィックス変換と set +u 保護があること
+    # setup-grub-lock.sh: 41_cleangate_maintenance に part_ プレフィックス変換と set +u 保護、read -r -s 入力があること
     grub_sh_invar = (KIOSK_DIR / "setup-grub-lock.sh").read_text(encoding="utf-8")
     assert "insmod part_\\${pm}" in grub_sh_invar
     assert "insmod part_bsd" in grub_sh_invar
     assert "set +u" in grub_sh_invar
+    assert "read -r -s pw1 </dev/tty" in grub_sh_invar
+    assert "unset pw1 pw2" in grub_sh_invar
+
+    # 全シェルスクリプトで「関数内 local 変数（1 行複数宣言含む）を trap ... EXIT で参照するバグ」がないことを静的検証
+    for sh_path in KIOSK_SHELL_SCRIPTS:
+        txt = sh_path.read_text(encoding="utf-8")
+        for m_fn in re.finditer(r"^[A-Za-z0-9_]+\(\)\s*\{(.*?)^\}", txt, flags=re.MULTILINE | re.DOTALL):
+            body = m_fn.group(1)
+            local_vars: set[str] = set()
+            for m_loc in re.finditer(r"^\s*local\s+([^\n#;]+)", body, flags=re.MULTILINE):
+                for tok in m_loc.group(1).split():
+                    if tok.startswith("-"):
+                        continue
+                    vname = tok.split("=", 1)[0]
+                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", vname):
+                        local_vars.add(vname)
+            for m_trap in re.finditer(r"""trap\s+(?:'([^']+)'|"([^"]+)")\s+EXIT""", body):
+                trap_cmd = m_trap.group(1) or m_trap.group(2) or ""
+                for lv in local_vars:
+                    assert f"${lv}" not in trap_cmd and f"${{{lv}" not in trap_cmd, (
+                        f"Function local var ${lv} referenced in EXIT trap in {sh_path.name}"
+                    )
+
+    # setup-chrome-policy.sh: グローバル TMP_POLICY による安全な EXIT trap 確認
+    assert "TMP_POLICY=" in chrome_sh
+    assert "cleanup_tmp_policy" in chrome_sh
+
+    # setup-kiosk-all.sh / setup-gnome-kiosk.sh: Stage 1 自動ログイン保留 & Stage 2 掃除・自動復帰
+    all_sh = (KIOSK_DIR / "setup-kiosk-all.sh").read_text(encoding="utf-8")
+    assert "setup-gnome-kiosk.sh\" enable --defer-autologin" in all_sh
+    assert "cleanup-legacy-eval.sh\" run --yes" in all_sh
+    assert "/usr/local/sbin/cleangate-exit-maintenance" in all_sh
+    assert 'mountpoint -q "$d"' in all_sh
+
+    # cleanup-legacy-eval.sh: 安全ガード（Chrome 確認・APT先削除→host-hunspell解除→Snap削除・--autoremove 不使用・root拒否・旧DATA退避）
+    clean_sh = (KIOSK_DIR / "cleanup-legacy-eval.sh").read_text(encoding="utf-8")
+    assert "command -v google-chrome-stable" in clean_sh
+    assert "validate_username" in clean_sh
+    assert "host\\x2dhunspell.mount" in clean_sh
+    assert clean_sh.index("remove --purge -y firefox") < clean_sh.index("snap remove --purge firefox")
+    assert not any("--autoremove" in ln for ln in clean_sh.splitlines() if not ln.lstrip().startswith("#"))
+    assert "systemctl is-active cleangate-app.service" in clean_sh
+    assert "legacy-home-DATA-" in clean_sh
 
     # setup-os-hardening.sh: @as [] 使用、reload のみ（restart 禁止）、親ディレクトリ auditd 監視
     hard_sh = (KIOSK_DIR / "setup-os-hardening.sh").read_text(encoding="utf-8")
@@ -224,9 +268,13 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert "reload-or-restart systemd-logind" not in hard_sh
     assert "-w /etc/usbguard/ -p wa" in hard_sh
 
-    # setup-kiosk-services.sh / audit-kiosk.sh: curl 非依存・LC_ALL=C systemd-analyze
+    # setup-kiosk-services.sh / audit-kiosk.sh / setup-usbguard.sh: curl 非依存・冪等性・LC_ALL=C
     svc_sh = (KIOSK_DIR / "setup-kiosk-services.sh").read_text(encoding="utf-8")
     audit_sh = (KIOSK_DIR / "audit-kiosk.sh").read_text(encoding="utf-8")
+    assert "systemctl stop cleangate-app.service cleangate-privd.service" in svc_sh
+    assert "systemctl restart cleangate-app.service" in svc_sh
+    usbg_setup_sh = (KIOSK_DIR / "setup-usbguard.sh").read_text(encoding="utf-8")
+    assert "udevadm settle --timeout=10" in usbg_setup_sh
     assert not any("curl " in ln for ln in svc_sh.splitlines() if not ln.lstrip().startswith("#"))
     assert not any("curl " in ln for ln in audit_sh.splitlines() if not ln.lstrip().startswith("#"))
     assert "LC_ALL=C systemd-analyze security" in audit_sh
@@ -410,14 +458,34 @@ def test_embedded_python_logic_venv_grub_usbguard_and_gnome(tmp_path: Path) -> N
     gnome_text = (KIOSK_DIR / "setup-gnome-kiosk.sh").read_text(encoding="utf-8")
     acct_svc_code = _extract_python_heredoc(gnome_text, "set_accounts_service_session")
     as_file = tmp_path / "cleangate"
-    as_file.write_text("[User]\nSession=ubuntu\nSystemAccount=false\n", encoding="utf-8")
+    as_file.write_text("[User]\nSession=ubuntu\nXSession=ubuntu\nSystemAccount=false\n", encoding="utf-8")
     subprocess.run([sys.executable, "-c", acct_svc_code, str(as_file), "gnome-kiosk-script-wayland"], check=True)
-    assert "Session=gnome-kiosk-script-wayland\n" in as_file.read_text(encoding="utf-8")
-    assert "Session=ubuntu" not in as_file.read_text(encoding="utf-8")
+    as_out = as_file.read_text(encoding="utf-8")
+    assert "Session=gnome-kiosk-script-wayland\n" in as_out
+    assert "SessionType=wayland\n" in as_out
+    assert "XSession=" not in as_out
+    assert "Session=ubuntu" not in as_out
 
     gdm_code = _extract_python_heredoc(gnome_text, "update_gdm_autologin")
     gdm_file = tmp_path / "custom.conf"
     gdm_file.write_text("[daemon]\n#AutomaticLoginEnable=true\n\n[security]\n", encoding="utf-8")
+    # Stage 1 (--defer-autologin) の disable 実行後、cleangate-exit-maintenance で自動ログイン復元できること
+    subprocess.run([sys.executable, "-c", gdm_code, str(gdm_file), "disable", "cleangate"], check=True)
+    gdm_deferred = gdm_file.read_text(encoding="utf-8")
+    assert "WaylandEnable=true\n" in gdm_deferred
+    assert "AutomaticLoginEnable=false\n" in gdm_deferred
+    assert "AutomaticLogin=cleangate" not in gdm_deferred
+
+    # cleangate-exit-maintenance 埋め込み Python で自動ログインを完全復元できること
+    exit_maint_blocks = _extract_all_python_heredocs(
+        gnome_text[gnome_text.index("cat > \"$tmp_exit\"") :]
+    )
+    assert len(exit_maint_blocks) >= 1
+    subprocess.run([sys.executable, "-c", exit_maint_blocks[0], str(gdm_file), "cleangate"], check=True)
+    gdm_restored = gdm_file.read_text(encoding="utf-8")
+    assert "AutomaticLoginEnable=true\n" in gdm_restored
+    assert "AutomaticLogin=cleangate\n" in gdm_restored
+
     subprocess.run([sys.executable, "-c", gdm_code, str(gdm_file), "enable", "cleangate"], check=True)
     gdm_out = gdm_file.read_text(encoding="utf-8")
     assert "WaylandEnable=true\n" in gdm_out

@@ -229,6 +229,12 @@ else
   record_result FAIL "L3:Wayland" "キオスクセッション改ざん保護" "org.gnome.Kiosk.Script.service drop-in または session.sh 未配置"
 fi
 
+if [ -r /etc/gdm3/custom.conf ] && grep -q '^AutomaticLoginEnable=true$' /etc/gdm3/custom.conf && grep -q '^AutomaticLogin=cleangate$' /etc/gdm3/custom.conf; then
+  record_result PASS "L3:Wayland" "GDM3 キオスク自動ログイン" "AutomaticLoginEnable=true (cleangate)"
+else
+  record_result WARN "L3:Wayland" "GDM3 キオスク自動ログイン" "自動ログイン OFF（Stage 2 待機中または保守モード）"
+fi
+
 # --- 第 4 層: Google Chrome マネージドポリシー ---
 CHROME_POLICY="/etc/opt/chrome/policies/managed/cleangate-kiosk.json"
 if [ -f "$CHROME_POLICY" ] && python3 - "$CHROME_POLICY" <<'PYEOF'
@@ -326,7 +332,7 @@ detect_usb_dir() {
   for base in /run/cleangate-usb "/run/media/${SUDO_USER:-${USER:-root}}" "/media/${SUDO_USER:-${USER:-root}}"; do
     if [ -d "$base" ]; then
       for d in "$base"/*; do
-        if [ -d "$d" ] && [ -w "$d" ] && [ "$(basename "$d")" != "CG_BOOTKEY" ]; then
+        if [ -d "$d" ] && [ -w "$d" ] && [ "$(basename "$d")" != "CG_BOOTKEY" ] && mountpoint -q "$d" 2>/dev/null; then
           printf '%s' "$d"
           return 0
         fi

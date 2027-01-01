@@ -131,7 +131,7 @@
 | **M2. OS & Hardware Hardening** | 3 ユーザー分離・GRUB・USBGuard・カーネル/VT/dconf/nftables/auditd・USB 自動マウント | `scripts/kiosk/setup-kiosk-accounts.sh`, `setup-grub-lock.sh`, `setup-usbguard.sh`, `cleangate-usbguard.sh`, `setup-os-hardening.sh`, `setup-usb-automount.sh`, `scripts/cleangate-airgap.sh` |
 | **M3. Display & Browser Lockdown** | GNOME Kiosk Wayland・Chrome マネージドポリシー・保守入退出 | `scripts/kiosk/setup-gnome-kiosk.sh`, `setup-chrome-policy.sh` |
 | **M4. Streamlit Secure Runtime & Privd** | 本番 `config.toml`・systemd サンドボックス・`cleangate-privd`・アプリ UI 統合 | `.streamlit/config.toml`, `scripts/kiosk/cleangate-privd.py`, `cleangate-privd.service`, `cleangate-app.service`, `setup-kiosk-services.sh`, `src/priv_helper.py`, `src/config.py`, `src/clock_guard.py`, `src/ui/` |
-| **M5. Audit, Escape Pentest & Lifecycle** | 統合セットアップ・自動定量監査・7 領域脱出テスト・ロールバック | `scripts/kiosk/setup-kiosk-all.sh`, `audit-kiosk.sh`, `cleangate-install.sh`, [docs/kiosk_pentest_checklist.md](../docs/kiosk_pentest_checklist.md) |
+| **M5. Audit, Escape Pentest & Lifecycle** | 統合セットアップ・不要掃除・自動定量監査・7 領域脱出テスト・ロールバック | `scripts/kiosk/setup-kiosk-all.sh`, `cleanup-legacy-eval.sh`, `audit-kiosk.sh`, `cleangate-install.sh`, [docs/kiosk_pentest_checklist.md](../docs/kiosk_pentest_checklist.md) |
 
 ---
 

@@ -303,8 +303,30 @@ obtain_pbkdf2_hash() {
     echo "[必須] GRUB2 ブートローダ管理者 ($SUPERUSER) のパスワードを設定します。" >&2
     echo "       設定したパスワードはオフライン金庫等で厳重保管してください。" >&2
     echo "========================================================================" >&2
-    local out
-    out="$(grub-mkpasswd-pbkdf2)"
+    local pw1="" pw2="" out=""
+    if [ ! -r /dev/tty ] || [ ! -w /dev/tty ]; then
+      echo "[ERROR] 対話端末 (/dev/tty) が利用できません。非対話実行時は --hash-file を指定してください。" >&2
+      exit 1
+    fi
+    while true; do
+      printf 'GRUB2 管理者 (%s) パスワードを入力してください: ' "$SUPERUSER" >/dev/tty
+      read -r -s pw1 </dev/tty
+      printf '\n' >/dev/tty
+      if [ -z "$pw1" ]; then
+        printf '[WARN] パスワードは空にできません。もう一度入力してください。\n' >/dev/tty
+        continue
+      fi
+      printf '確認のためもう一度入力してください: ' >/dev/tty
+      read -r -s pw2 </dev/tty
+      printf '\n' >/dev/tty
+      if [ "$pw1" != "$pw2" ]; then
+        printf '[WARN] パスワードが一致しません。もう一度入力してください。\n' >/dev/tty
+        continue
+      fi
+      break
+    done
+    out="$(printf '%s\n%s\n' "$pw1" "$pw2" | LC_ALL=C grub-mkpasswd-pbkdf2 2>/dev/null || true)"
+    unset pw1 pw2
     raw="$(printf '%s\n' "$out" | grep -oE 'grub\.pbkdf2\.sha512\.[0-9]+\.[0-9A-Fa-f]+\.[0-9A-Fa-f]+' | head -n 1 || true)"
   fi
 

@@ -193,6 +193,7 @@ $releasePaths = @(
     "scripts/kiosk/setup-gnome-kiosk.sh",
     "scripts/kiosk/setup-kiosk-services.sh",
     "scripts/kiosk/audit-kiosk.sh",
+    "scripts/kiosk/cleanup-legacy-eval.sh",
     "scripts/kiosk/setup-kiosk-all.sh",
     "scripts/cleangate-set-time.sh",
     "scripts/setup-clock-helper.sh",

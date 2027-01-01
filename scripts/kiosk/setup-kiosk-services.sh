@@ -55,7 +55,8 @@ cmd_enable() {
     exit 1
   fi
 
-  # 旧手動起動の Streamlit が残っていればポート 8501 競合回避のため停止
+  # 2 回目以降の再実行時にも確実に最新コード・ユニットで起動できるよう既存サービスを停止
+  systemctl stop cleangate-app.service cleangate-privd.service 2>/dev/null || true
   pkill -f "streamlit run.*app\.py" 2>/dev/null || true
   sleep 1
 
@@ -81,9 +82,10 @@ cmd_enable() {
   install -o root -g root -m 0644 "$SCRIPT_DIR/cleangate-app.service" "$APP_UNIT"
   systemctl daemon-reload
 
-  echo "[3/4] サービスを有効化・起動しています..."
-  systemctl enable --now cleangate-privd.service
-  systemctl enable --now cleangate-app.service
+  echo "[3/4] サービスを有効化・再起動しています..."
+  systemctl enable cleangate-privd.service cleangate-app.service
+  systemctl restart cleangate-privd.service
+  systemctl restart cleangate-app.service
 
   echo "[4/4] ヘルスチェックを実行しています..."
   local sock_ok=0
