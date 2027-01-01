@@ -198,8 +198,8 @@ install_kiosk_session_files() {
 
 set -u
 
-# GNOME 50 (Mutter / gnome-kiosk) の Wayland ネイティブ IME (text-input-v3) と競合する
-# レガシー GTK/Qt IM モジュール変数を解除し、gnome-kiosk 自身が管理する正規の IBus 接続を利用する
+# gnome-kiosk 50 本体が起動する正規の ibus-daemon への干渉を避けるため
+# セッション全体の IM 環境変数は解除し、Chrome (XWayland + GTK3) 実行時のみ局所付与する
 unset GTK_IM_MODULE QT_IM_MODULE XMODIFIERS
 export LANG="${LANG:-ja_JP.UTF-8}"
 
@@ -208,19 +208,20 @@ HEALTH_URL="http://127.0.0.1:8501/_stcore/health"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PROFILE_DIR="${RUNTIME_DIR}/cleangate-chrome-profile"
 
-# 1. 日本語入力ソース (IBus / Mozc) の整合確認（非破壊）
+# 1. 日本語入力ソース (IBus / Mozc) を ('ibus', 'mozc-jp') 単独 1 件へ整合（非破壊）
 #    - GNOME Kiosk 50 本体が自前で正規の ibus-daemon（パネル有効）を起動し
 #      KioskInputSourcesManager 経由で SetGlobalEngine("mozc-jp") を実行するため、
 #      session.sh 側で ibus-daemon を手動起動・置換 (-r) してはいけない。
-#    - 既に ('ibus', 'mozc-jp') 先頭であれば gsettings set を発行せず競合を回避する。
+#    - ('xkb', 'jp') を混在させると Super+Space なしでは半角/全角が効かなくなるため
+#      JIS 配列と直接入力/ひらがな切替を内包する ('ibus', 'mozc-jp') 単独に固定する。
 if command -v gsettings >/dev/null 2>&1; then
   current_sources="$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
-  if [[ "$current_sources" != "[('ibus', 'mozc-jp'"* ]]; then
-    gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" >/dev/null 2>&1 || true
+  if [ "$current_sources" != "[('ibus', 'mozc-jp')]" ]; then
+    gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp')]" >/dev/null 2>&1 || true
   fi
   current_mru="$(gsettings get org.gnome.desktop.input-sources mru-sources 2>/dev/null || true)"
-  if [[ "$current_mru" != "[('ibus', 'mozc-jp'"* ]]; then
-    gsettings set org.gnome.desktop.input-sources mru-sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" >/dev/null 2>&1 || true
+  if [ "$current_mru" != "[('ibus', 'mozc-jp')]" ]; then
+    gsettings set org.gnome.desktop.input-sources mru-sources "[('ibus', 'mozc-jp')]" >/dev/null 2>&1 || true
   fi
   current_pw="$(gsettings get org.gnome.desktop.input-sources per-window 2>/dev/null || true)"
   if [ "$current_pw" != "false" ]; then
@@ -278,7 +279,11 @@ while true; do
 
   # --kiosk と URL 直接指定に統一（--app 併用による二重ウィンドウ抑止）
   # --password-store=basic で自動ログイン時の Unlock Login Keyring ダイアログを抑止
-  # --wayland-text-input-version=3 で GNOME 50 (Mutter) の Wayland IME (IBus/Mozc) に適合
+  # --ozone-platform=x11 --gtk-version=3 + GTK_IM_MODULE=ibus で Chrome 135+ Linux GTK4
+  # IME 不良 (Chromium Issue #408449463) および Wayland text-input-v3 非互換を同時回避
+  GTK_IM_MODULE="ibus" \
+  QT_IM_MODULE="ibus" \
+  XMODIFIERS="@im=ibus" \
   google-chrome-stable \
     --kiosk \
     --no-first-run \
@@ -288,9 +293,8 @@ while true; do
     --disable-infobars \
     --disable-translate \
     --disable-features=TranslateUI \
-    --ozone-platform=wayland \
-    --enable-wayland-ime \
-    --wayland-text-input-version=3 \
+    --ozone-platform=x11 \
+    --gtk-version=3 \
     --user-data-dir="$PROFILE_DIR" \
     "$URL" \
     >/dev/null 2>&1 || true
@@ -399,19 +403,20 @@ EOF
 }
 
 configure_kiosk_input_sources() {
-  # 新規外販端末でも初回起動 1 秒目から gnome-kiosk が mozc-jp を既定選択できるよう事前整合する
+  # 初回起動 1 秒目から Super+Space なしで半角/全角による日本語切替が効くよう
+  # ('ibus', 'mozc-jp') 単独 1 件に事前整合する
   if ! command -v dbus-run-session >/dev/null 2>&1 || ! command -v gsettings >/dev/null 2>&1; then
     return 0
   fi
   sudo -H -u "$KIOSK_USER" env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
     dbus-run-session -- bash -s <<'EOS' >/dev/null 2>&1 || true
 cur_src="$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
-if [[ "$cur_src" != "[('ibus', 'mozc-jp'"* ]]; then
-  gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]"
+if [ "$cur_src" != "[('ibus', 'mozc-jp')]" ]; then
+  gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp')]"
 fi
 cur_mru="$(gsettings get org.gnome.desktop.input-sources mru-sources 2>/dev/null || true)"
-if [[ "$cur_mru" != "[('ibus', 'mozc-jp'"* ]]; then
-  gsettings set org.gnome.desktop.input-sources mru-sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]"
+if [ "$cur_mru" != "[('ibus', 'mozc-jp')]" ]; then
+  gsettings set org.gnome.desktop.input-sources mru-sources "[('ibus', 'mozc-jp')]"
 fi
 cur_pw="$(gsettings get org.gnome.desktop.input-sources per-window 2>/dev/null || true)"
 if [ "$cur_pw" != "false" ]; then
