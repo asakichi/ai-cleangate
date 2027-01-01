@@ -10,6 +10,8 @@
 
 set -euo pipefail
 
+ORIG_ARGS=("$@")
+EXPLICIT_ARCHIVE_ARG=0
 APP_DIR=""
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ARCHIVE_NAME="cleangate-release.tar.gz"
@@ -17,6 +19,41 @@ ARCHIVE_PATH=""
 CUSTOM_CATEGORIES_MODE="keep"
 CUSTOM_CATEGORIES_STATUS="無効（デフォルト・未配置）"
 KIOSK_MODE=0
+STAGE_DIR=""
+TMP_TEST_DATA=""
+REEXEC_SCRIPT=""
+REEXEC_ACTIVE="${CLEANGATE_INSTALL_REEXEC:-0}"
+REEXEC_SELF_CLEANUP="${CLEANGATE_INSTALL_SELF_CLEANUP:-}"
+unset CLEANGATE_INSTALL_REEXEC CLEANGATE_INSTALL_SELF_CLEANUP
+
+cleanup_temp_dirs() {
+  if [ -n "${STAGE_DIR:-}" ] && [ -d "$STAGE_DIR" ]; then
+    rm -rf "$STAGE_DIR"
+  fi
+  if [ -n "${TMP_TEST_DATA:-}" ] && [ -d "$TMP_TEST_DATA" ]; then
+    rm -rf "$TMP_TEST_DATA"
+  fi
+  if [ -n "${REEXEC_SCRIPT:-}" ] && [ -f "$REEXEC_SCRIPT" ] && [ ! -L "$REEXEC_SCRIPT" ]; then
+    rm -f "$REEXEC_SCRIPT"
+  fi
+  if [ "$REEXEC_ACTIVE" = "1" ] && [ -n "$REEXEC_SELF_CLEANUP" ]; then
+    local expected_tmp_dir cleanup_dir cleanup_base
+    expected_tmp_dir="${TMPDIR:-/tmp}"
+    expected_tmp_dir="${expected_tmp_dir%/}"
+    [ -z "$expected_tmp_dir" ] && expected_tmp_dir="/"
+    cleanup_dir="$(dirname "$REEXEC_SELF_CLEANUP")"
+    cleanup_base="$(basename "$REEXEC_SELF_CLEANUP")"
+    if [ "$cleanup_dir" = "$expected_tmp_dir" ] && [ "$REEXEC_SELF_CLEANUP" = "$0" ] \
+       && [ -f "$REEXEC_SELF_CLEANUP" ] && [ ! -L "$REEXEC_SELF_CLEANUP" ]; then
+      case "$cleanup_base" in
+        cleangate-install-reexec.??????.sh)
+          rm -f "$REEXEC_SELF_CLEANUP"
+          ;;
+      esac
+    fi
+  fi
+}
+trap 'cleanup_temp_dirs' EXIT
 
 show_usage() {
   cat <<'EOF'
@@ -79,6 +116,7 @@ while [ $# -gt 0 ]; do
         exit 1
       fi
       ARCHIVE_PATH="$1"
+      EXPLICIT_ARCHIVE_ARG=1
       shift
       ;;
   esac
@@ -138,14 +176,6 @@ fi
 
 # 2. 一時ディレクトリへ展開
 STAGE_DIR="$(mktemp -d)"
-TMP_TEST_DATA=""
-cleanup_temp_dirs() {
-  rm -rf "$STAGE_DIR"
-  if [ -n "$TMP_TEST_DATA" ] && [ -d "$TMP_TEST_DATA" ]; then
-    rm -rf "$TMP_TEST_DATA"
-  fi
-}
-trap 'cleanup_temp_dirs' EXIT
 
 echo "[2/5] アーカイブを展開しています..."
 tar -xzf "$ARCHIVE_PATH" -C "$STAGE_DIR"
@@ -153,6 +183,39 @@ tar -xzf "$ARCHIVE_PATH" -C "$STAGE_DIR"
 if [ ! -f "$STAGE_DIR/app.py" ] || [ ! -d "$STAGE_DIR/src" ]; then
   echo "[ERROR] アーカイブ内容が不正です（app.py または src/ が見つかりません）。" >&2
   exit 1
+fi
+
+# 自己更新時の新版配備漏れ防止:
+# アーカイブ内の cleangate-install.sh が実行中スクリプトと異なる場合、
+# 新版で追加された /usr/local/sbin/* 配備処理等を初回から適用するため 1 回だけ新版へ引き継ぐ
+if [ "$REEXEC_ACTIVE" != "1" ] && [ -f "$STAGE_DIR/cleangate-install.sh" ] && [ ! -L "$STAGE_DIR/cleangate-install.sh" ]; then
+  SELF_SCRIPT_PATH="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+  SELF_HASH=""
+  NEW_HASH=""
+  if [ -f "$SELF_SCRIPT_PATH" ] && command -v sha256sum >/dev/null 2>&1; then
+    SELF_HASH="$(sha256sum "$SELF_SCRIPT_PATH" | awk '{print $1}')"
+    NEW_HASH="$(sha256sum "$STAGE_DIR/cleangate-install.sh" | awk '{print $1}')"
+  fi
+  if [ -n "$SELF_HASH" ] && [ -n "$NEW_HASH" ] && [ "$SELF_HASH" != "$NEW_HASH" ]; then
+    if bash -n "$STAGE_DIR/cleangate-install.sh" >/dev/null 2>&1; then
+      REEXEC_SCRIPT="$(mktemp "${TMPDIR:-/tmp}/cleangate-install-reexec.XXXXXX.sh")"
+      chmod 0700 "$REEXEC_SCRIPT"
+      cat "$STAGE_DIR/cleangate-install.sh" > "$REEXEC_SCRIPT"
+      rm -rf "$STAGE_DIR"
+      STAGE_DIR=""
+      REEXEC_ARGS=()
+      if [ "${#ORIG_ARGS[@]}" -gt 0 ]; then
+        REEXEC_ARGS=("${ORIG_ARGS[@]}")
+      fi
+      if [ "$EXPLICIT_ARCHIVE_ARG" -eq 0 ]; then
+        REEXEC_ARGS+=("$ARCHIVE_DIR/$ARCHIVE_BASE")
+      fi
+      echo "      新版 cleangate-install.sh を検出したため、新版プロセスへ切り替えて続行します..."
+      exec env CLEANGATE_INSTALL_REEXEC=1 CLEANGATE_INSTALL_SELF_CLEANUP="$REEXEC_SCRIPT" bash "$REEXEC_SCRIPT" "${REEXEC_ARGS[@]}"
+    else
+      echo "[WARN] アーカイブ内 cleangate-install.sh の構文検証に失敗したため、現行スクリプトのまま続行します。" >&2
+    fi
+  fi
 fi
 
 # タッチパッド関連スクリプトの更新有無を判定するため反映前のハッシュを記録

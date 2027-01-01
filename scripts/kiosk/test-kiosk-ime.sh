@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # AI CleanGate キオスク端末 (cg-admin 保守専用): 日本語入力 (IBus / Mozc) 切替・診断テストスクリプト
 #
-# - 評価機上で USB を焼き直さずに 4 つの Chrome / IBus 連携パターン (p1〜p4) を安全に切替・検証し、
+# - 評価機上で USB を焼き直さずに 8 つの Chrome / IBus 連携パターン (p1〜p8) を安全に切替・検証し、
 #   ランタイム診断ログの確認 (diag) および原本復元 (restore) を行う。
 # - 配置先: /opt/ai-cleangate/scripts/kiosk/test-kiosk-ime.sh および /usr/local/sbin/cleangate-ime-test
 #
 # Usage:
-#   sudo cleangate-ime-test p1|p2|p3|p4
+#   sudo cleangate-ime-test p1|p2|p3|p4|p5|p6|p7|p8
 #   sudo cleangate-ime-test diag
 #   sudo cleangate-ime-test restore
-#   bash scripts/kiosk/test-kiosk-ime.sh render p1|p2|p3|p4
+#   bash scripts/kiosk/test-kiosk-ime.sh render p1|p2|p3|p4|p5|p6|p7|p8
 
 set -euo pipefail
 
@@ -41,9 +41,13 @@ AI CleanGate キオスク日本語入力テストツール (cleangate-ime-test /
   sudo cleangate-ime-test p2        パターン2 (wayland-gtk3-ibus): IBUS_ADDRESS + GTK_IM_MODULE=ibus + wayland + gtk3 + enable-wayland-ime
   sudo cleangate-ime-test p3        パターン3 (wayland-gtk3-noflag): IBUS_ADDRESS + GTK_IM_MODULE=ibus + wayland + gtk3 (enable-wayland-ime なし)
   sudo cleangate-ime-test p4        パターン4 (x11-gtk3-xim): xrefresh + ibus-x11補完 + IBUS_ADDRESS + GTK_IM_MODULE=ibus + x11 + gtk3
+  sudo cleangate-ime-test p5        パターン5 (x11-xrefresh-sync): xrefreshのみ (ibus-x11/XMODIFIERSなし) + IBUS_ENABLE_SYNC_MODE=1 + GTK_IM_MODULE=ibus + x11 + gtk3
+  sudo cleangate-ime-test p6        パターン6 (x11-xim-sync): p4構成 + IBUS_ENABLE_SYNC_MODE=1 (ibus-x11/Chrome両方へ適用)
+  sudo cleangate-ime-test p7        パターン7 (x11-xim-only): xrefresh + ibus-x11 + GTK_IM_MODULE=xim + XMODIFIERS=@im=ibus + IBUS_ENABLE_SYNC_MODE=1 + x11 + gtk3
+  sudo cleangate-ime-test p8        パターン8 (wayland-gtk3-v3): IBUS_ENABLE_SYNC_MODE=1 + wayland + gtk3 + enable-wayland-ime + wayland-text-input-version=3
   sudo cleangate-ime-test diag      直前のキオスク起動時の IME ランタイム値・バス・ログを表示 (1画面要約 + /var/lib/cleangate/reports 保存)
   sudo cleangate-ime-test restore   session.sh をテスト前の原本へ復元
-  bash test-kiosk-ime.sh render p1  指定パターンの session.sh を標準出力へドライラン出力 (非 root 可)
+  bash test-kiosk-ime.sh render p5  指定パターンの session.sh を標準出力へドライラン出力 (非 root 可)
 
 手順例 (cg-admin 端末):
   sudo cleangate-ime-test p1
@@ -66,6 +70,10 @@ normalize_mode() {
     p2|wayland-gtk3-ibus) echo "p2" ;;
     p3|wayland-gtk3-noflag) echo "p3" ;;
     p4|x11-gtk3-xim) echo "p4" ;;
+    p5|x11-xrefresh-sync) echo "p5" ;;
+    p6|x11-xim-sync) echo "p6" ;;
+    p7|x11-xim-only) echo "p7" ;;
+    p8|wayland-gtk3-v3) echo "p8" ;;
     *) return 1 ;;
   esac
 }
@@ -74,6 +82,7 @@ render_session_script() {
   local mode="$1"
   local mode_label=""
   local pre_chrome_block=""
+  local chrome_env_line='  chrome_env=(GTK_IM_MODULE="ibus" QT_IM_MODULE="ibus" XMODIFIERS="@im=ibus")'
   local chrome_flags_block=""
 
   case "$mode" in
@@ -107,6 +116,57 @@ render_session_script() {
   fi'
       chrome_flags_block='    --ozone-platform=x11 \
     --gtk-version=3 \'
+      ;;
+    p5)
+      mode_label="p5:x11-xrefresh-sync"
+      pre_chrome_block='  # XWayland 先行起動のみ実施（ibus-x11 は起動せず GTK3 im-ibus.so 単一経路＋IBus 同期モード）
+  if command -v xrefresh >/dev/null 2>&1; then
+    xrefresh >/dev/null 2>&1 || true
+    sleep 0.3
+  fi'
+      chrome_env_line='  chrome_env=(GTK_IM_MODULE="ibus" QT_IM_MODULE="ibus" IBUS_ENABLE_SYNC_MODE="1")'
+      chrome_flags_block='    --ozone-platform=x11 \
+    --gtk-version=3 \'
+      ;;
+    p6)
+      mode_label="p6:x11-xim-sync"
+      pre_chrome_block='  # XWayland 先行起動および ibus-x11 (XIM) を同期モードで補完（gnome-kiosk 本体の ibus-daemon は置換しない）
+  if command -v xrefresh >/dev/null 2>&1; then
+    xrefresh >/dev/null 2>&1 || true
+  fi
+  if [ -n "$IBUS_ADDR" ] && [ -x /usr/libexec/ibus-x11 ]; then
+    if ! pgrep -u "$(id -u)" -x ibus-x11 >/dev/null 2>&1; then
+      IBUS_ENABLE_SYNC_MODE="1" IBUS_ADDRESS="$IBUS_ADDR" /usr/libexec/ibus-x11 >/dev/null 2>&1 &
+    fi
+  fi
+  sleep 0.3'
+      chrome_env_line='  chrome_env=(GTK_IM_MODULE="ibus" QT_IM_MODULE="ibus" XMODIFIERS="@im=ibus" IBUS_ENABLE_SYNC_MODE="1")'
+      chrome_flags_block='    --ozone-platform=x11 \
+    --gtk-version=3 \'
+      ;;
+    p7)
+      mode_label="p7:x11-xim-only"
+      pre_chrome_block='  # XWayland 先行起動および ibus-x11 (XIM) を同期モードで補完し、Chrome 側は GTK_IM_MODULE=xim へ単一化
+  if command -v xrefresh >/dev/null 2>&1; then
+    xrefresh >/dev/null 2>&1 || true
+  fi
+  if [ -n "$IBUS_ADDR" ] && [ -x /usr/libexec/ibus-x11 ]; then
+    if ! pgrep -u "$(id -u)" -x ibus-x11 >/dev/null 2>&1; then
+      IBUS_ENABLE_SYNC_MODE="1" IBUS_ADDRESS="$IBUS_ADDR" /usr/libexec/ibus-x11 >/dev/null 2>&1 &
+    fi
+  fi
+  sleep 0.3'
+      chrome_env_line='  chrome_env=(GTK_IM_MODULE="xim" QT_IM_MODULE="ibus" XMODIFIERS="@im=ibus" IBUS_ENABLE_SYNC_MODE="1")'
+      chrome_flags_block='    --ozone-platform=x11 \
+    --gtk-version=3 \'
+      ;;
+    p8)
+      mode_label="p8:wayland-gtk3-v3"
+      chrome_env_line='  chrome_env=(IBUS_ENABLE_SYNC_MODE="1")'
+      chrome_flags_block='    --ozone-platform=wayland \
+    --gtk-version=3 \
+    --enable-wayland-ime \
+    --wayland-text-input-version=3 \'
       ;;
     *)
       echo "[ERROR] 不明なテストモード: $mode" >&2
@@ -252,7 +312,11 @@ EOF
     chmod 0600 "$RUNTIME_LOG" 2>/dev/null || true
   fi
 
-  chrome_env=(GTK_IM_MODULE="ibus" QT_IM_MODULE="ibus" XMODIFIERS="@im=ibus")
+EOF
+
+  printf '%s\n' "$chrome_env_line"
+
+  cat <<'EOF'
   if [ -n "$IBUS_ADDR" ]; then
     chrome_env+=(IBUS_ADDRESS="$IBUS_ADDR")
   fi
@@ -299,7 +363,7 @@ try:
     fd = os.open(path, flags)
 except OSError as exc:
     if exc.errno == errno.ENOENT:
-        print("(未記録: p1〜p4 を適用して 1 回キオスク起動した後に記録されます)")
+        print("(未記録: p1〜p8 を適用して 1 回キオスク起動した後に記録されます)")
     elif exc.errno == errno.ELOOP:
         print("(拒否: シンボリックリンクのため読取をスキップしました)")
     else:
@@ -325,7 +389,7 @@ cmd_apply() {
   require_root
   local mode
   if ! mode="$(normalize_mode "${1:-}")"; then
-    echo "[ERROR] 不明なパターンです: ${1:-}（p1 / p2 / p3 / p4 のいずれかを指定してください）" >&2
+    echo "[ERROR] 不明なパターンです: ${1:-}（p1〜p8 のいずれかを指定してください）" >&2
     exit 1
   fi
   if [ ! -f "$SESSION_SCRIPT" ]; then
@@ -348,7 +412,7 @@ cmd_apply() {
   TMP_SESSION=""
 
   echo "[完了] キオスク IME テストモード ($mode) を $SESSION_SCRIPT へ適用しました。"
-  grep -m 10 -E 'IME_TEST_MODE=|chrome_env=|--ozone-platform=|--gtk-version=|--enable-wayland-ime' "$SESSION_SCRIPT" || true
+  grep -m 10 -E 'IME_TEST_MODE=|chrome_env=|--ozone-platform=|--gtk-version=|--enable-wayland-ime|--wayland-text-input-version=' "$SESSION_SCRIPT" || true
   echo ""
   echo "次の手順（正鍵 USB を挿した状態で実行）:"
   echo "  sudo cleangate-exit-maintenance"
@@ -413,7 +477,7 @@ SUBCMD="${1:-}"
 shift || true
 
 case "$SUBCMD" in
-  p1|p2|p3|p4|x11-ibus-addr|wayland-gtk3-ibus|wayland-gtk3-noflag|x11-gtk3-xim)
+  p1|p2|p3|p4|p5|p6|p7|p8|x11-ibus-addr|wayland-gtk3-ibus|wayland-gtk3-noflag|x11-gtk3-xim|x11-xrefresh-sync|x11-xim-sync|x11-xim-only|wayland-gtk3-v3)
     cmd_apply "$SUBCMD"
     ;;
   diag)
@@ -423,7 +487,7 @@ case "$SUBCMD" in
     cmd_restore
     ;;
   render)
-    mode="$(normalize_mode "${1:-}")" || { echo "[ERROR] render には p1/p2/p3/p4 を指定してください。" >&2; exit 1; }
+    mode="$(normalize_mode "${1:-}")" || { echo "[ERROR] render には p1〜p8 を指定してください。" >&2; exit 1; }
     render_session_script "$mode"
     ;;
   -h|--help|help|"")

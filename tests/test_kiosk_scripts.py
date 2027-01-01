@@ -586,7 +586,7 @@ def test_embedded_python_logic_venv_grub_usbguard_and_gnome(tmp_path: Path) -> N
     assert "cleangate_kiosk" in airgap_text
     assert "systemctl disable --now nftables.service" in airgap_text
 
-    # 6. cleangate-install.sh: /opt/ai-cleangate & /run/cleangate-usb & 安全更新確認
+    # 6. cleangate-install.sh: /opt/ai-cleangate & /run/cleangate-usb & 安全更新・自己更新引き継ぎ確認
     install_text = (PROJECT_ROOT / "cleangate-install.sh").read_text(encoding="utf-8")
     assert "--app-dir" in install_text
     assert "/opt/ai-cleangate" in install_text
@@ -596,6 +596,13 @@ def test_embedded_python_logic_venv_grub_usbguard_and_gnome(tmp_path: Path) -> N
     assert "chmod -R a+rX,go-w" in install_text
     assert "/usr/local/sbin/cleangate-usb" in install_text
     assert 'rm -f /usr/local/sbin/cleangate-sysusb "$APP_DIR/scripts/kiosk/cleangate-sysusb.sh"' in install_text
+    assert "CLEANGATE_INSTALL_REEXEC" in install_text
+    assert "unset CLEANGATE_INSTALL_REEXEC CLEANGATE_INSTALL_SELF_CLEANUP" in install_text
+    assert 'CLEANGATE_INSTALL_SELF_CLEANUP="$REEXEC_SCRIPT"' in install_text
+    assert "cleangate-install-reexec.??????.sh)" in install_text
+    assert '[ "$REEXEC_SELF_CLEANUP" = "$0" ]' in install_text
+    assert 'bash -n "$STAGE_DIR/cleangate-install.sh"' in install_text
+    assert 'exec env CLEANGATE_INSTALL_REEXEC=1' in install_text
 
 
 def test_cleangate_usb_snapshot_and_reblock_safety(tmp_path: Path) -> None:
@@ -762,14 +769,14 @@ def test_cleangate_usb_snapshot_and_reblock_safety(tmp_path: Path) -> None:
 
 
 def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:
-    """test-kiosk-ime.sh の安全性不変条件と全4モード(p1〜p4)構文正常生成を検証する."""
+    """test-kiosk-ime.sh の安全性不変条件と全8モード(p1〜p8)構文正常生成を検証する."""
     ime_sh = KIOSK_DIR / "test-kiosk-ime.sh"
     assert ime_sh.is_file()
     ime_text = ime_sh.read_text(encoding="utf-8")
     inst_text = (PROJECT_ROOT / "cleangate-install.sh").read_text(encoding="utf-8")
     assert "/usr/local/sbin/cleangate-ime-test" in inst_text
 
-    # セキュリティ・IBus アドレス解決・SIGPIPE 対策の不変条件（bash 不在環境でも常時検証）
+    # セキュリティ・IBus アドレス解決・SIGPIPE 対策・p5〜p8 定義の不変条件（bash 不在環境でも常時検証）
     assert "/tmp/cleangate-ime-diag.txt" not in ime_text
     assert 'REPORT_DIR="/var/lib/cleangate/reports"' in ime_text
     assert 'install -o root -g root -m 0600 "$TMP_DIAG" "$DIAG_OUT"' in ime_text
@@ -782,6 +789,16 @@ def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:
     assert "grep -m 10 -E" in ime_text
     assert "-u gdm -u gdm3" in ime_text
     assert "journalctl -b -1" in ime_text
+    for expected_token in (
+        'mode_label="p5:x11-xrefresh-sync"',
+        'mode_label="p6:x11-xim-sync"',
+        'mode_label="p7:x11-xim-only"',
+        'mode_label="p8:wayland-gtk3-v3"',
+        'IBUS_ENABLE_SYNC_MODE="1"',
+        'GTK_IM_MODULE="xim"',
+        "--wayland-text-input-version=3",
+    ):
+        assert expected_token in ime_text, f"Missing token in test-kiosk-ime.sh: {expected_token}"
 
     bash_exe = _find_usable_bash()
     if not bash_exe:
@@ -792,6 +809,10 @@ def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:
         "p2": ('IME_TEST_MODE="p2:wayland-gtk3-ibus"', "--ozone-platform=wayland", "--enable-wayland-ime", 'GTK_IM_MODULE="ibus"'),
         "p3": ('IME_TEST_MODE="p3:wayland-gtk3-noflag"', "--ozone-platform=wayland", "--gtk-version=3", 'GTK_IM_MODULE="ibus"'),
         "p4": ('IME_TEST_MODE="p4:x11-gtk3-xim"', "xrefresh", "/usr/libexec/ibus-x11", "--ozone-platform=x11"),
+        "p5": ('IME_TEST_MODE="p5:x11-xrefresh-sync"', "xrefresh", 'IBUS_ENABLE_SYNC_MODE="1"', 'GTK_IM_MODULE="ibus"', "--ozone-platform=x11"),
+        "p6": ('IME_TEST_MODE="p6:x11-xim-sync"', "xrefresh", "/usr/libexec/ibus-x11", 'IBUS_ENABLE_SYNC_MODE="1"', 'XMODIFIERS="@im=ibus"'),
+        "p7": ('IME_TEST_MODE="p7:x11-xim-only"', "xrefresh", "/usr/libexec/ibus-x11", 'GTK_IM_MODULE="xim"', 'IBUS_ENABLE_SYNC_MODE="1"'),
+        "p8": ('IME_TEST_MODE="p8:wayland-gtk3-v3"', "--ozone-platform=wayland", "--gtk-version=3", "--enable-wayland-ime", "--wayland-text-input-version=3", 'IBUS_ENABLE_SYNC_MODE="1"'),
     }
     for mode, markers in expected_markers.items():
         proc = subprocess.run(
@@ -809,6 +830,11 @@ def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:
             assert marker in rendered, f"Missing {marker!r} in mode {mode}"
         if mode == "p3":
             assert "--enable-wayland-ime" not in rendered
+        if mode == "p5":
+            assert "/usr/libexec/ibus-x11" not in rendered
+            assert 'XMODIFIERS="@im=ibus"' not in rendered
+        if mode == "p8":
+            assert 'GTK_IM_MODULE=' not in rendered
         # 全モードで gnome-kiosk 本体の ibus-daemon 強制置換・空 IBUS_ADDRESS 無条件注入を行わないこと
         code_lines = [ln for ln in rendered.splitlines() if not ln.lstrip().startswith("#")]
         assert not any("ibus-daemon" in ln for ln in code_lines)
