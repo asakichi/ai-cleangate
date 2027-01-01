@@ -210,6 +210,8 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert 'KIOSK_SESSION="cleangate-kiosk"' in gnome_sh
     assert "/usr/local/libexec/cleangate-kiosk" in gnome_sh
     assert "/usr/share/wayland-sessions/cleangate-kiosk.desktop" in gnome_sh or 'KIOSK_DESKTOP_FILE="$WAYLAND_SESSIONS_DIR/cleangate-kiosk.desktop"' in gnome_sh
+    assert 'KIOSK_SESSION_FILE="$GNOME_SESSIONS_DIR/cleangate-kiosk.session"' in gnome_sh
+    assert "[GNOME Session]" in gnome_sh
     assert 'KIOSK_MODE_FILE="$GNOME_MODES_DIR/cleangate-kiosk.json"' in gnome_sh
     assert 'KIOSK_TARGET_DROPIN_DIR="$SYSTEMD_USER_DIR/gnome-session@cleangate-kiosk.target.d"' in gnome_sh
     assert 'KIOSK_SHELL_DROPIN_DIR="$SYSTEMD_USER_DIR/org.gnome.Shell@cleangate-kiosk.service.d"' in gnome_sh
@@ -465,6 +467,7 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert "-w /etc/usbguard/ -p wa" in hard_sh
     assert "-w /etc/dconf/ -p wa" in hard_sh
     assert "-w /usr/share/gnome-shell/modes/ -p wa" in hard_sh
+    assert "-w /usr/share/gnome-session/sessions/ -p wa" in hard_sh
     assert "disable-command-line=true" not in hard_sh  # 共通 local.d に置くと cg-admin の保守端末が潰れるため専用 dconf のみ
     assert "sync-audit)" in hard_sh
 
@@ -474,6 +477,7 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert "systemctl stop cleangate-app.service cleangate-privd.service" in svc_sh
     assert "systemctl restart cleangate-app.service" in svc_sh
     assert "Session=cleangate-kiosk" in audit_sh
+    assert "/usr/share/gnome-session/sessions/cleangate-kiosk.session" in audit_sh
     assert "/usr/share/gnome-shell/modes/cleangate-kiosk.json" in audit_sh
     assert "/etc/dconf/profile/cleangate-kiosk" in audit_sh
     assert "[ -f /etc/dconf/db/cleangate-kiosk ]" in audit_sh

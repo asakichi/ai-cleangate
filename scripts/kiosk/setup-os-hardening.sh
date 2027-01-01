@@ -292,6 +292,7 @@ apply_auditd_rules() {
 -w /etc/systemd/user/ -p wa -k cleangate_systemd_user
 -w /etc/systemd/user-environment-generators/ -p wa -k cleangate_systemd_user_env
 -w /usr/share/gnome-shell/modes/ -p wa -k cleangate_gnome_mode
+-w /usr/share/gnome-session/sessions/ -p wa -k cleangate_gnome_session
 -w /usr/share/wayland-sessions/ -p wa -k cleangate_wayland_sessions
 -w /usr/local/sbin/cleangate-set-time -p x -k cleangate_clock_exec
 -w /usr/local/sbin/cleangate-enter-maintenance -p x -k cleangate_maint_exec

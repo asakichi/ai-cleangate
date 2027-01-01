@@ -216,7 +216,10 @@ else
 fi
 
 KIOSK_MODE_JSON="/usr/share/gnome-shell/modes/cleangate-kiosk.json"
-if [ -f /usr/share/wayland-sessions/cleangate-kiosk.desktop ] && [ -f "$KIOSK_MODE_JSON" ] && python3 - "$KIOSK_MODE_JSON" <<'PYEOF'
+if [ -f /usr/share/wayland-sessions/cleangate-kiosk.desktop ] && \
+   [ -f /usr/share/gnome-session/sessions/cleangate-kiosk.session ] && \
+   grep -q '^\[GNOME Session\]$' /usr/share/gnome-session/sessions/cleangate-kiosk.session && \
+   [ -f "$KIOSK_MODE_JSON" ] && python3 - "$KIOSK_MODE_JSON" <<'PYEOF'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 assert d.get("parentMode") == "user"

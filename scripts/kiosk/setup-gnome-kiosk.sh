@@ -31,6 +31,8 @@ SESSION_SCRIPT="$SESSION_LIBEXEC_DIR/session.sh"
 START_SESSION_SCRIPT="$SESSION_LIBEXEC_DIR/start-session.sh"
 WAYLAND_SESSIONS_DIR="/usr/share/wayland-sessions"
 KIOSK_DESKTOP_FILE="$WAYLAND_SESSIONS_DIR/cleangate-kiosk.desktop"
+GNOME_SESSIONS_DIR="/usr/share/gnome-session/sessions"
+KIOSK_SESSION_FILE="$GNOME_SESSIONS_DIR/cleangate-kiosk.session"
 GNOME_MODES_DIR="/usr/share/gnome-shell/modes"
 KIOSK_MODE_FILE="$GNOME_MODES_DIR/cleangate-kiosk.json"
 SYSTEMD_USER_DIR="/etc/systemd/user"
@@ -235,22 +237,24 @@ install_kiosk_session_files() {
   install -d -o root -g root -m 0755 \
     "$SESSION_LIBEXEC_DIR" \
     "$WAYLAND_SESSIONS_DIR" \
+    "$GNOME_SESSIONS_DIR" \
     "$GNOME_MODES_DIR" \
     "$SYSTEMD_USER_DIR" \
     "$KIOSK_TARGET_DROPIN_DIR" \
     "$KIOSK_SHELL_DROPIN_DIR" \
     "$USER_ENV_GEN_DIR"
 
-  local tmp_mode tmp_desktop tmp_start tmp_target tmp_shell_dconf tmp_app tmp_gen tmp_sh
+  local tmp_mode tmp_desktop tmp_gsess tmp_start tmp_target tmp_shell_dconf tmp_app tmp_gen tmp_sh
   tmp_mode="$(mktemp)"
   tmp_desktop="$(mktemp)"
+  tmp_gsess="$(mktemp)"
   tmp_start="$(mktemp)"
   tmp_target="$(mktemp)"
   tmp_shell_dconf="$(mktemp)"
   tmp_app="$(mktemp)"
   tmp_gen="$(mktemp)"
   tmp_sh="$(mktemp)"
-  TMP_FILES+=("$tmp_mode" "$tmp_desktop" "$tmp_start" "$tmp_target" "$tmp_shell_dconf" "$tmp_app" "$tmp_gen" "$tmp_sh")
+  TMP_FILES+=("$tmp_mode" "$tmp_desktop" "$tmp_gsess" "$tmp_start" "$tmp_target" "$tmp_shell_dconf" "$tmp_app" "$tmp_gen" "$tmp_sh")
 
   # 1) GNOME Shell 50 専用キオスクモード JSON
   #    - parentMode="user" からの危険コンポーネント (polkitAgent/keyring/autorunManager/automountManager) と
@@ -299,6 +303,13 @@ Comment=AI CleanGate Locked-down GNOME Shell Wayland Kiosk Session
 Exec=${START_SESSION_SCRIPT}
 Type=Application
 DesktopNames=cleangate-kiosk;GNOME
+EOF
+
+  # 3b) GNOME 50 セッション定義 (/usr/share/gnome-session/sessions/cleangate-kiosk.session)
+  #     gnome-session-service --session=%i が参照する必須定義（ubuntu.session と同型）
+  cat > "$tmp_gsess" <<'EOF'
+[GNOME Session]
+Name=AI CleanGate Kiosk
 EOF
 
   # 4) GNOME 50 systemd ユーザーセッション drop-in（ubuntu.session.conf と同型＋キオスク監視サービス連携）
@@ -456,6 +467,7 @@ EOF
   install -o root -g root -m 0644 "$tmp_mode" "$KIOSK_MODE_FILE"
   install -o root -g root -m 0755 "$tmp_start" "$START_SESSION_SCRIPT"
   install -o root -g root -m 0644 "$tmp_desktop" "$KIOSK_DESKTOP_FILE"
+  install -o root -g root -m 0644 "$tmp_gsess" "$KIOSK_SESSION_FILE"
   install -o root -g root -m 0644 "$tmp_target" "$KIOSK_TARGET_CONF"
   install -o root -g root -m 0644 "$tmp_shell_dconf" "$KIOSK_SHELL_DCONF_CONF"
   install -o root -g root -m 0644 "$tmp_app" "$KIOSK_APP_UNIT"
@@ -870,7 +882,7 @@ cmd_enable() {
   echo "[完了] ロックダウン済み GNOME Shell Wayland キオスクセッション設定が完了しました。"
   echo "  セッション名     : $KIOSK_SESSION (GNOME Shell 50 カスタムキオスクモード)"
   echo "  モード定義 JSON  : $KIOSK_MODE_FILE (root:root 0644)"
-  echo "  セッション定義   : $KIOSK_DESKTOP_FILE / $KIOSK_TARGET_CONF"
+  echo "  セッション定義   : $KIOSK_DESKTOP_FILE / $KIOSK_SESSION_FILE / $KIOSK_TARGET_CONF"
   echo "  監視サービス     : $KIOSK_APP_UNIT -> $SESSION_SCRIPT (root:root 0755)"
   echo "  専用 dconf ロック: $KIOSK_DCONF_PROFILE / $KIOSK_DCONF_LOCKS (cg-admin 非影響)"
   echo "  保守切替コマンド : $ENTER_MAINT_BIN / $EXIT_MAINT_BIN"
@@ -882,6 +894,7 @@ cmd_disable() {
   update_gdm_autologin "disable" "$KIOSK_USER"
   rm -f \
     "$KIOSK_DESKTOP_FILE" \
+    "$KIOSK_SESSION_FILE" \
     "$KIOSK_MODE_FILE" \
     "$KIOSK_TARGET_CONF" \
     "$KIOSK_SHELL_DCONF_CONF" \
@@ -907,6 +920,8 @@ cmd_status() {
   echo "=== AI CleanGate キオスクセッション ステータス ==="
   printf "  Wayland session 定義 : %s\n" \
     "$([ -f "$KIOSK_DESKTOP_FILE" ] && stat -c '%U:%G %a (%n)' "$KIOSK_DESKTOP_FILE" || echo "未配置")"
+  printf "  GNOME session 定義   : %s\n" \
+    "$([ -f "$KIOSK_SESSION_FILE" ] && stat -c '%U:%G %a (%n)' "$KIOSK_SESSION_FILE" || echo "未配置")"
   printf "  GNOME Shell mode     : %s\n" \
     "$([ -f "$KIOSK_MODE_FILE" ] && stat -c '%U:%G %a (%n)' "$KIOSK_MODE_FILE" || echo "未配置")"
   printf "  systemd target conf  : %s\n" \
