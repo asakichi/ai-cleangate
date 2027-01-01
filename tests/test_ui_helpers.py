@@ -272,6 +272,21 @@ def test_get_build_timestamp_and_audit_facade_and_bundle_whitelist(
         assert '"src"' in bundle_text
         assert '"tests/conftest.py"' in bundle_text
         assert '"tests/test_ui_helpers.py"' in bundle_text
+        excluded_local_dirs = (
+            "docs/KIOSK_PREP_REPORT/",
+            "docs/KIOSK_SETUP_REPORT/",
+            "tests/営業報告書/",
+            "tests/就労支援記録/",
+            "tests/日報/",
+        )
+        assert '"tests"' not in bundle_text
+        for rel_dir in excluded_local_dirs:
+            assert rel_dir.rstrip("/") not in bundle_text, f"Local-only dir leaked into bundle script: {rel_dir}"
+        gitignore_path = root / ".gitignore"
+        if gitignore_path.is_file():
+            gi_lines = {ln.strip() for ln in gitignore_path.read_text(encoding="utf-8").splitlines()}
+            for rel_dir in excluded_local_dirs:
+                assert rel_dir in gi_lines, f"Missing from .gitignore: {rel_dir}"
 
 
 def test_narrow_field_columns_centered_and_dict_tab_unrestricted() -> None:
