@@ -325,6 +325,9 @@ if [ "$KIOSK_MODE" -eq 1 ] && systemctl list-unit-files cleangate-app.service --
   if [ -f "$APP_DIR/scripts/kiosk/cleangate-sysusb.sh" ]; then
     install -o root -g root -m 0755 "$APP_DIR/scripts/kiosk/cleangate-sysusb.sh" /usr/local/sbin/cleangate-sysusb
   fi
+  if [ -f "$APP_DIR/scripts/kiosk/test-kiosk-ime.sh" ]; then
+    install -o root -g root -m 0755 "$APP_DIR/scripts/kiosk/test-kiosk-ime.sh" /usr/local/sbin/cleangate-ime-test
+  fi
   if [ -f "$APP_DIR/scripts/cleangate-airgap.sh" ] && [ -f /usr/local/sbin/cleangate-airgap ]; then
     install -o root -g root -m 0755 "$APP_DIR/scripts/cleangate-airgap.sh" /usr/local/sbin/cleangate-airgap
   fi

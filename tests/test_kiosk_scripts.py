@@ -22,6 +22,7 @@ KIOSK_SHELL_SCRIPTS = [
     KIOSK_DIR / "setup-os-hardening.sh",
     KIOSK_DIR / "setup-usb-automount.sh",
     KIOSK_DIR / "cleangate-sysusb.sh",
+    KIOSK_DIR / "test-kiosk-ime.sh",
     KIOSK_DIR / "setup-chrome-policy.sh",
     KIOSK_DIR / "setup-gnome-kiosk.sh",
     KIOSK_DIR / "setup-kiosk-services.sh",
@@ -754,3 +755,68 @@ def test_cleangate_sysusb_snapshot_and_reblock_safety(tmp_path: Path) -> None:
     assert "remove_temp_allow_entry" in sysusb_text
     assert "before_unmounted_json" in sysusb_text
     assert 'ID_SERIAL_SHORT=' in sysusb_text
+
+
+def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:
+    """test-kiosk-ime.sh の安全性不変条件と全4モード(p1〜p4)構文正常生成を検証する."""
+    ime_sh = KIOSK_DIR / "test-kiosk-ime.sh"
+    assert ime_sh.is_file()
+    ime_text = ime_sh.read_text(encoding="utf-8")
+    inst_text = (PROJECT_ROOT / "cleangate-install.sh").read_text(encoding="utf-8")
+    assert "/usr/local/sbin/cleangate-ime-test" in inst_text
+
+    # セキュリティ・IBus アドレス解決・SIGPIPE 対策の不変条件（bash 不在環境でも常時検証）
+    assert "/tmp/cleangate-ime-diag.txt" not in ime_text
+    assert 'REPORT_DIR="/var/lib/cleangate/reports"' in ime_text
+    assert 'install -o root -g root -m 0600 "$TMP_DIAG" "$DIAG_OUT"' in ime_text
+    assert "O_NOFOLLOW" in ime_text
+    assert "stat.S_ISREG" in ime_text
+    assert 'sudo -H -u "$KIOSK_USER" python3' in ime_text
+    assert "unix:*|tcp:*)" in ime_text
+    assert "IBUS_DAEMON_PID=" in ime_text
+    assert 'chrome_env+=(IBUS_ADDRESS="$IBUS_ADDR")' in ime_text
+    assert "grep -m 10 -E" in ime_text
+    assert "-u gdm -u gdm3" in ime_text
+    assert "journalctl -b -1" in ime_text
+
+    bash_exe = _find_usable_bash()
+    if not bash_exe:
+        return
+
+    expected_markers = {
+        "p1": ('IME_TEST_MODE="p1:x11-ibus-addr"', "--ozone-platform=x11", "--gtk-version=3", 'chrome_env+=(IBUS_ADDRESS="$IBUS_ADDR")'),
+        "p2": ('IME_TEST_MODE="p2:wayland-gtk3-ibus"', "--ozone-platform=wayland", "--enable-wayland-ime", 'GTK_IM_MODULE="ibus"'),
+        "p3": ('IME_TEST_MODE="p3:wayland-gtk3-noflag"', "--ozone-platform=wayland", "--gtk-version=3", 'GTK_IM_MODULE="ibus"'),
+        "p4": ('IME_TEST_MODE="p4:x11-gtk3-xim"', "xrefresh", "/usr/libexec/ibus-x11", "--ozone-platform=x11"),
+    }
+    for mode, markers in expected_markers.items():
+        proc = subprocess.run(
+            [bash_exe, str(ime_sh), "render", mode],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        assert proc.returncode == 0, f"render {mode} failed: {proc.stderr}"
+        rendered = proc.stdout
+        assert rendered.startswith("#!/usr/bin/env bash\n")
+        for marker in markers:
+            assert marker in rendered, f"Missing {marker!r} in mode {mode}"
+        if mode == "p3":
+            assert "--enable-wayland-ime" not in rendered
+        # 全モードで gnome-kiosk 本体の ibus-daemon 強制置換・空 IBUS_ADDRESS 無条件注入を行わないこと
+        code_lines = [ln for ln in rendered.splitlines() if not ln.lstrip().startswith("#")]
+        assert not any("ibus-daemon" in ln for ln in code_lines)
+        assert not any("--kill-daemon" in ln for ln in code_lines)
+        assert not any('IBUS_ADDRESS="$IBUS_ADDR" \\' in ln for ln in code_lines)
+        chk = subprocess.run(
+            [bash_exe, "-n"],
+            input=rendered,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        assert chk.returncode == 0, f"bash -n failed for rendered mode {mode}: {chk.stderr}"

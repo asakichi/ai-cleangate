@@ -1,0 +1,437 @@
+#!/usr/bin/env bash
+# AI CleanGate キオスク端末 (cg-admin 保守専用): 日本語入力 (IBus / Mozc) 切替・診断テストスクリプト
+#
+# - 評価機上で USB を焼き直さずに 4 つの Chrome / IBus 連携パターン (p1〜p4) を安全に切替・検証し、
+#   ランタイム診断ログの確認 (diag) および原本復元 (restore) を行う。
+# - 配置先: /opt/ai-cleangate/scripts/kiosk/test-kiosk-ime.sh および /usr/local/sbin/cleangate-ime-test
+#
+# Usage:
+#   sudo cleangate-ime-test p1|p2|p3|p4
+#   sudo cleangate-ime-test diag
+#   sudo cleangate-ime-test restore
+#   bash scripts/kiosk/test-kiosk-ime.sh render p1|p2|p3|p4
+
+set -euo pipefail
+
+SESSION_SCRIPT="/usr/local/libexec/cleangate-kiosk/session.sh"
+BACKUP_DIR="/etc/cleangate/backups"
+BACKUP_FILE="$BACKUP_DIR/session.sh.ime-test.orig"
+REPORT_DIR="/var/lib/cleangate/reports"
+DIAG_OUT="$REPORT_DIR/cleangate-ime-diag.txt"
+KIOSK_USER="cleangate"
+TMP_SESSION=""
+TMP_DIAG=""
+
+cleanup_tmp() {
+  if [ -n "${TMP_SESSION:-}" ] && [ -f "$TMP_SESSION" ]; then
+    rm -f "$TMP_SESSION"
+  fi
+  if [ -n "${TMP_DIAG:-}" ] && [ -f "$TMP_DIAG" ]; then
+    rm -f "$TMP_DIAG"
+  fi
+}
+trap cleanup_tmp EXIT
+
+usage() {
+  cat <<'EOF'
+AI CleanGate キオスク日本語入力テストツール (cleangate-ime-test / test-kiosk-ime.sh)
+
+使い方:
+  sudo cleangate-ime-test p1        パターン1 (x11-ibus-addr): IBUS_ADDRESS + GTK_IM_MODULE=ibus + x11 + gtk3
+  sudo cleangate-ime-test p2        パターン2 (wayland-gtk3-ibus): IBUS_ADDRESS + GTK_IM_MODULE=ibus + wayland + gtk3 + enable-wayland-ime
+  sudo cleangate-ime-test p3        パターン3 (wayland-gtk3-noflag): IBUS_ADDRESS + GTK_IM_MODULE=ibus + wayland + gtk3 (enable-wayland-ime なし)
+  sudo cleangate-ime-test p4        パターン4 (x11-gtk3-xim): xrefresh + ibus-x11補完 + IBUS_ADDRESS + GTK_IM_MODULE=ibus + x11 + gtk3
+  sudo cleangate-ime-test diag      直前のキオスク起動時の IME ランタイム値・バス・ログを表示 (1画面要約 + /var/lib/cleangate/reports 保存)
+  sudo cleangate-ime-test restore   session.sh をテスト前の原本へ復元
+  bash test-kiosk-ime.sh render p1  指定パターンの session.sh を標準出力へドライラン出力 (非 root 可)
+
+手順例 (cg-admin 端末):
+  sudo cleangate-ime-test p1
+  # 正鍵 USB を挿した状態で:
+  sudo cleangate-exit-maintenance
+  sudo reboot
+EOF
+}
+
+require_root() {
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
+    exit 1
+  fi
+}
+
+normalize_mode() {
+  case "${1:-}" in
+    p1|x11-ibus-addr) echo "p1" ;;
+    p2|wayland-gtk3-ibus) echo "p2" ;;
+    p3|wayland-gtk3-noflag) echo "p3" ;;
+    p4|x11-gtk3-xim) echo "p4" ;;
+    *) return 1 ;;
+  esac
+}
+
+render_session_script() {
+  local mode="$1"
+  local mode_label=""
+  local pre_chrome_block=""
+  local chrome_flags_block=""
+
+  case "$mode" in
+    p1)
+      mode_label="p1:x11-ibus-addr"
+      chrome_flags_block='    --ozone-platform=x11 \
+    --gtk-version=3 \'
+      ;;
+    p2)
+      mode_label="p2:wayland-gtk3-ibus"
+      chrome_flags_block='    --ozone-platform=wayland \
+    --gtk-version=3 \
+    --enable-wayland-ime \'
+      ;;
+    p3)
+      mode_label="p3:wayland-gtk3-noflag"
+      chrome_flags_block='    --ozone-platform=wayland \
+    --gtk-version=3 \'
+      ;;
+    p4)
+      mode_label="p4:x11-gtk3-xim"
+      pre_chrome_block='  # XWayland 先行起動および ibus-x11 (XIM) 補完（gnome-kiosk 本体の ibus-daemon は置換しない）
+  if command -v xrefresh >/dev/null 2>&1; then
+    xrefresh >/dev/null 2>&1 || true
+  fi
+  if [ -n "$IBUS_ADDR" ] && [ -x /usr/libexec/ibus-x11 ]; then
+    if ! pgrep -u "$(id -u)" -x ibus-x11 >/dev/null 2>&1; then
+      IBUS_ADDRESS="$IBUS_ADDR" /usr/libexec/ibus-x11 >/dev/null 2>&1 &
+      sleep 0.3
+    fi
+  fi'
+      chrome_flags_block='    --ozone-platform=x11 \
+    --gtk-version=3 \'
+      ;;
+    *)
+      echo "[ERROR] 不明なテストモード: $mode" >&2
+      return 1
+      ;;
+  esac
+
+  cat <<EOF
+#!/usr/bin/env bash
+# AI CleanGate GNOME Kiosk Wayland セッション起動スクリプト (IME テストモード: ${mode_label})
+# 配置先: /usr/local/libexec/cleangate-kiosk/session.sh (root:root 0755・cleangate 書換不可)
+
+set -u
+
+unset GTK_IM_MODULE QT_IM_MODULE XMODIFIERS
+export LANG="\${LANG:-ja_JP.UTF-8}"
+
+IME_TEST_MODE="${mode_label}"
+EOF
+
+  cat <<'EOF'
+URL="http://127.0.0.1:8501"
+HEALTH_URL="http://127.0.0.1:8501/_stcore/health"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+PROFILE_DIR="${RUNTIME_DIR}/cleangate-chrome-profile"
+RUNTIME_LOG="$HOME/.cache/cleangate-ime-runtime.log"
+
+# 1. 日本語入力ソースを ('ibus', 'mozc-jp') 単独へ整合（非破壊）
+if command -v gsettings >/dev/null 2>&1; then
+  current_sources="$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
+  if [ "$current_sources" != "[('ibus', 'mozc-jp')]" ]; then
+    gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp')]" >/dev/null 2>&1 || true
+  fi
+  current_mru="$(gsettings get org.gnome.desktop.input-sources mru-sources 2>/dev/null || true)"
+  if [ "$current_mru" != "[('ibus', 'mozc-jp')]" ]; then
+    gsettings set org.gnome.desktop.input-sources mru-sources "[('ibus', 'mozc-jp')]" >/dev/null 2>&1 || true
+  fi
+  current_pw="$(gsettings get org.gnome.desktop.input-sources per-window 2>/dev/null || true)"
+  if [ "$current_pw" != "false" ]; then
+    gsettings set org.gnome.desktop.input-sources per-window false >/dev/null 2>&1 || true
+  fi
+fi
+
+# 2. Streamlit バックエンドの起動完了を待機（最大 45 秒）
+python3 - "$HEALTH_URL" "$URL" <<'PYEOF'
+import sys
+import time
+import urllib.request
+
+urls = sys.argv[1:3]
+deadline = time.monotonic() + 45.0
+while time.monotonic() < deadline:
+    for target in urls:
+        try:
+            with urllib.request.urlopen(target, timeout=1.0) as resp:
+                if 200 <= resp.status < 500:
+                    sys.exit(0)
+        except Exception:
+            pass
+    time.sleep(0.5)
+PYEOF
+
+# 3. gnome-kiosk 本体の IBus 初期化を読み取り専用で待機（最大 5 秒）
+if command -v ibus >/dev/null 2>&1; then
+  for _i in $(seq 1 25); do
+    if [ "$(ibus engine 2>/dev/null || true)" = "mozc-jp" ]; then
+      break
+    fi
+    sleep 0.2
+  done
+  if [ "$(ibus engine 2>/dev/null || true)" != "mozc-jp" ]; then
+    if ibus list-engine 2>/dev/null | grep -qE '(^|[[:space:]])mozc-jp([[:space:]]|$)'; then
+      ibus engine mozc-jp >/dev/null 2>&1 || true
+    fi
+  fi
+fi
+
+resolve_ibus_address() {
+  local addr="" fallback_addr="" f cand pid
+  if command -v ibus >/dev/null 2>&1; then
+    addr="$(ibus address 2>/dev/null | tr -d '\r' || true)"
+    case "$addr" in
+      unix:*|tcp:*) printf '%s' "$addr"; return 0 ;;
+      *) addr="" ;;
+    esac
+  fi
+  if [ -d "$HOME/.config/ibus/bus" ]; then
+    local candidates=()
+    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+      candidates+=("$HOME/.config/ibus/bus"/*-unix-"${WAYLAND_DISPLAY}")
+    fi
+    candidates+=("$HOME/.config/ibus/bus"/*-unix-wayland-* "$HOME/.config/ibus/bus"/*-unix-*)
+    for f in "${candidates[@]}"; do
+      [ -r "$f" ] || continue
+      cand="$(grep -m1 '^IBUS_ADDRESS=' "$f" 2>/dev/null | cut -d= -f2- | tr -d '\r"' | sed "s/^'//; s/'$//" || true)"
+      case "$cand" in
+        unix:*|tcp:*) ;;
+        *) continue ;;
+      esac
+      [ -z "$fallback_addr" ] && fallback_addr="$cand"
+      pid="$(grep -m1 '^IBUS_DAEMON_PID=' "$f" 2>/dev/null | cut -d= -f2- | tr -dc '0-9' || true)"
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        printf '%s' "$cand"
+        return 0
+      fi
+    done
+  fi
+  printf '%s' "$fallback_addr"
+}
+
+# 4. 監視ループ
+while true; do
+  if [ -f /run/cleangate-maintenance-mode ]; then
+    exit 0
+  fi
+
+  rm -rf "$PROFILE_DIR"
+  mkdir -p "$PROFILE_DIR"
+  chmod 0700 "$PROFILE_DIR"
+
+  IBUS_ADDR="$(resolve_ibus_address)"
+EOF
+
+  if [ -n "$pre_chrome_block" ]; then
+    printf '%s\n' "$pre_chrome_block"
+  fi
+
+  cat <<'EOF'
+
+  # 診断用ランタイム記録（個人情報・機密を含まない環境値のみ）
+  mkdir -p "$HOME/.cache" 2>/dev/null || true
+  if [ ! -L "$RUNTIME_LOG" ]; then
+    {
+      printf 'mode=%s\n' "$IME_TEST_MODE"
+      printf 'time=%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown)"
+      printf 'DISPLAY=%s\n' "${DISPLAY:-}"
+      printf 'WAYLAND_DISPLAY=%s\n' "${WAYLAND_DISPLAY:-}"
+      printf 'IBUS_ADDRESS=%s\n' "$IBUS_ADDR"
+      printf 'ibus_engine=%s\n' "$(ibus engine 2>/dev/null || echo unknown)"
+      printf 'bus_files=%s\n' "$(ls -1 "$HOME/.config/ibus/bus" 2>/dev/null | tr '\n' ',' || true)"
+      printf 'ibus_x11=%s\n' "$(pgrep -u "$(id -u)" -x ibus-x11 >/dev/null 2>&1 && echo running || echo stopped)"
+    } > "$RUNTIME_LOG" 2>/dev/null || true
+    chmod 0600 "$RUNTIME_LOG" 2>/dev/null || true
+  fi
+
+  chrome_env=(GTK_IM_MODULE="ibus" QT_IM_MODULE="ibus" XMODIFIERS="@im=ibus")
+  if [ -n "$IBUS_ADDR" ]; then
+    chrome_env+=(IBUS_ADDRESS="$IBUS_ADDR")
+  fi
+
+  env "${chrome_env[@]}" google-chrome-stable \
+    --kiosk \
+    --no-first-run \
+    --no-default-browser-check \
+    --password-store=basic \
+    --disable-session-crashed-bubble \
+    --disable-infobars \
+    --disable-translate \
+    --disable-features=TranslateUI \
+EOF
+
+  printf '%s\n' "$chrome_flags_block"
+
+  cat <<'EOF'
+    --user-data-dir="$PROFILE_DIR" \
+    "$URL" \
+    >/dev/null 2>&1 || true
+
+  if [ -f /run/cleangate-maintenance-mode ]; then
+    exit 0
+  fi
+  sleep 1
+done
+EOF
+}
+
+read_kiosk_runtime_log_safe() {
+  local rt_log="$1"
+  # シンボリックリンク経由の root 任意ファイル読取を構造的に防止するため
+  # $KIOSK_USER 権限へ降格し O_NOFOLLOW + S_ISREG + 8192 バイト上限で読み取る
+  sudo -H -u "$KIOSK_USER" python3 - "$rt_log" <<'PYEOF' 2>/dev/null || echo "(未記録または読取不可)"
+import errno
+import os
+import stat
+import sys
+
+path = sys.argv[1]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+try:
+    fd = os.open(path, flags)
+except OSError as exc:
+    if exc.errno == errno.ENOENT:
+        print("(未記録: p1〜p4 を適用して 1 回キオスク起動した後に記録されます)")
+    elif exc.errno == errno.ELOOP:
+        print("(拒否: シンボリックリンクのため読取をスキップしました)")
+    else:
+        print("(読取不可)")
+    sys.exit(0)
+
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        print("(拒否: 通常ファイルではありません)")
+        sys.exit(0)
+    data = os.read(fd, 8192)
+finally:
+    os.close(fd)
+
+sys.stdout.write(data.decode("utf-8", errors="replace"))
+if data and not data.endswith(b"\n"):
+    sys.stdout.write("\n")
+PYEOF
+}
+
+cmd_apply() {
+  require_root
+  local mode
+  if ! mode="$(normalize_mode "${1:-}")"; then
+    echo "[ERROR] 不明なパターンです: ${1:-}（p1 / p2 / p3 / p4 のいずれかを指定してください）" >&2
+    exit 1
+  fi
+  if [ ! -f "$SESSION_SCRIPT" ]; then
+    echo "[ERROR] $SESSION_SCRIPT が見つかりません。キオスク設定が完了しているか確認してください。" >&2
+    exit 1
+  fi
+
+  install -d -o root -g root -m 0700 "$BACKUP_DIR"
+  if [ ! -f "$BACKUP_FILE" ]; then
+    cp -p "$SESSION_SCRIPT" "$BACKUP_FILE"
+    chmod 0600 "$BACKUP_FILE"
+    echo "[退避] 原本を保存しました: $BACKUP_FILE"
+  fi
+
+  TMP_SESSION="$(mktemp)"
+  render_session_script "$mode" > "$TMP_SESSION"
+  bash -n "$TMP_SESSION"
+  install -o root -g root -m 0755 "$TMP_SESSION" "$SESSION_SCRIPT"
+  rm -f "$TMP_SESSION"
+  TMP_SESSION=""
+
+  echo "[完了] キオスク IME テストモード ($mode) を $SESSION_SCRIPT へ適用しました。"
+  grep -m 10 -E 'IME_TEST_MODE=|chrome_env=|--ozone-platform=|--gtk-version=|--enable-wayland-ime' "$SESSION_SCRIPT" || true
+  echo ""
+  echo "次の手順（正鍵 USB を挿した状態で実行）:"
+  echo "  sudo cleangate-exit-maintenance"
+  echo "  sudo reboot"
+}
+
+cmd_restore() {
+  require_root
+  if [ ! -f "$BACKUP_FILE" ]; then
+    echo "[WARN] テスト前バックアップ ($BACKUP_FILE) が見つかりません。" >&2
+    echo "       標準の session.sh へ戻すには以下を実行してください:" >&2
+    echo "         sudo bash /opt/ai-cleangate/scripts/kiosk/setup-gnome-kiosk.sh enable --defer-autologin" >&2
+    exit 1
+  fi
+  bash -n "$BACKUP_FILE"
+  install -o root -g root -m 0755 "$BACKUP_FILE" "$SESSION_SCRIPT"
+  echo "[完了] $SESSION_SCRIPT を原本 ($BACKUP_FILE) から復元しました。"
+}
+
+cmd_diag() {
+  require_root
+  local kiosk_home kiosk_uid rt_log rt_content uid_log
+  kiosk_home="$(getent passwd "$KIOSK_USER" | cut -d: -f6 || true)"
+  kiosk_uid="$(id -u "$KIOSK_USER" 2>/dev/null || echo 1000)"
+  rt_log="${kiosk_home:-/home/cleangate}/.cache/cleangate-ime-runtime.log"
+  rt_content="$(read_kiosk_runtime_log_safe "$rt_log")"
+
+  uid_log="$(journalctl -b "_UID=${kiosk_uid}" --no-pager 2>/dev/null | grep -iE 'ibus|mozc' | tail -n 15 || true)"
+  if [ -z "$uid_log" ]; then
+    uid_log="$(journalctl -b -1 "_UID=${kiosk_uid}" --no-pager 2>/dev/null | grep -iE 'ibus|mozc' | tail -n 15 || true)"
+  fi
+
+  install -d -o root -g root -m 0700 "$REPORT_DIR"
+  TMP_DIAG="$(mktemp)"
+  {
+    echo "=== AI CleanGate IME 診断レポート ($(date '+%Y-%m-%d %H:%M:%S')) ==="
+    echo "--- session.sh 適用モード ---"
+    grep -m1 '^IME_TEST_MODE=' "$SESSION_SCRIPT" 2>/dev/null || echo "mode=standard (テストスクリプト未適用)"
+    echo "--- cleangate ランタイム記録 ($rt_log) ---"
+    printf '%s\n' "$rt_content"
+    echo "--- cleangate dconf input-sources ---"
+    sudo -H -u "$KIOSK_USER" env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
+      dbus-run-session -- dconf dump /org/gnome/desktop/input-sources/ 2>/dev/null || echo "(取得失敗)"
+    echo "--- UID ${kiosk_uid} 直前 ibus/mozc ログ (末尾15行) ---"
+    printf '%s\n' "${uid_log:-(該当ログなし)}"
+    echo "--- gdm / gdm3 ログ (末尾10行) ---"
+    journalctl -b -u gdm -u gdm3 --no-pager 2>/dev/null | tail -n 10 || true
+  } > "$TMP_DIAG"
+  install -o root -g root -m 0600 "$TMP_DIAG" "$DIAG_OUT"
+  rm -f "$TMP_DIAG"
+  TMP_DIAG=""
+
+  echo "=== IME 診断サマリー (詳細保存先: $DIAG_OUT [0600 root:root]) ==="
+  grep -m1 '^IME_TEST_MODE=' "$SESSION_SCRIPT" 2>/dev/null || echo "mode=standard"
+  printf '%s\n' "$rt_content"
+  echo "--- dconf ---"
+  sudo -H -u "$KIOSK_USER" env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
+    dbus-run-session -- dconf dump /org/gnome/desktop/input-sources/ 2>/dev/null | grep -v '^\[' || true
+}
+
+SUBCMD="${1:-}"
+shift || true
+
+case "$SUBCMD" in
+  p1|p2|p3|p4|x11-ibus-addr|wayland-gtk3-ibus|wayland-gtk3-noflag|x11-gtk3-xim)
+    cmd_apply "$SUBCMD"
+    ;;
+  diag)
+    cmd_diag
+    ;;
+  restore)
+    cmd_restore
+    ;;
+  render)
+    mode="$(normalize_mode "${1:-}")" || { echo "[ERROR] render には p1/p2/p3/p4 を指定してください。" >&2; exit 1; }
+    render_session_script "$mode"
+    ;;
+  -h|--help|help|"")
+    usage
+    ;;
+  *)
+    echo "[ERROR] 不明なサブコマンド: $SUBCMD" >&2
+    usage
+    exit 1
+    ;;
+esac
