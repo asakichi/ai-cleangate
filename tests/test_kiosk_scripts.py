@@ -249,7 +249,11 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert "--enable-wayland-ime" in gnome_sh
     assert "unset GTK_IM_MODULE QT_IM_MODULE XMODIFIERS" in gnome_sh
     assert "ibus engine mozc-jp" in gnome_sh
-    assert "[('ibus', 'mozc-jp')]" in gnome_sh
+    assert "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" in gnome_sh
+    assert "sources=[('ibus', 'mozc-jp'), ('xkb', 'jp')]" in gnome_sh
+    assert "-u DCONF_PROFILE" in gnome_sh
+    assert "gsettings reset org.gnome.desktop.input-sources current" in gnome_sh
+    assert "session.sh.ime-test.orig" in gnome_sh
     assert "mru-sources" in gnome_sh
     assert '[ "$(ibus engine 2>/dev/null || true)" = "mozc-jp" ]' in gnome_sh
     assert "org.gnome.desktop.input-sources" in gnome_sh
@@ -335,6 +339,7 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert m_start is not None and m_sess is not None
     session_body = m_sess.group(1)
     assert "unset GTK_IM_MODULE QT_IM_MODULE XMODIFIERS" in session_body
+    assert "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" in session_body
     # 読み取り待機ループ (for _i ... done) 内に書き込み (ibus engine mozc-jp) が入らないこと
     m_wait_loop = re.search(r"for _i in \$\(seq 1 25\); do(.*?)done", session_body, flags=re.DOTALL)
     assert m_wait_loop is not None
@@ -360,13 +365,15 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
             assert p_chk.returncode == 0, f"bash -n failed for embedded {label}: {p_chk.stderr}"
     gnome_code_lines = [ln for ln in gnome_sh.splitlines() if not ln.lstrip().startswith("#")]
     assert not any("curl " in ln for ln in gnome_code_lines)
-    # GNOME Shell 本体の ibus-daemon 強制置換・X11 Chrome 回帰・旧 text-input-v3 強制・xkb:jp 混在を禁止
+    # GNOME Shell 本体の ibus-daemon 強制置換・X11 Chrome 回帰・旧 text-input-v3 強制・単独 1 件 input-sources 先祖返りを禁止
     assert not any("ibus-daemon" in ln for ln in gnome_code_lines)
     assert not any("GTK_IM_MODULE=" in ln for ln in gnome_code_lines)
     assert not any("QT_IM_MODULE=" in ln for ln in gnome_code_lines)
     assert not any("--ozone-platform=x11" in ln for ln in gnome_code_lines)
     assert not any("--wayland-text-input-version=3" in ln for ln in gnome_code_lines)
-    assert not any("('xkb', 'jp')" in ln for ln in gnome_code_lines)
+    assert not any("[('ibus', 'mozc-jp')]" in ln for ln in gnome_code_lines)
+    audit_sh = (KIOSK_DIR / "audit-kiosk.sh").read_text(encoding="utf-8")
+    assert "sources=[('ibus', 'mozc-jp'), ('xkb', 'jp')]" in audit_sh
 
     # setup-grub-lock.sh: 41_cleangate_maintenance に part_ プレフィックス変換と set +u 保護、read -r -s 入力があること
     grub_sh_invar = (KIOSK_DIR / "setup-grub-lock.sh").read_text(encoding="utf-8")
@@ -928,13 +935,15 @@ def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:
         "s2|shell-unlock-is)",
         "s3|shell-dual-sources)",
         "s4|shell-no-kiosk-flag)",
+        "s5|shell-hardened-unlock)",
         "KIOSK_IME_REPORT",
         "DCONF_PROFILE=cleangate-kiosk",
+        "-u DCONF_PROFILE",
         "backup_originals_once",
         "BACKUP_MODE_FILE",
         "BACKUP_DCONF_CONF",
         "BACKUP_DCONF_LOCKS",
-        "sync_kiosk_user_input_sources",
+        'sync_kiosk_user_input_sources "[(\'ibus\', \'mozc-jp\'), (\'xkb\', \'jp\')]"',
         "sed -n '1,12p'",
         "sed -n '1,5p'",
         'if [ "$(basename -- "$USB_DIR")" = "CG_BOOTKEY" ]; then',
@@ -997,6 +1006,7 @@ def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:
         "s2": ('IME_TEST_MODE="s2"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\')]"', 'CHROME_WIN_FLAG="--kiosk"'),
         "s3": ('IME_TEST_MODE="s3"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\'), (\'xkb\', \'jp\')]"', 'CHROME_WIN_FLAG="--kiosk"'),
         "s4": ('IME_TEST_MODE="s4"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\')]"', 'CHROME_WIN_FLAG="--start-fullscreen"'),
+        "s5": ('IME_TEST_MODE="s5"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\'), (\'xkb\', \'jp\')]"', 'CHROME_WIN_FLAG="--kiosk"'),
     }
     for smode, smarkers in shell_markers.items():
         proc_s = subprocess.run(

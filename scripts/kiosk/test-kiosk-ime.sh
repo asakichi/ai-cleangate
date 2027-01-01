@@ -9,10 +9,10 @@
 #
 # Usage:
 #   sudo cleangate-ime-test diag [--usb-dir <path>]
-#   sudo cleangate-ime-test s1|s2|s3|s4
+#   sudo cleangate-ime-test s1|s2|s3|s4|s5
 #   sudo cleangate-ime-test p1|p2|p3|p4|p5|p6|p7|p8
 #   sudo cleangate-ime-test restore
-#   bash scripts/kiosk/test-kiosk-ime.sh render p1|p2|p3|p4|p5|p6|p7|p8
+#   bash scripts/kiosk/test-kiosk-ime.sh render p1..p8|s1..s5
 
 set -euo pipefail
 
@@ -64,6 +64,7 @@ AI CleanGate キオスク日本語入力 1 語診断・切替テストツール 
   sudo cleangate-ime-test s2   s2 (shell-unlock-is): s1 + dconf の input-sources ロックのみ解除して切り分け
   sudo cleangate-ime-test s3   s3 (shell-dual-sources): s2 + input-sources を cg-admin 同一の [('ibus','mozc-jp'),('xkb','jp')] へ設定
   sudo cleangate-ime-test s4   s4 (shell-no-kiosk-flag): s2 + Chrome --kiosk を --start-fullscreen へ変更して切り分け
+  sudo cleangate-ime-test s5   s5 (shell-hardened-unlock): 堅牢 cleangate-kiosk.json を維持し dconf input-sources ロックのみ解除＋2 件構成で切り分け
 
   --- 従来 Chrome / IBus 連携パターン (p1〜p8) ---
   sudo cleangate-ime-test p1..p8    Chrome フラグ / IBus 経路パターン適用
@@ -413,6 +414,7 @@ normalize_shell_mode() {
     s2|shell-unlock-is) echo "s2" ;;
     s3|shell-dual-sources) echo "s3" ;;
     s4|shell-no-kiosk-flag) echo "s4" ;;
+    s5|shell-hardened-unlock) echo "s5" ;;
     *) return 1 ;;
   esac
 }
@@ -458,7 +460,7 @@ render_shell_test_session_script() {
   local smode="$1"
   local chrome_window_flag="--kiosk"
   local sources_val="[('ibus', 'mozc-jp')]"
-  if [ "$smode" = "s3" ]; then
+  if [ "$smode" = "s3" ] || [ "$smode" = "s5" ]; then
     sources_val="[('ibus', 'mozc-jp'), ('xkb', 'jp')]"
   fi
   if [ "$smode" = "s4" ]; then
@@ -586,17 +588,19 @@ sync_kiosk_user_input_sources() {
   if ! command -v dbus-run-session >/dev/null 2>&1 || ! command -v gsettings >/dev/null 2>&1; then
     return 0
   fi
-  sudo -H -u "$KIOSK_USER" env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
+  sudo -H -u "$KIOSK_USER" env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR -u DCONF_PROFILE \
     dbus-run-session -- gsettings set org.gnome.desktop.input-sources sources "$target_sources" >/dev/null 2>&1 || true
-  sudo -H -u "$KIOSK_USER" env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
+  sudo -H -u "$KIOSK_USER" env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR -u DCONF_PROFILE \
     dbus-run-session -- gsettings set org.gnome.desktop.input-sources mru-sources "$target_sources" >/dev/null 2>&1 || true
+  sudo -H -u "$KIOSK_USER" env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR -u DCONF_PROFILE \
+    dbus-run-session -- gsettings reset org.gnome.desktop.input-sources current >/dev/null 2>&1 || true
 }
 
 cmd_apply_shell() {
   require_root
   local smode
   if ! smode="$(normalize_shell_mode "${1:-}")"; then
-    echo "[ERROR] 不明なパターンです: ${1:-}（s1〜s4 のいずれかを指定してください）" >&2
+    echo "[ERROR] 不明なパターンです: ${1:-}（s1〜s5 のいずれかを指定してください）" >&2
     exit 1
   fi
   if [ ! -f "$SESSION_SCRIPT" ] || [ ! -f "$KIOSK_MODE_FILE" ]; then
@@ -606,13 +610,20 @@ cmd_apply_shell() {
 
   backup_originals_once
 
-  # 1) モード JSON を最小化構成（parentMode="user", components/panel は親継承）へ適用
-  local tmp_mode
-  tmp_mode="$(mktemp)"
-  TMP_AUX_FILES+=("$tmp_mode")
-  render_shell_test_mode_json > "$tmp_mode"
-  python3 -m json.tool "$tmp_mode" >/dev/null
-  install -o root -g root -m 0644 "$tmp_mode" "$KIOSK_MODE_FILE"
+  # 1) モード JSON の適用（s5: 堅牢原本維持 / s1〜s4: 最小化構成で親継承切り分け）
+  if [ "$smode" = "s5" ]; then
+    if [ -f "$BACKUP_MODE_FILE" ]; then
+      python3 -m json.tool "$BACKUP_MODE_FILE" >/dev/null
+      install -o root -g root -m 0644 "$BACKUP_MODE_FILE" "$KIOSK_MODE_FILE"
+    fi
+  else
+    local tmp_mode
+    tmp_mode="$(mktemp)"
+    TMP_AUX_FILES+=("$tmp_mode")
+    render_shell_test_mode_json > "$tmp_mode"
+    python3 -m json.tool "$tmp_mode" >/dev/null
+    install -o root -g root -m 0644 "$tmp_mode" "$KIOSK_MODE_FILE"
+  fi
 
   # 2) dconf の input-sources ロック制御（s1: 原本保持 / s2〜s4: input-sources のみロック解除）
   if [ -f "$BACKUP_DCONF_CONF" ] && [ -f "$BACKUP_DCONF_LOCKS" ]; then
@@ -644,7 +655,7 @@ PYEOF
     command -v dconf >/dev/null 2>&1 && dconf update
   fi
 
-  # 3) session.sh を s1〜s4 用へ適用
+  # 3) session.sh を s1〜s5 用へ適用
   TMP_SESSION="$(mktemp)"
   render_shell_test_session_script "$smode" > "$TMP_SESSION"
   bash -n "$TMP_SESSION"
@@ -653,7 +664,7 @@ PYEOF
   TMP_SESSION=""
 
   # ユーザー dconf 側もテスト間汚染を防ぐため対象モードの input-sources へ整合
-  if [ "$smode" = "s3" ]; then
+  if [ "$smode" = "s3" ] || [ "$smode" = "s5" ]; then
     sync_kiosk_user_input_sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]"
   else
     sync_kiosk_user_input_sources "[('ibus', 'mozc-jp')]"
@@ -715,7 +726,7 @@ cmd_restore() {
     install -o root -g root -m 0644 "$BACKUP_DCONF_LOCKS" "$KIOSK_DCONF_LOCKS"
     command -v dconf >/dev/null 2>&1 && dconf update
   fi
-  sync_kiosk_user_input_sources "[('ibus', 'mozc-jp')]"
+  sync_kiosk_user_input_sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]"
   echo "[完了] session.sh / cleangate-kiosk.json / dconf をテスト前原本から復元しました。"
 }
 
@@ -845,7 +856,7 @@ SUBCMD="${1:-}"
 shift || true
 
 case "$SUBCMD" in
-  s1|s2|s3|s4|shell-base-mode|shell-unlock-is|shell-dual-sources|shell-no-kiosk-flag)
+  s1|s2|s3|s4|s5|shell-base-mode|shell-unlock-is|shell-dual-sources|shell-no-kiosk-flag|shell-hardened-unlock)
     cmd_apply_shell "$SUBCMD"
     ;;
   p1|p2|p3|p4|p5|p6|p7|p8|x11-ibus-addr|wayland-gtk3-ibus|wayland-gtk3-noflag|x11-gtk3-xim|x11-xrefresh-sync|x11-xim-sync|x11-xim-only|wayland-gtk3-v3)
@@ -863,7 +874,7 @@ case "$SUBCMD" in
     elif mode="$(normalize_mode "${1:-}" 2>/dev/null)"; then
       render_session_script "$mode"
     else
-      echo "[ERROR] render には p1〜p8 または s1〜s4 を指定してください。" >&2
+      echo "[ERROR] render には p1〜p8 または s1〜s5 を指定してください。" >&2
       exit 1
     fi
     ;;

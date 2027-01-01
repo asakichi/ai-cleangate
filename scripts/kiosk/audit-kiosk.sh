@@ -292,12 +292,14 @@ fi
 
 if [ -f /etc/dconf/profile/cleangate-kiosk ] && \
    [ -f /etc/dconf/db/cleangate-kiosk ] && \
+   [ -f /etc/dconf/db/cleangate-kiosk.d/10-cleangate-kiosk-lockdown ] && \
+   grep -qF "sources=[('ibus', 'mozc-jp'), ('xkb', 'jp')]" /etc/dconf/db/cleangate-kiosk.d/10-cleangate-kiosk-lockdown && \
    [ -f /etc/dconf/db/cleangate-kiosk.d/locks/10-cleangate-kiosk-lockdown ] && \
    [ -f /etc/systemd/user-environment-generators/90-cleangate-kiosk-dconf.sh ] && \
    [ "$(stat -c '%U:%G %a' /etc/systemd/user-environment-generators/90-cleangate-kiosk-dconf.sh)" = "root:root 755" ]; then
-  record_result PASS "L3:Wayland" "cleangate 専用 dconf ロックダウン" "profile + コンパイル済 DB + locks + user-environment-generator (root:root 755) 配置済"
+  record_result PASS "L3:Wayland" "cleangate 専用 dconf ロックダウン" "profile + コンパイル済 DB + locks + 2件input-sources + user-environment-generator (root:root 755) 配置済"
 else
-  record_result FAIL "L3:Wayland" "cleangate 専用 dconf ロックダウン" "専用 dconf プロファイル・コンパイル済 DB・ロック・環境注入スクリプト未配置"
+  record_result FAIL "L3:Wayland" "cleangate 専用 dconf ロックダウン" "専用 dconf プロファイル・コンパイル済 DB・ロック・2件input-sources・環境注入スクリプト不適合"
 fi
 
 if [ -r /etc/gdm3/custom.conf ] && grep -q '^AutomaticLoginEnable=true$' /etc/gdm3/custom.conf && grep -q '^AutomaticLogin=cleangate$' /etc/gdm3/custom.conf; then

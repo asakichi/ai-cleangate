@@ -371,19 +371,19 @@ RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PROFILE_DIR="${RUNTIME_DIR}/cleangate-chrome-profile"
 RUNTIME_LOG="$HOME/.cache/cleangate-ime-runtime.log"
 
-# 1. 日本語入力ソース (IBus / Mozc) を ('ibus', 'mozc-jp') 単独 1 件へ整合（非破壊）
+# 1. 日本語入力ソース (IBus / Mozc) を [('ibus', 'mozc-jp'), ('xkb', 'jp')]（mozc-jp 先頭の 2 件構成）へ整合（非破壊）
 #    - GNOME Shell 50 本体が自前で正規の ibus-daemon を起動・制御するため、
 #      session.sh 側で ibus-daemon を手動起動・置換 (-r) してはいけない。
-#    - ('xkb', 'jp') を混在させると Super+Space なしでは半角/全角が効かなくなるため
-#      JIS 配列と直接入力/ひらがな切替を内包する ('ibus', 'mozc-jp') 単独に固定する。
+#    - 評価機実機 A/B テスト（s2 単独 1 件=NG / s3 2 件構成=OK）により、GNOME Shell 50 Wayland + Mozc では
+#      ('xkb', 'jp') 併置が必須であることを確認済み。mozc-jp を先頭に配置し起動直後から半角/全角切替を有効化する。
 if command -v gsettings >/dev/null 2>&1; then
   current_sources="$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
-  if [ "$current_sources" != "[('ibus', 'mozc-jp')]" ]; then
-    gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp')]" >/dev/null 2>&1 || true
+  if [ "$current_sources" != "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" ]; then
+    gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" >/dev/null 2>&1 || true
   fi
   current_mru="$(gsettings get org.gnome.desktop.input-sources mru-sources 2>/dev/null || true)"
-  if [ "$current_mru" != "[('ibus', 'mozc-jp')]" ]; then
-    gsettings set org.gnome.desktop.input-sources mru-sources "[('ibus', 'mozc-jp')]" >/dev/null 2>&1 || true
+  if [ "$current_mru" != "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" ]; then
+    gsettings set org.gnome.desktop.input-sources mru-sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" >/dev/null 2>&1 || true
   fi
   current_pw="$(gsettings get org.gnome.desktop.input-sources per-window 2>/dev/null || true)"
   if [ "$current_pw" != "false" ]; then
@@ -494,6 +494,13 @@ EOF
   install -o root -g root -m 0644 "$tmp_app" "$KIOSK_APP_UNIT"
   install -o root -g root -m 0755 "$tmp_gen" "$DCONF_ENV_GEN"
   install -o root -g root -m 0755 "$tmp_sh" "$SESSION_SCRIPT"
+
+  # 旧バージョンの IME テスト原本バックアップが残っていると restore 時に先祖返りするためクリアする
+  rm -f \
+    "$BACKUP_DIR/session.sh.ime-test.orig" \
+    "$BACKUP_DIR/cleangate-kiosk.json.ime-test.orig" \
+    "$BACKUP_DIR/10-cleangate-kiosk-lockdown.ime-test.orig" \
+    "$BACKUP_DIR/10-cleangate-kiosk-lockdown.locks.ime-test.orig"
 }
 
 restrict_panel_helper_tools() {
@@ -653,7 +660,7 @@ toggle-tiled-left=@as []
 toggle-tiled-right=@as []
 
 [org/gnome/desktop/input-sources]
-sources=[('ibus', 'mozc-jp')]
+sources=[('ibus', 'mozc-jp'), ('xkb', 'jp')]
 per-window=false
 EOF
 
@@ -835,25 +842,26 @@ EOF
 }
 
 configure_kiosk_input_sources() {
-  # 初回起動 1 秒目から Super+Space なしで半角/全角による日本語切替が効くよう
-  # ('ibus', 'mozc-jp') 単独 1 件に事前整合する
+  # 初回起動 1 秒目から GNOME Shell 50 Wayland + Mozc の日本語入力が確実に動作するよう
+  # 実機検証済みの 2 件構成 [('ibus', 'mozc-jp'), ('xkb', 'jp')]（mozc-jp 先頭）へ事前整合する
   if ! command -v dbus-run-session >/dev/null 2>&1 || ! command -v gsettings >/dev/null 2>&1; then
     return 0
   fi
-  sudo -H -u "$KIOSK_USER" env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
+  sudo -H -u "$KIOSK_USER" env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR -u DCONF_PROFILE \
     dbus-run-session -- bash -s <<'EOS' >/dev/null 2>&1 || true
 cur_src="$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
-if [ "$cur_src" != "[('ibus', 'mozc-jp')]" ]; then
-  gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp')]"
+if [ "$cur_src" != "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" ]; then
+  gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]"
 fi
 cur_mru="$(gsettings get org.gnome.desktop.input-sources mru-sources 2>/dev/null || true)"
-if [ "$cur_mru" != "[('ibus', 'mozc-jp')]" ]; then
-  gsettings set org.gnome.desktop.input-sources mru-sources "[('ibus', 'mozc-jp')]"
+if [ "$cur_mru" != "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" ]; then
+  gsettings set org.gnome.desktop.input-sources mru-sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]"
 fi
 cur_pw="$(gsettings get org.gnome.desktop.input-sources per-window 2>/dev/null || true)"
 if [ "$cur_pw" != "false" ]; then
   gsettings set org.gnome.desktop.input-sources per-window false
 fi
+gsettings reset org.gnome.desktop.input-sources current 2>/dev/null || true
 EOS
 }
 
