@@ -325,6 +325,19 @@ if [ "$KIOSK_MODE" -eq 1 ] && systemctl list-unit-files cleangate-app.service --
   if [ -f "$APP_DIR/scripts/cleangate-airgap.sh" ] && [ -f /usr/local/sbin/cleangate-airgap ]; then
     install -o root -g root -m 0755 "$APP_DIR/scripts/cleangate-airgap.sh" /usr/local/sbin/cleangate-airgap
   fi
+  if [ -f "$APP_DIR/scripts/kiosk/setup-chrome-policy.sh" ] && [ -f /etc/opt/chrome/policies/managed/cleangate-kiosk.json ]; then
+    bash "$APP_DIR/scripts/kiosk/setup-chrome-policy.sh" enable >/dev/null 2>&1 || true
+  fi
+  if [ -f "$APP_DIR/scripts/kiosk/setup-gnome-kiosk.sh" ] && [ -f /usr/local/libexec/cleangate-kiosk/session.sh ]; then
+    if [ -f /etc/gdm3/custom.conf ] && grep -Eq '^\s*AutomaticLoginEnable\s*=\s*true\b' /etc/gdm3/custom.conf; then
+      bash "$APP_DIR/scripts/kiosk/setup-gnome-kiosk.sh" enable >/dev/null 2>&1 || true
+    else
+      bash "$APP_DIR/scripts/kiosk/setup-gnome-kiosk.sh" enable --defer-autologin >/dev/null 2>&1 || true
+    fi
+  fi
+  if [ -f "$APP_DIR/scripts/kiosk/setup-usb-automount.sh" ] && [ -f /usr/local/sbin/cleangate-usb-mount ]; then
+    bash "$APP_DIR/scripts/kiosk/setup-usb-automount.sh" enable >/dev/null 2>&1 || true
+  fi
 else
   pkill -f "streamlit run.*app\.py" 2>/dev/null || true
 fi

@@ -21,7 +21,14 @@ from src.pipeline import (
     finalize_and_export_to_usb,
     list_error_files,
 )
-from src.priv_helper import execute_power_action, execute_usb_eject, is_privd_available
+from src.priv_helper import (
+    BootkeyStatus,
+    execute_power_action,
+    execute_usb_eject,
+    format_bootkey_display_label,
+    is_privd_available,
+    request_bootkey_status,
+)
 from src.ui.detail_dialog import render_detail_pane
 from src.ui.helpers import (
     USB_ALL_FOLDERS_KEY,
@@ -41,7 +48,13 @@ from src.ui.helpers import (
     sort_items,
     summarize_pending_counts,
 )
-from src.ui.session import close_help_dialog, dialog_kwargs, logout_and_lock, persist_active_detail_draft
+from src.ui.session import (
+    close_bootkey_reminder_dialog,
+    close_help_dialog,
+    dialog_kwargs,
+    logout_and_lock,
+    persist_active_detail_draft,
+)
 from src.ui_components import (
     render_clock_reminder_banner,
     render_complete_card,
@@ -88,6 +101,57 @@ def show_help_dialog() -> None:
 
 def _close_power_confirm_dialog() -> None:
     st.session_state["power_confirm_mode"] = None
+
+
+@st.dialog("🔑 起動鍵 USB を抜いて保管してください", **dialog_kwargs(close_bootkey_reminder_dialog))
+def show_bootkey_reminder_dialog(bootkey_status: BootkeyStatus) -> None:
+    """アプリ起動時に正鍵・予備合鍵 USB が挿入されたままの場合に抜去保管を促すモーダル."""
+    label = format_bootkey_display_label(bootkey_status)
+    st.warning(f"{label} がパソコンに挿さったままになっています。")
+    st.markdown(
+        "端末の起動が完了したため、**そのまま引き抜いて安全な場所（金庫など）へ保管してください。**"
+    )
+    st.caption(
+        "※起動鍵 USB はシステムにマウントされない専用仕様のため、安全な取り外し操作なしでそのまま抜いて問題ありません。"
+    )
+    if st.session_state.get("bootkey_still_inserted_warn"):
+        st.error("まだ起動鍵 USB が挿さったままです。パソコンから抜いてからもう一度押してください。")
+
+    with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+        if st.button("✅ 抜いたことを確認", type="primary", key="bootkey_dialog_recheck_btn"):
+            latest = request_bootkey_status()
+            if not latest.inserted:
+                st.session_state["bootkey_still_inserted_warn"] = False
+                st.session_state["bootkey_reminder_dismissed"] = True
+                st.session_state["bootkey_removed_flash"] = True
+            else:
+                st.session_state["bootkey_still_inserted_warn"] = True
+            st.rerun()
+        if st.button("あとで抜く（閉じる）", key="bootkey_dialog_dismiss_btn"):
+            st.session_state["bootkey_still_inserted_warn"] = False
+            st.session_state["bootkey_reminder_dismissed"] = True
+            st.rerun()
+
+
+def render_bootkey_reminder_bar(bootkey_status: BootkeyStatus) -> None:
+    """起動鍵 USB 抜去ポップアップを閉じた後も挿入継続中であれば上部に常時リマインドを表示する."""
+    label = format_bootkey_display_label(bootkey_status)
+    rem_l, rem_r = st.columns([6.2, 2.0], vertical_alignment="center")
+    with rem_l:
+        st.warning(
+            f"🔑 {label} が挿さったままです。起動完了後はそのまま抜いて安全な場所へ保管してください。"
+        )
+    with rem_r:
+        if st.button("✅ 抜いたことを確認", key="bootkey_bar_recheck_btn"):
+            latest = request_bootkey_status()
+            if not latest.inserted:
+                st.session_state["bootkey_still_inserted_warn"] = False
+                st.session_state["bootkey_removed_flash"] = True
+            else:
+                st.session_state["bootkey_still_inserted_warn"] = True
+            st.rerun()
+    if st.session_state.get("bootkey_still_inserted_warn"):
+        st.caption("⚠️ まだ起動鍵 USB が接続されています。抜いてから再度確認してください。")
 
 
 @st.dialog("⏻ 電源操作の確認", **dialog_kwargs(_close_power_confirm_dialog))
@@ -443,8 +507,8 @@ def render_top_bar(
     current_user: AuthUser | None,
     logger: AuditLogger,
     auth_store: AuthStore | None = None,
-) -> None:
-    """極薄トップバー（1段目: ブランド＋通信状態 / 2段目: ログインユーザー＋アカウント切替・設定・ヘルプ）を描画する."""
+) -> bool:
+    """極薄トップバー（1段目: ブランド＋通信状態 / 2段目: ログインユーザー＋アカウント切替・設定・ヘルプ）を描画し、電源モーダルを開いたか返す."""
     st.markdown(render_minimal_brand(is_isolated=net_status.is_isolated), unsafe_allow_html=True)
 
     if current_user is not None:
@@ -540,6 +604,8 @@ def render_top_bar(
 
     if st.session_state.get("power_confirm_mode") in ("poweroff", "reboot"):
         _show_power_confirm_dialog(logger, current_user)
+        return True
+    return False
 
 
 def render_clock_blocked_screen(current_user: AuthUser) -> None:

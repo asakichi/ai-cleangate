@@ -1,7 +1,7 @@
 """AI CleanGate ローカル特権ヘルパー（cleangate-privd）クライアント連携モジュール.
 
 キオスク構成（cleangate-app.service: NoNewPrivileges=yes）から Unix ソケット経由で
-許可された 4 操作（set_time / eject_usb / power / enter_maintenance）のみを呼び出し、
+許可された 5 操作（set_time / eject_usb / power / enter_maintenance / check_bootkey_status）のみを呼び出し、
 監査ログおよび管理者 PIN 再認証と統合する。
 """
 
@@ -31,6 +31,28 @@ class PrivResponse:
     ok: bool
     message: str
     detail: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class BootkeyStatus:
+    """起動鍵 USB（正鍵・予備合鍵）の現在接続状態."""
+
+    inserted: bool
+    role: str = ""
+    memo: str = ""
+    available: bool = False
+
+
+def format_bootkey_display_label(status: BootkeyStatus) -> str:
+    """起動鍵 USB の種別と管理メモを平易な表示名へ整形する."""
+    if status.role == "primary":
+        kind = "正鍵 USB"
+    elif status.role == "spare":
+        kind = "予備合鍵 USB"
+    else:
+        kind = "起動鍵 USB"
+    memo = status.memo.strip()
+    return f"{kind}（{memo}）" if memo else kind
 
 
 def resolve_privd_socket_path(socket_path: Path | None = None) -> Path:
@@ -159,6 +181,28 @@ def request_enter_maintenance(
     """cleangate-privd 経由で保守管理者ログイン画面へ切り替える."""
     req_fn = requester or (lambda p: send_priv_request(p, socket_path=socket_path))
     return req_fn({"action": "enter_maintenance"})
+
+
+def request_bootkey_status(
+    *,
+    socket_path: Path | None = None,
+    requester: Callable[[dict[str, Any]], PrivResponse] | None = None,
+    timeout: float = 2.0,
+) -> BootkeyStatus:
+    """cleangate-privd 経由で起動鍵 USB が挿入されたままかを確認する（非キオスク環境では安全に未挿入扱い）."""
+    if requester is None and not is_privd_available(socket_path=socket_path):
+        return BootkeyStatus(inserted=False, available=False)
+    req_fn = requester or (lambda p: send_priv_request(p, socket_path=socket_path, timeout=timeout))
+    resp = req_fn({"action": "check_bootkey_status"})
+    if not resp.ok:
+        return BootkeyStatus(inserted=False, available=False)
+    detail = resp.detail if isinstance(resp.detail, dict) else {}
+    return BootkeyStatus(
+        inserted=bool(detail.get("inserted", False)),
+        role=str(detail.get("role") or "").strip(),
+        memo=str(detail.get("memo") or "").strip(),
+        available=True,
+    )
 
 
 def _operator_fields(current_user: AuthUser | None) -> dict[str, str]:

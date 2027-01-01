@@ -196,12 +196,14 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert "ProtectHome=yes" not in privd_unit
     assert "PrivateTmp=yes" not in privd_unit
 
-    # setup-usb-automount.sh: /run/cleangate-usb が 0750 root:streamlit-svc かつ ext4 自動マウント廃止
+    # setup-usb-automount.sh: /run/cleangate-usb が 0750 root:streamlit-svc かつ ext4 自動マウント廃止、status は findmnt -R 非依存
     usb_sh = (KIOSK_DIR / "setup-usb-automount.sh").read_text(encoding="utf-8")
     assert "d ${MOUNT_BASE} 0750 root ${SVC_USER} -" in usb_sh
     assert "mount -t ext4" not in usb_sh
+    assert 'findmnt -R "$MOUNT_BASE"' not in usb_sh
+    assert "index($1, base) == 1" in usb_sh
 
-    # setup-gnome-kiosk.sh: GNOME 50 公式セッション + /etc/systemd/user drop-in + root session.sh + display-manager 再起動
+    # setup-gnome-kiosk.sh: GNOME 50 公式セッション + drop-in + Keyring抑止 + Wayland IME v3 + IBus/Mozc初期化
     gnome_sh = (KIOSK_DIR / "setup-gnome-kiosk.sh").read_text(encoding="utf-8")
     assert 'KIOSK_SESSION="gnome-kiosk-script-wayland"' in gnome_sh
     assert "/usr/local/libexec/cleangate-kiosk" in gnome_sh
@@ -210,6 +212,12 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert "gnome-kiosk -- " not in gnome_sh
     assert "systemctl restart display-manager.service" in gnome_sh
     assert "--app=" not in gnome_sh
+    assert "--password-store=basic" in gnome_sh
+    assert "--wayland-text-input-version=3" in gnome_sh
+    assert "ibus engine mozc-jp" in gnome_sh
+    assert "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" in gnome_sh
+    assert '[ "$(ibus engine 2>/dev/null || true)" = "mozc-jp" ]' in gnome_sh
+    assert "org.gnome.desktop.input-sources" in gnome_sh
     gnome_code_lines = [ln for ln in gnome_sh.splitlines() if not ln.lstrip().startswith("#")]
     assert not any("curl " in ln for ln in gnome_code_lines)
 
@@ -241,9 +249,49 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
                         f"Function local var ${lv} referenced in EXIT trap in {sh_path.name}"
                     )
 
-    # setup-chrome-policy.sh: グローバル TMP_POLICY による安全な EXIT trap 確認
+    # setup-chrome-policy.sh: グローバル TMP_POLICY による安全な EXIT trap ＆ Ctrl+T 詰まり防止ポリシー確認
     assert "TMP_POLICY=" in chrome_sh
     assert "cleanup_tmp_policy" in chrome_sh
+    assert '"NewTabPageLocation": "http://127.0.0.1:8501"' in chrome_sh
+    assert '"HomepageLocation": "http://127.0.0.1:8501"' in chrome_sh
+    assert '"HomepageIsNewTabPage": false' in chrome_sh
+
+    # 全シェルスクリプトの埋込 python3 ヒアドキュメント内で素の input() を呼んでいないことを静的検証（EOFError防止）
+    for sh_path in KIOSK_SHELL_SCRIPTS:
+        txt = sh_path.read_text(encoding="utf-8")
+        for m_py in re.finditer(r"python3\s+-[^\n]*<<'?(PYEOF|PY)'?\n(.*?)\n\1\b", txt, flags=re.DOTALL):
+            py_body = m_py.group(2)
+            assert not re.search(r"(?<![A-Za-z0-9_.])input\s*\(", py_body), (
+                f"Bare input() inside python3 heredoc causes EOFError in {sh_path.name}"
+            )
+
+    # cleangate-usbguard.sh: /dev/tty 単方向 2 本対話入力（r+ は seekable 例外になるため禁止）& 登録後アンマウント安全案内
+    usbg_cli_sh = (KIOSK_DIR / "cleangate-usbguard.sh").read_text(encoding="utf-8")
+    assert 'open("/dev/tty", "w"' in usbg_cli_sh
+    assert 'open("/dev/tty", "r"' in usbg_cli_sh
+    assert 'open("/dev/tty", "r+"' not in usbg_cli_sh
+    assert "sys.stdout.flush()" in usbg_cli_sh
+    assert "sudo umount /run/cleangate-usb/" in usbg_cli_sh
+
+    # cleangate-install.sh: キオスク更新時に Chrome ポリシー・session.sh（自動ログイン状態維持）・USB 自動マウントを同期
+    inst_sh = (PROJECT_ROOT / "cleangate-install.sh").read_text(encoding="utf-8")
+    assert 'setup-chrome-policy.sh" enable' in inst_sh
+    assert 'setup-gnome-kiosk.sh" enable --defer-autologin' in inst_sh
+    assert 'setup-usb-automount.sh" enable' in inst_sh
+
+    # app.py / workspace_views.py: 起動鍵 USB 抜去保管ポップアップと @st.dialog 排他制御・UI 規約遵守確認
+    app_py = (PROJECT_ROOT / "app.py").read_text(encoding="utf-8")
+    ws_py = (PROJECT_ROOT / "src" / "ui" / "workspace_views.py").read_text(encoding="utf-8")
+    assert "show_bootkey_reminder_dialog" in app_py
+    assert "power_dialog_opened = render_top_bar(" in app_py
+    assert "priority_dialog_open = power_dialog_opened or bootkey_dialog_open" in app_py
+    assert "def show_bootkey_reminder_dialog" in ws_py
+    assert "def render_bootkey_reminder_bar" in ws_py
+    bootkey_block = ws_py[ws_py.index("def show_bootkey_reminder_dialog") : ws_py.index("def _show_power_confirm_dialog")]
+    assert "use_container_width" not in bootkey_block
+    assert 'width="stretch"' not in bootkey_block
+    assert "エアギャップ" not in bootkey_block
+    assert "パスフレーズ" not in bootkey_block
 
     # setup-kiosk-all.sh / setup-gnome-kiosk.sh: Stage 1 自動ログイン保留 & Stage 2 掃除・自動復帰
     all_sh = (KIOSK_DIR / "setup-kiosk-all.sh").read_text(encoding="utf-8")

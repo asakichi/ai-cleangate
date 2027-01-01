@@ -242,7 +242,13 @@ cmd_status() {
   echo ""
   echo "--- $MOUNT_BASE 配下のマウント ---"
   if [ -d "$MOUNT_BASE" ]; then
-    findmnt -R "$MOUNT_BASE" 2>/dev/null || ls -la "$MOUNT_BASE"
+    local mounts_out=""
+    mounts_out="$(findmnt -rn -o TARGET,SOURCE,FSTYPE,OPTIONS 2>/dev/null | awk -v base="${MOUNT_BASE}/" 'index($1, base) == 1' || true)"
+    if [ -n "$mounts_out" ]; then
+      printf '%s\n' "$mounts_out"
+    else
+      echo "(マウント中の USB なし)"
+    fi
   else
     echo "($MOUNT_BASE 未作成)"
   fi

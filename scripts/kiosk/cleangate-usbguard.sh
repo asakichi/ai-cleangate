@@ -413,6 +413,28 @@ if not valid:
     print("[ERROR] 登録可能なデータ交換 USB（マスストレージ限定・固有シリアル付き・起動鍵 USB 以外）が見つかりません。", file=sys.stderr)
     sys.exit(1)
 
+def prompt_tty(prompt_text: str) -> str:
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        with (
+            open("/dev/tty", "w", encoding="utf-8", errors="replace") as tty_out,
+            open("/dev/tty", "r", encoding="utf-8", errors="replace") as tty_in,
+        ):
+            tty_out.write(prompt_text)
+            tty_out.flush()
+            line = tty_in.readline()
+            if not line:
+                raise EOFError("tty EOF")
+            return line.strip()
+    except (OSError, EOFError):
+        print(
+            "[ERROR] 対話端末 (/dev/tty) から入力を読み取れませんでした。"
+            "非対話環境では --non-interactive（必要に応じて --label も併用）を指定してください。",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
 chosen = None
 if len(valid) == 1 and non_interactive:
     chosen = valid[0]
@@ -424,7 +446,7 @@ else:
     if non_interactive:
         print("[ERROR] 複数台の USB が接続されているため --non-interactive では自動選択できません。", file=sys.stderr)
         sys.exit(1)
-    pick = input(f"登録する番号を入力してください (1-{len(valid)}): ").strip()
+    pick = prompt_tty(f"登録する番号を入力してください (1-{len(valid)}): ")
     if not pick.isdigit() or not (1 <= int(pick) <= len(valid)):
         print("[ERROR] 無効な番号です。", file=sys.stderr)
         sys.exit(1)
@@ -432,7 +454,7 @@ else:
 
 label = custom_label
 if not label and not non_interactive:
-    label = input(f"管理ラベルを入力してください（例: 総務部USB-1号 / 既定: {chosen['product']}）: ").strip()
+    label = prompt_tty(f"管理ラベルを入力してください（例: 総務部USB-1号 / 既定: {chosen['product']}）: ")
 if not label:
     label = chosen["product"] or chosen["vid_pid"]
 
@@ -463,6 +485,21 @@ PYEOF
 
   # 既存の internal_hids は台帳から自動継承されるため OEM 機の HID も安全に維持される
   apply_rules_file 0 0
+
+  # 登録直後の自動マウント反映を短時間待機し、安全運用ガイドを表示する
+  udevadm settle --timeout=5 2>/dev/null || true
+  sleep 1
+  local mounted_usb=""
+  mounted_usb="$(findmnt -rn -o TARGET 2>/dev/null | awk 'index($1, "/run/cleangate-usb/") == 1' || true)"
+  if [ -n "$mounted_usb" ]; then
+    echo ""
+    echo "[マウント確認] 承認済み USB はそのまま利用可能です（抜き差し不要）:"
+    printf '%s\n' "$mounted_usb" | sed 's/^/  - /'
+    echo "  ※物理的に取り外す場合は、必ず 'sudo umount /run/cleangate-usb/<名前>'（キオスク稼働中は画面の「USB を安全に取り外す」）を実行してから抜いてください。"
+  else
+    echo ""
+    echo "[案内] 現在 /run/cleangate-usb 配下にマウントされていません。USB が未マウント状態であることを確認したうえで抜き差ししてください。"
+  fi
 }
 
 cmd_revoke() {

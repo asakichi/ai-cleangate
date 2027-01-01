@@ -2,14 +2,14 @@
 """AI CleanGate ローカル特権ヘルパーデーモン (cleangate-privd).
 
 cleangate-app.service（User=streamlit-svc, NoNewPrivileges=yes）から
-Unix ドメインソケット経由で最小限の特権操作 4 種のみを安全に受理・実行する。
+Unix ドメインソケット経由で最小限の特権操作 5 種のみを安全に受理・実行する。
 
 セキュリティ不変条件:
 - Python 3 標準ライブラリのみ（外部依存なし）
 - 接続ごとに SO_PEERCRED で呼び出し元 UID == streamlit-svc をカーネル検証
 - 1 リクエスト最大 1024 バイト・改行終端 JSON・タイムアウト 5 秒
 - シェル展開（shell=True）禁止・固定コマンド配列のみ
-- 許可アクションは 4 種固定: set_time / eject_usb / power / enter_maintenance
+- 許可アクションは 5 種固定: set_time / eject_usb / power / enter_maintenance / check_bootkey_status
 """
 
 from __future__ import annotations
@@ -48,6 +48,10 @@ DEFAULT_USB_MOUNT_BASE = Path("/run/cleangate-usb")
 DEFAULT_CLOCK_HELPER = Path("/usr/local/sbin/cleangate-set-time")
 DEFAULT_MAINT_HELPER = Path("/usr/local/sbin/cleangate-enter-maintenance")
 DEFAULT_MOUNTS_FILE = Path("/proc/mounts")
+DEFAULT_BOOTKEY_LEDGER = Path("/etc/cleangate/bootkey-slots.json")
+DEFAULT_SYSFS_USB_DIR = Path("/sys/bus/usb/devices")
+DEFAULT_DISK_BY_LABEL_DIR = Path("/dev/disk/by-label")
+BOOTKEY_LABEL = "CG_BOOTKEY"
 
 MAX_REQUEST_BYTES = 1024
 SOCKET_TIMEOUT_SEC = 5.0
@@ -59,7 +63,9 @@ _DATETIME_RE = re.compile(
     r"([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$"
 )
 _OCTAL_ESC_RE = re.compile(r"\\([0-7]{3})")
-_ALLOWED_ACTIONS = frozenset({"set_time", "eject_usb", "power", "enter_maintenance"})
+_ALLOWED_ACTIONS = frozenset(
+    {"set_time", "eject_usb", "power", "enter_maintenance", "check_bootkey_status"}
+)
 
 
 def _audit_log(level: str, message: str) -> None:
@@ -164,6 +170,103 @@ def validate_usb_mount_path(
     return True, cand_resolved, device, ""
 
 
+def _sanitize_memo(raw: Any) -> str:
+    """起動鍵メモ文字列から制御文字を除去し安全な表示長へ整形する."""
+    text = str(raw or "")
+    cleaned = "".join(ch for ch in text if ord(ch) >= 32).strip()
+    return cleaned[:64]
+
+
+def detect_bootkey_presence(
+    *,
+    bootkey_ledger_path: Path = DEFAULT_BOOTKEY_LEDGER,
+    sysfs_usb_dir: Path = DEFAULT_SYSFS_USB_DIR,
+    disk_by_label_dir: Path = DEFAULT_DISK_BY_LABEL_DIR,
+    bootkey_label: str = BOOTKEY_LABEL,
+) -> dict[str, Any]:
+    """起動鍵 USB（正鍵・予備合鍵）が現在物理的に接続されているか読み取り専用で判定する.
+
+    USBGuard により起動鍵 USB が OS 起動後に block（ドライバ未バインド）された状態でも、
+    sysfs (/sys/bus/usb/devices/*/serial) と bootkey-slots.json の照合により確実に検知する。
+    シリアル番号やデバイスパス等の機器固有情報は応答へ含めない。
+    """
+    active_slots: list[dict[str, str]] = []
+    if bootkey_ledger_path.is_file():
+        try:
+            loaded = json.loads(bootkey_ledger_path.read_text(encoding="utf-8"))
+            slots_obj = loaded.get("slots") if isinstance(loaded, dict) else None
+            if isinstance(slots_obj, dict):
+                for entry in slots_obj.values():
+                    if not isinstance(entry, dict):
+                        continue
+                    if str(entry.get("status") or "").strip().lower() != "active":
+                        continue
+                    serial = str(entry.get("usb_serial") or entry.get("serial") or "").strip()
+                    role = str(entry.get("role") or "unknown").strip().lower()
+                    if role not in {"primary", "spare"}:
+                        role = "unknown"
+                    memo = _sanitize_memo(entry.get("memo"))
+                    active_slots.append({"serial": serial, "role": role, "memo": memo})
+        except (OSError, ValueError):
+            pass
+
+    connected_serials: set[str] = set()
+    if sysfs_usb_dir.is_dir():
+        try:
+            for dev_dir in sysfs_usb_dir.iterdir():
+                if ":" in dev_dir.name:
+                    continue
+                serial_file = dev_dir / "serial"
+                if not serial_file.is_file():
+                    continue
+                try:
+                    ser = serial_file.read_text(encoding="utf-8", errors="ignore").strip()
+                except OSError:
+                    continue
+                if ser:
+                    connected_serials.add(ser)
+        except OSError:
+            pass
+
+    matched = [s for s in active_slots if s["serial"] and s["serial"] in connected_serials]
+    if matched:
+        matched.sort(key=lambda s: (0 if s["role"] == "primary" else (1 if s["role"] == "spare" else 2)))
+        top = matched[0]
+        return {
+            "inserted": True,
+            "role": top["role"],
+            "memo": top["memo"],
+            "matched_count": len(matched),
+        }
+
+    # フォールバック: 台帳未配置・シリアル空の環境でも /dev/disk/by-label/CG_BOOTKEY 存在時は検知
+    label_dev = disk_by_label_dir / bootkey_label
+    try:
+        label_exists = label_dev.exists()
+    except OSError:
+        label_exists = False
+    if label_exists:
+        if len(active_slots) == 1 and not active_slots[0]["serial"]:
+            role = active_slots[0]["role"]
+            memo = active_slots[0]["memo"]
+        else:
+            role = "unknown"
+            memo = ""
+        return {
+            "inserted": True,
+            "role": role,
+            "memo": memo,
+            "matched_count": 1,
+        }
+
+    return {
+        "inserted": False,
+        "role": "",
+        "memo": "",
+        "matched_count": 0,
+    }
+
+
 @dataclass(frozen=True)
 class CommandResult:
     """外部コマンド実行結果."""
@@ -205,7 +308,7 @@ class DispatchOutcome:
 
 
 class PrivilegedDispatcher:
-    """許可された 4 操作（set_time / eject_usb / power / enter_maintenance）を検証・実行する."""
+    """許可された 5 操作（set_time / eject_usb / power / enter_maintenance / check_bootkey_status）を検証・実行する."""
 
     def __init__(
         self,
@@ -214,6 +317,9 @@ class PrivilegedDispatcher:
         clock_helper_path: Path = DEFAULT_CLOCK_HELPER,
         maintenance_helper_path: Path = DEFAULT_MAINT_HELPER,
         mounts_file: Path = DEFAULT_MOUNTS_FILE,
+        bootkey_ledger_path: Path = DEFAULT_BOOTKEY_LEDGER,
+        sysfs_usb_dir: Path = DEFAULT_SYSFS_USB_DIR,
+        disk_by_label_dir: Path = DEFAULT_DISK_BY_LABEL_DIR,
         runner: CommandRunner = default_command_runner,
         deferred_delay_sec: float = DEFERRED_EXEC_DELAY_SEC,
     ) -> None:
@@ -221,6 +327,9 @@ class PrivilegedDispatcher:
         self.clock_helper_path = Path(clock_helper_path)
         self.maintenance_helper_path = Path(maintenance_helper_path)
         self.mounts_file = Path(mounts_file)
+        self.bootkey_ledger_path = Path(bootkey_ledger_path)
+        self.sysfs_usb_dir = Path(sysfs_usb_dir)
+        self.disk_by_label_dir = Path(disk_by_label_dir)
         self.runner = runner
         self.deferred_delay_sec = max(0.0, float(deferred_delay_sec))
 
@@ -250,7 +359,18 @@ class PrivilegedDispatcher:
             return self._handle_eject_usb(payload, peer_uid=peer_uid, peer_pid=peer_pid)
         if action == "power":
             return self._handle_power(payload, peer_uid=peer_uid, peer_pid=peer_pid)
+        if action == "check_bootkey_status":
+            return self._handle_check_bootkey_status()
         return self._handle_enter_maintenance(peer_uid=peer_uid, peer_pid=peer_pid)
+
+    def _handle_check_bootkey_status(self) -> DispatchOutcome:
+        detail = detect_bootkey_presence(
+            bootkey_ledger_path=self.bootkey_ledger_path,
+            sysfs_usb_dir=self.sysfs_usb_dir,
+            disk_by_label_dir=self.disk_by_label_dir,
+        )
+        msg = "起動鍵 USB が挿入されています。" if detail["inserted"] else "起動鍵 USB は挿入されていません。"
+        return DispatchOutcome({"ok": True, "message": msg, "detail": detail})
 
     def _handle_set_time(
         self,

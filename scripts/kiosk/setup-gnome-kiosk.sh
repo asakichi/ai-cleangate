@@ -208,9 +208,29 @@ HEALTH_URL="http://127.0.0.1:8501/_stcore/health"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PROFILE_DIR="${RUNTIME_DIR}/cleangate-chrome-profile"
 
-# 1. 日本語入力 (IBus / Mozc) を起動
+# 1. 日本語入力 (IBus / Mozc) を初期化・起動
+#    GNOME Kiosk は sources の先頭 (index 0) を既定入力ソースとするため ('ibus', 'mozc-jp') を先頭配置する
+if command -v gsettings >/dev/null 2>&1; then
+  current_sources="$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
+  if [[ "$current_sources" != "[('ibus', 'mozc-jp'"* ]]; then
+    gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" >/dev/null 2>&1 || true
+  fi
+  gsettings set org.gnome.desktop.input-sources per-window false >/dev/null 2>&1 || true
+fi
 if command -v ibus-daemon >/dev/null 2>&1; then
   ibus-daemon -drx >/dev/null 2>&1 || true
+  if command -v ibus >/dev/null 2>&1; then
+    sleep 0.3
+    for _i in $(seq 1 25); do
+      if ibus list-engine 2>/dev/null | grep -qE '(^|[[:space:]])mozc-jp([[:space:]]|$)'; then
+        ibus engine mozc-jp >/dev/null 2>&1 || true
+        if [ "$(ibus engine 2>/dev/null || true)" = "mozc-jp" ]; then
+          break
+        fi
+      fi
+      sleep 0.2
+    done
+  fi
 fi
 
 # 2. Streamlit バックエンド (cleangate-app.service) の起動完了を待機（Python 3 標準ライブラリ使用・最大 45 秒）
@@ -244,16 +264,20 @@ while true; do
   chmod 0700 "$PROFILE_DIR"
 
   # --kiosk と URL 直接指定に統一（--app 併用による二重ウィンドウ抑止）
+  # --password-store=basic で自動ログイン時の Unlock Login Keyring ダイアログを抑止
+  # --wayland-text-input-version=3 で GNOME 50 (Mutter) の Wayland IME (IBus/Mozc) に適合
   google-chrome-stable \
     --kiosk \
     --no-first-run \
     --no-default-browser-check \
+    --password-store=basic \
     --disable-session-crashed-bubble \
     --disable-infobars \
     --disable-translate \
     --disable-features=TranslateUI \
     --ozone-platform=wayland \
     --enable-wayland-ime \
+    --wayland-text-input-version=3 \
     --user-data-dir="$PROFILE_DIR" \
     "$URL" \
     >/dev/null 2>&1 || true

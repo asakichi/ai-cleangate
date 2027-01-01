@@ -81,6 +81,9 @@ render_chrome_policy_json() {
   "RestoreOnStartupURLs": [
     "http://127.0.0.1:8501"
   ],
+  "HomepageLocation": "http://127.0.0.1:8501",
+  "HomepageIsNewTabPage": false,
+  "NewTabPageLocation": "http://127.0.0.1:8501",
   "URLBlocklist": [
     "*",
     "chrome://*",

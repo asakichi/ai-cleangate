@@ -15,10 +15,13 @@ from src.clock_guard import ClockGuard, _default_helper_executor, is_clock_helpe
 from src.common import now_jst
 from src.config import find_usb_mounts
 from src.priv_helper import (
+    BootkeyStatus,
     PrivResponse,
     execute_enter_maintenance,
     execute_power_action,
     execute_usb_eject,
+    format_bootkey_display_label,
+    request_bootkey_status,
 )
 from src.ui.helpers import AUDIT_ACTION_LABELS, format_audit_action_label
 
@@ -273,3 +276,118 @@ def test_clock_guard_prefers_privd_over_sudo_when_available(
     assert ok is True
     assert out == "privd:2027-01-01 12:00:00"
     assert called == ["2027-01-01 12:00:00"]
+
+
+def test_privd_check_bootkey_status_and_client_helper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """check_bootkey_status が USBGuard block 下の sysfs シリアル照合・primary優先・revoked除外・シリアル非露出を満たすこと."""
+    privd = _load_privd_module()
+    ledger = tmp_path / "bootkey-slots.json"
+    sysfs = tmp_path / "sysfs_usb"
+    by_label = tmp_path / "by-label"
+    sysfs.mkdir()
+    by_label.mkdir()
+
+    ledger.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "slots": {
+                    "1": {
+                        "role": "primary",
+                        "status": "active",
+                        "memo": "正鍵USB-1号\n制御文字テスト",
+                        "usb_serial": "SER-PRIMARY-001",
+                    },
+                    "2": {
+                        "role": "spare",
+                        "status": "active",
+                        "memo": "予備鍵USB-2号",
+                        "usb_serial": "SER-SPARE-002",
+                    },
+                    "3": {
+                        "role": "spare",
+                        "status": "revoked",
+                        "memo": "紛失鍵",
+                        "usb_serial": "SER-REVOKED-003",
+                    },
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    dispatcher = privd.PrivilegedDispatcher(
+        bootkey_ledger_path=ledger,
+        sysfs_usb_dir=sysfs,
+        disk_by_label_dir=by_label,
+    )
+
+    # 1. 未接続時
+    r_none = dispatcher.handle_raw_request(json.dumps({"action": "check_bootkey_status"}).encode())
+    assert r_none.response["ok"] is True
+    assert r_none.response["detail"]["inserted"] is False
+
+    # 2. 失効済み (revoked) シリアルのみ接続時は未検知
+    (sysfs / "3-9").mkdir()
+    (sysfs / "3-9" / "serial").write_text("SER-REVOKED-003\n", encoding="utf-8")
+    r_rev = dispatcher.handle_raw_request(json.dumps({"action": "check_bootkey_status"}).encode())
+    assert r_rev.response["detail"]["inserted"] is False
+
+    # 3. 予備合鍵接続時
+    (sysfs / "3-2").mkdir()
+    (sysfs / "3-2" / "serial").write_text("SER-SPARE-002\n", encoding="utf-8")
+    r_spare = dispatcher.handle_raw_request(json.dumps({"action": "check_bootkey_status"}).encode())
+    assert r_spare.response["detail"]["inserted"] is True
+    assert r_spare.response["detail"]["role"] == "spare"
+    assert r_spare.response["detail"]["memo"] == "予備鍵USB-2号"
+    assert "SER-SPARE-002" not in json.dumps(r_spare.response, ensure_ascii=False)
+
+    # 4. 正鍵も同時接続時は primary 優先・改行等制御文字は除去・シリアル非露出
+    (sysfs / "3-1").mkdir()
+    (sysfs / "3-1" / "serial").write_text("SER-PRIMARY-001\n", encoding="utf-8")
+    r_pri = dispatcher.handle_raw_request(json.dumps({"action": "check_bootkey_status"}).encode())
+    assert r_pri.response["detail"]["inserted"] is True
+    assert r_pri.response["detail"]["role"] == "primary"
+    assert "\n" not in r_pri.response["detail"]["memo"]
+    assert "正鍵USB-1号" in r_pri.response["detail"]["memo"]
+    assert r_pri.response["detail"]["matched_count"] == 2
+    assert "SER-PRIMARY-001" not in json.dumps(r_pri.response, ensure_ascii=False)
+
+    # 5. sysfs 抜去後、フォールバックの /dev/disk/by-label/CG_BOOTKEY でのみ検知（未一致シリアルのメモを誤流用しない）
+    (sysfs / "3-1" / "serial").unlink()
+    (sysfs / "3-2" / "serial").unlink()
+    (by_label / "CG_BOOTKEY").write_text("mock", encoding="utf-8")
+    r_fb = dispatcher.handle_raw_request(json.dumps({"action": "check_bootkey_status"}).encode())
+    assert r_fb.response["detail"]["inserted"] is True
+    assert r_fb.response["detail"]["role"] == "unknown"
+    assert r_fb.response["detail"]["memo"] == ""
+
+    # 単一 active スロットでシリアル記載あり・sysfs 未一致の場合も誤流用しないこと
+    ledger_single = tmp_path / "single-bootkey.json"
+    ledger_single.write_text(
+        json.dumps({"slots": {"1": {"role": "primary", "status": "active", "memo": "正鍵A", "usb_serial": "SER-OTHER"}}}),
+        encoding="utf-8",
+    )
+    disp_single = privd.PrivilegedDispatcher(
+        bootkey_ledger_path=ledger_single,
+        sysfs_usb_dir=sysfs,
+        disk_by_label_dir=by_label,
+    )
+    r_fb_single = disp_single.handle_raw_request(json.dumps({"action": "check_bootkey_status"}).encode())
+    assert r_fb_single.response["detail"]["inserted"] is True
+    assert r_fb_single.response["detail"]["role"] == "unknown"
+    assert r_fb_single.response["detail"]["memo"] == ""
+
+    # 6. クライアント request_bootkey_status & 表示ラベル整形 & 非キオスク安全フォールバック
+    st_pri = request_bootkey_status(
+        requester=lambda p: PrivResponse(ok=True, message="ok", detail=r_pri.response["detail"])
+    )
+    assert st_pri.inserted is True and st_pri.available is True
+    assert format_bootkey_display_label(st_pri).startswith("正鍵 USB（正鍵USB-1号")
+    assert format_bootkey_display_label(BootkeyStatus(inserted=True, role="spare", memo="予備1")) == "予備合鍵 USB（予備1）"
+    assert format_bootkey_display_label(BootkeyStatus(inserted=True, role="unknown", memo="")) == "起動鍵 USB"
+
+    monkeypatch.setattr("src.priv_helper.is_privd_available", lambda socket_path=None: False)
+    st_off = request_bootkey_status()
+    assert st_off == BootkeyStatus(inserted=False, available=False)

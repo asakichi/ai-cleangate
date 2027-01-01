@@ -88,6 +88,9 @@ def init_session_defaults() -> None:
     st.session_state.setdefault("preselected_login_user_id", None)
     st.session_state.setdefault("confirm_discard_all", False)
     st.session_state.setdefault("download_clicked", False)
+    st.session_state.setdefault("bootkey_reminder_dismissed", False)
+    st.session_state.setdefault("bootkey_still_inserted_warn", False)
+    st.session_state.setdefault("bootkey_removed_flash", False)
 
 
 def persist_active_detail_draft() -> None:
@@ -279,6 +282,11 @@ def close_detail_dialog() -> None:
 
 def close_help_dialog() -> None:
     st.session_state["show_help"] = False
+
+
+def close_bootkey_reminder_dialog() -> None:
+    st.session_state["bootkey_reminder_dismissed"] = True
+    st.session_state["bootkey_still_inserted_warn"] = False
 
 
 def close_settings_dialog() -> None:

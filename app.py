@@ -11,6 +11,7 @@ from src.audit_log import ClockAnomalyError
 from src.common import JST
 from src.config import ensure_data_dirs, format_app_version
 from src.network_status import check_network_status
+from src.priv_helper import request_bootkey_status
 from src.pipeline import (
     find_other_pending_owner,
     list_pending_reviews,
@@ -35,12 +36,14 @@ from src.ui.session import (
 )
 from src.ui.settings_dialog import show_settings_dialog
 from src.ui.workspace_views import (
+    render_bootkey_reminder_bar,
     render_clock_blocked_screen,
     render_clock_reminder_bar,
     render_complete_screen,
     render_initial_screen,
     render_list_screen,
     render_top_bar,
+    show_bootkey_reminder_dialog,
     show_help_dialog,
 )
 from src.ui_components import MINIMAL_CSS, render_app_footer, render_clock_anomaly_banner, resolve_page_icon
@@ -74,8 +77,24 @@ def main() -> None:
     if locked:
         return
 
-    # 2. 極薄トップバー・外部通信警告・オフライン時刻異常自動検知
-    render_top_bar(net_status, current_user, logger, auth_store)
+    # 2. 極薄トップバー・外部通信警告・起動鍵 USB 抜去保管リマインド・オフライン時刻異常自動検知
+    power_dialog_opened = render_top_bar(net_status, current_user, logger, auth_store)
+
+    bootkey_status = request_bootkey_status()
+    if st.session_state.pop("bootkey_removed_flash", False):
+        st.success("✅ 起動鍵 USB の取り外しを確認しました。安全な場所へ保管してください。")
+    if not bootkey_status.inserted:
+        st.session_state["bootkey_still_inserted_warn"] = False
+        st.session_state["bootkey_reminder_dismissed"] = False
+
+    bootkey_dialog_open = bool(
+        bootkey_status.inserted and not st.session_state.get("bootkey_reminder_dismissed")
+    )
+    if bootkey_status.inserted and st.session_state.get("bootkey_reminder_dismissed"):
+        render_bootkey_reminder_bar(bootkey_status)
+    if not power_dialog_opened and bootkey_dialog_open:
+        show_bootkey_reminder_dialog(bootkey_status)
+    priority_dialog_open = power_dialog_opened or bootkey_dialog_open
 
     clock_status = clock_guard.evaluate(
         record_anomaly=True,
@@ -95,16 +114,15 @@ def main() -> None:
         )
 
     # 3. 初回セットアップ / 入口認証ゲート（時刻異常時も管理者ログイン・校正のため許可）
-    power_dialog_open = st.session_state.get("power_confirm_mode") in ("poweroff", "reboot")
     if not auth_store.has_any_active_admin():
         render_initial_setup_screen(auth_store, logger)
-        if not power_dialog_open and st.session_state.get("show_help"):
+        if not priority_dialog_open and st.session_state.get("show_help"):
             show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
     if current_user is None:
         render_login_screen(auth_store, logger)
-        if not power_dialog_open and st.session_state.get("show_help"):
+        if not priority_dialog_open and st.session_state.get("show_help"):
             show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
@@ -114,11 +132,11 @@ def main() -> None:
     # 3.5 時刻異常検知中は匿名化・承認・保存処理を一時ブロック
     if not clock_status.ok:
         render_clock_blocked_screen(current_user)
-        if not power_dialog_open and st.session_state.get("show_settings"):
+        if not priority_dialog_open and st.session_state.get("show_settings"):
             show_settings_dialog(
                 anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
             )
-        elif not power_dialog_open and st.session_state.get("show_help"):
+        elif not priority_dialog_open and st.session_state.get("show_help"):
             show_help_dialog()
         st.markdown(render_app_footer(format_app_version()), unsafe_allow_html=True)
         return
@@ -163,7 +181,7 @@ def main() -> None:
         render_initial_screen(anonymizer, logger, current_user, app_settings)
 
     # 7. アクティブモーダル描画（ファイル詳細は 2 ペイン右側へ常時表示・@st.dialog は 1 つだけ開く）
-    if not power_dialog_open:
+    if not priority_dialog_open:
         if st.session_state.get("show_settings"):
             show_settings_dialog(
                 anonymizer, logger, auth_store, clock_guard, clock_status, net_status, current_user, app_settings
