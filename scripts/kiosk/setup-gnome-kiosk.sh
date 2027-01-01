@@ -198,8 +198,8 @@ install_kiosk_session_files() {
 
 set -u
 
-# gnome-kiosk 50 本体が起動する正規の ibus-daemon への干渉を避けるため
-# セッション全体の IM 環境変数は解除し、Chrome (XWayland + GTK3) 実行時のみ局所付与する
+# gnome-kiosk 50 本体が起動する正規の ibus-daemon (unix-wayland-0) と
+# Chrome Wayland + GTK3 IME への干渉を避けるため、レガシー IM 環境変数を解除する
 unset GTK_IM_MODULE QT_IM_MODULE XMODIFIERS
 export LANG="${LANG:-ja_JP.UTF-8}"
 
@@ -279,11 +279,9 @@ while true; do
 
   # --kiosk と URL 直接指定に統一（--app 併用による二重ウィンドウ抑止）
   # --password-store=basic で自動ログイン時の Unlock Login Keyring ダイアログを抑止
-  # --ozone-platform=x11 --gtk-version=3 + GTK_IM_MODULE=ibus で Chrome 135+ Linux GTK4
-  # IME 不良 (Chromium Issue #408449463) および Wayland text-input-v3 非互換を同時回避
-  GTK_IM_MODULE="ibus" \
-  QT_IM_MODULE="ibus" \
-  XMODIFIERS="@im=ibus" \
+  # --ozone-platform=wayland --gtk-version=3 --enable-wayland-ime で
+  #   1) Chrome 135+ Linux GTK4 IME 不良 (Chromium Issue #408449463) を GTK3 で回避
+  #   2) gnome-kiosk 50 の Wayland 用 IBus バス (*-unix-wayland-0) へ直接接続（テスト E 実機実証済）
   google-chrome-stable \
     --kiosk \
     --no-first-run \
@@ -293,8 +291,9 @@ while true; do
     --disable-infobars \
     --disable-translate \
     --disable-features=TranslateUI \
-    --ozone-platform=x11 \
+    --ozone-platform=wayland \
     --gtk-version=3 \
+    --enable-wayland-ime \
     --user-data-dir="$PROFILE_DIR" \
     "$URL" \
     >/dev/null 2>&1 || true

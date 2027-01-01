@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-APP_VERSION = "1.31"
-APP_BUILD_NUMBER = "2027010108"
-BUILD_TIMESTAMP = "2027-01-01 18:55 JST"
+APP_VERSION = "1.32"
+APP_BUILD_NUMBER = "2027010109"
+BUILD_TIMESTAMP = "2027-01-01 20:09 JST"
 _BUILD_AT_LINE_RE = re.compile(r"^\s*Built\s+At\s*:\s*(.+?)\s*$", re.IGNORECASE)
 _BUILD_NO_LINE_RE = re.compile(r"^\s*Build\s+No\s*:\s*([0-9]{10})\s*$", re.IGNORECASE)
 

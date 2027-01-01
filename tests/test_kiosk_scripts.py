@@ -204,7 +204,7 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert 'findmnt -R "$MOUNT_BASE"' not in usb_sh
     assert "index($1, base) == 1" in usb_sh
 
-    # setup-gnome-kiosk.sh: GNOME 50 公式セッション + drop-in + Keyring抑止 + XWayland/GTK3 IME + mozc-jp単独固定
+    # setup-gnome-kiosk.sh: GNOME 50 公式セッション + drop-in + Keyring抑止 + Wayland/GTK3 IME + mozc-jp単独固定
     gnome_sh = (KIOSK_DIR / "setup-gnome-kiosk.sh").read_text(encoding="utf-8")
     assert 'KIOSK_SESSION="gnome-kiosk-script-wayland"' in gnome_sh
     assert "/usr/local/libexec/cleangate-kiosk" in gnome_sh
@@ -214,9 +214,9 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert "systemctl restart display-manager.service" in gnome_sh
     assert "--app=" not in gnome_sh
     assert "--password-store=basic" in gnome_sh
-    assert "--ozone-platform=x11" in gnome_sh
+    assert "--ozone-platform=wayland" in gnome_sh
     assert "--gtk-version=3" in gnome_sh
-    assert 'GTK_IM_MODULE="ibus"' in gnome_sh
+    assert "--enable-wayland-ime" in gnome_sh
     assert "unset GTK_IM_MODULE QT_IM_MODULE XMODIFIERS" in gnome_sh
     assert "ibus engine mozc-jp" in gnome_sh
     assert "[('ibus', 'mozc-jp')]" in gnome_sh
@@ -251,11 +251,11 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
             assert p_chk.returncode == 0, f"bash -n failed for embedded {label}: {p_chk.stderr}"
     gnome_code_lines = [ln for ln in gnome_sh.splitlines() if not ln.lstrip().startswith("#")]
     assert not any("curl " in ln for ln in gnome_code_lines)
-    # gnome-kiosk 50 本体の ibus-daemon 強制置換・Wayland GTK4 Chrome 回帰・xkb:jp 混在を禁止
+    # gnome-kiosk 50 本体の ibus-daemon 強制置換・X11 Chrome 回帰・旧 text-input-v3 強制・xkb:jp 混在を禁止
     assert not any("ibus-daemon" in ln for ln in gnome_code_lines)
-    assert not any("export GTK_IM_MODULE=" in ln for ln in gnome_code_lines)
-    assert not any("export QT_IM_MODULE=" in ln for ln in gnome_code_lines)
-    assert not any("--ozone-platform=wayland" in ln for ln in gnome_code_lines)
+    assert not any("GTK_IM_MODULE=" in ln for ln in gnome_code_lines)
+    assert not any("QT_IM_MODULE=" in ln for ln in gnome_code_lines)
+    assert not any("--ozone-platform=x11" in ln for ln in gnome_code_lines)
     assert not any("--wayland-text-input-version=3" in ln for ln in gnome_code_lines)
     assert not any("('xkb', 'jp')" in ln for ln in gnome_code_lines)
 
