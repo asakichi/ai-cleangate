@@ -198,9 +198,9 @@ install_kiosk_session_files() {
 
 set -u
 
-export GTK_IM_MODULE="ibus"
-export QT_IM_MODULE="ibus"
-export XMODIFIERS="@im=ibus"
+# GNOME 50 (Mutter / gnome-kiosk) の Wayland ネイティブ IME (text-input-v3) と競合する
+# レガシー GTK/Qt IM モジュール変数を解除し、gnome-kiosk 自身が管理する正規の IBus 接続を利用する
+unset GTK_IM_MODULE QT_IM_MODULE XMODIFIERS
 export LANG="${LANG:-ja_JP.UTF-8}"
 
 URL="http://127.0.0.1:8501"
@@ -208,28 +208,23 @@ HEALTH_URL="http://127.0.0.1:8501/_stcore/health"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PROFILE_DIR="${RUNTIME_DIR}/cleangate-chrome-profile"
 
-# 1. 日本語入力 (IBus / Mozc) を初期化・起動
-#    GNOME Kiosk は sources の先頭 (index 0) を既定入力ソースとするため ('ibus', 'mozc-jp') を先頭配置する
+# 1. 日本語入力ソース (IBus / Mozc) の整合確認（非破壊）
+#    - GNOME Kiosk 50 本体が自前で正規の ibus-daemon（パネル有効）を起動し
+#      KioskInputSourcesManager 経由で SetGlobalEngine("mozc-jp") を実行するため、
+#      session.sh 側で ibus-daemon を手動起動・置換 (-r) してはいけない。
+#    - 既に ('ibus', 'mozc-jp') 先頭であれば gsettings set を発行せず競合を回避する。
 if command -v gsettings >/dev/null 2>&1; then
   current_sources="$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
   if [[ "$current_sources" != "[('ibus', 'mozc-jp'"* ]]; then
     gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" >/dev/null 2>&1 || true
   fi
-  gsettings set org.gnome.desktop.input-sources per-window false >/dev/null 2>&1 || true
-fi
-if command -v ibus-daemon >/dev/null 2>&1; then
-  ibus-daemon -drx >/dev/null 2>&1 || true
-  if command -v ibus >/dev/null 2>&1; then
-    sleep 0.3
-    for _i in $(seq 1 25); do
-      if ibus list-engine 2>/dev/null | grep -qE '(^|[[:space:]])mozc-jp([[:space:]]|$)'; then
-        ibus engine mozc-jp >/dev/null 2>&1 || true
-        if [ "$(ibus engine 2>/dev/null || true)" = "mozc-jp" ]; then
-          break
-        fi
-      fi
-      sleep 0.2
-    done
+  current_mru="$(gsettings get org.gnome.desktop.input-sources mru-sources 2>/dev/null || true)"
+  if [[ "$current_mru" != "[('ibus', 'mozc-jp'"* ]]; then
+    gsettings set org.gnome.desktop.input-sources mru-sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]" >/dev/null 2>&1 || true
+  fi
+  current_pw="$(gsettings get org.gnome.desktop.input-sources per-window 2>/dev/null || true)"
+  if [ "$current_pw" != "false" ]; then
+    gsettings set org.gnome.desktop.input-sources per-window false >/dev/null 2>&1 || true
   fi
 fi
 
@@ -252,7 +247,25 @@ while time.monotonic() < deadline:
     time.sleep(0.5)
 PYEOF
 
-# 3. 監視ループ（Chrome が強制終了・Alt+F4 されても即座にクリーン状態で再起動）
+# 3. gnome-kiosk 自身の IBus 初期化 (SetGlobalEngine) 完了を読み取り専用で待機（最大 5 秒）
+#    起動直後に ibus engine を書き込むと gnome-kiosk の SetGlobalEngine と競合して
+#    "Set global engine failed: 操作がキャンセルされました" を起こすため、
+#    待機完了後も mozc-jp に切り替わっていない場合のみ 1 回だけフォールバック切替する
+if command -v ibus >/dev/null 2>&1; then
+  for _i in $(seq 1 25); do
+    if [ "$(ibus engine 2>/dev/null || true)" = "mozc-jp" ]; then
+      break
+    fi
+    sleep 0.2
+  done
+  if [ "$(ibus engine 2>/dev/null || true)" != "mozc-jp" ]; then
+    if ibus list-engine 2>/dev/null | grep -qE '(^|[[:space:]])mozc-jp([[:space:]]|$)'; then
+      ibus engine mozc-jp >/dev/null 2>&1 || true
+    fi
+  fi
+fi
+
+# 4. 監視ループ（Chrome が強制終了・Alt+F4 されても即座にクリーン状態で再起動）
 while true; do
   if [ -f /run/cleangate-maintenance-mode ]; then
     exit 0
@@ -385,6 +398,28 @@ EOF
   rm -f "$tmp_enter" "$tmp_exit"
 }
 
+configure_kiosk_input_sources() {
+  # 新規外販端末でも初回起動 1 秒目から gnome-kiosk が mozc-jp を既定選択できるよう事前整合する
+  if ! command -v dbus-run-session >/dev/null 2>&1 || ! command -v gsettings >/dev/null 2>&1; then
+    return 0
+  fi
+  sudo -H -u "$KIOSK_USER" env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
+    dbus-run-session -- bash -s <<'EOS' >/dev/null 2>&1 || true
+cur_src="$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
+if [[ "$cur_src" != "[('ibus', 'mozc-jp'"* ]]; then
+  gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]"
+fi
+cur_mru="$(gsettings get org.gnome.desktop.input-sources mru-sources 2>/dev/null || true)"
+if [[ "$cur_mru" != "[('ibus', 'mozc-jp'"* ]]; then
+  gsettings set org.gnome.desktop.input-sources mru-sources "[('ibus', 'mozc-jp'), ('xkb', 'jp')]"
+fi
+cur_pw="$(gsettings get org.gnome.desktop.input-sources per-window 2>/dev/null || true)"
+if [ "$cur_pw" != "false" ]; then
+  gsettings set org.gnome.desktop.input-sources per-window false
+fi
+EOS
+}
+
 cmd_enable() {
   require_root
   if [ ! -f "/usr/share/wayland-sessions/${KIOSK_SESSION}.desktop" ]; then
@@ -403,6 +438,7 @@ cmd_enable() {
 
   echo "[1/4] root 管理下のキオスク起動スクリプト ($SESSION_SCRIPT) と systemd drop-in ($SYSTEMD_USER_OVERRIDE) を配置しています..."
   install_kiosk_session_files
+  configure_kiosk_input_sources
 
   echo "[2/4] AccountsService セッションを設定しています ($KIOSK_USER=$KIOSK_SESSION)..."
   set_accounts_service_session "$KIOSK_USER" "$KIOSK_SESSION"
