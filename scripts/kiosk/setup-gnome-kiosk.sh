@@ -369,6 +369,7 @@ URL="http://127.0.0.1:8501"
 HEALTH_URL="http://127.0.0.1:8501/_stcore/health"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PROFILE_DIR="${RUNTIME_DIR}/cleangate-chrome-profile"
+RUNTIME_LOG="$HOME/.cache/cleangate-ime-runtime.log"
 
 # 1. 日本語入力ソース (IBus / Mozc) を ('ibus', 'mozc-jp') 単独 1 件へ整合（非破壊）
 #    - GNOME Shell 50 本体が自前で正規の ibus-daemon を起動・制御するため、
@@ -435,6 +436,26 @@ while true; do
   rm -rf "$PROFILE_DIR"
   mkdir -p "$PROFILE_DIR"
   chmod 0700 "$PROFILE_DIR"
+
+  # 保守診断用ランタイム環境記録（個人情報・機密を含まない環境値のみ、symlink 拒否・0600）
+  mkdir -p "$HOME/.cache" 2>/dev/null || true
+  if [ ! -L "$RUNTIME_LOG" ]; then
+    {
+      printf 'mode=standard:cleangate-kiosk\n'
+      printf 'time=%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown)"
+      printf 'XDG_CURRENT_DESKTOP=%s\n' "${XDG_CURRENT_DESKTOP:-}"
+      printf 'XDG_SESSION_TYPE=%s\n' "${XDG_SESSION_TYPE:-}"
+      printf 'DCONF_PROFILE=%s\n' "${DCONF_PROFILE:-}"
+      printf 'DISPLAY=%s\n' "${DISPLAY:-}"
+      printf 'WAYLAND_DISPLAY=%s\n' "${WAYLAND_DISPLAY:-}"
+      printf 'IBUS_ADDRESS=%s\n' "$(ibus address 2>/dev/null | tr -d '\r' || true)"
+      printf 'ibus_engine=%s\n' "$(ibus engine 2>/dev/null || echo unknown)"
+      printf 'gsettings_sources=%s\n' "$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || echo unknown)"
+      printf 'gsettings_mru=%s\n' "$(gsettings get org.gnome.desktop.input-sources mru-sources 2>/dev/null || echo unknown)"
+      printf 'mozc_running=%s\n' "$(pgrep -u "$(id -u)" -x mozc_server >/dev/null 2>&1 && echo yes || echo no)"
+    } > "$RUNTIME_LOG" 2>/dev/null || true
+    chmod 0600 "$RUNTIME_LOG" 2>/dev/null || true
+  fi
 
   # --kiosk と URL 直接指定に統一（--app 併用による二重ウィンドウ抑止）
   # --password-store=basic で自動ログイン時の Unlock Login Keyring ダイアログを抑止

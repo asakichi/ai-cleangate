@@ -924,6 +924,20 @@ def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:
         'IBUS_ENABLE_SYNC_MODE="1"',
         'GTK_IM_MODULE="xim"',
         "--wayland-text-input-version=3",
+        "s1|shell-base-mode)",
+        "s2|shell-unlock-is)",
+        "s3|shell-dual-sources)",
+        "s4|shell-no-kiosk-flag)",
+        "KIOSK_IME_REPORT",
+        "DCONF_PROFILE=cleangate-kiosk",
+        "backup_originals_once",
+        "BACKUP_MODE_FILE",
+        "BACKUP_DCONF_CONF",
+        "BACKUP_DCONF_LOCKS",
+        "sync_kiosk_user_input_sources",
+        "sed -n '1,12p'",
+        "sed -n '1,5p'",
+        'if [ "$(basename -- "$USB_DIR")" = "CG_BOOTKEY" ]; then',
     ):
         assert expected_token in ime_text, f"Missing token in test-kiosk-ime.sh: {expected_token}"
 
@@ -977,3 +991,34 @@ def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:
             timeout=15,
         )
         assert chk.returncode == 0, f"bash -n failed for rendered mode {mode}: {chk.stderr}"
+
+    shell_markers = {
+        "s1": ('IME_TEST_MODE="s1"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\')]"', 'CHROME_WIN_FLAG="--kiosk"'),
+        "s2": ('IME_TEST_MODE="s2"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\')]"', 'CHROME_WIN_FLAG="--kiosk"'),
+        "s3": ('IME_TEST_MODE="s3"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\'), (\'xkb\', \'jp\')]"', 'CHROME_WIN_FLAG="--kiosk"'),
+        "s4": ('IME_TEST_MODE="s4"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\')]"', 'CHROME_WIN_FLAG="--start-fullscreen"'),
+    }
+    for smode, smarkers in shell_markers.items():
+        proc_s = subprocess.run(
+            [bash_exe, str(ime_sh), "render", smode],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        assert proc_s.returncode == 0, f"render {smode} failed: {proc_s.stderr}"
+        rendered_s = proc_s.stdout
+        assert rendered_s.startswith("#!/usr/bin/env bash\n")
+        for sm in smarkers:
+            assert sm in rendered_s, f"Missing {sm!r} in mode {smode}"
+        chk_s = subprocess.run(
+            [bash_exe, "-n"],
+            input=rendered_s,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        assert chk_s.returncode == 0, f"bash -n failed for rendered mode {smode}: {chk_s.stderr}"
