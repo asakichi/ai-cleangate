@@ -21,6 +21,7 @@ KIOSK_SHELL_SCRIPTS = [
     KIOSK_DIR / "setup-usbguard.sh",
     KIOSK_DIR / "setup-os-hardening.sh",
     KIOSK_DIR / "setup-usb-automount.sh",
+    KIOSK_DIR / "cleangate-sysusb.sh",
     KIOSK_DIR / "setup-chrome-policy.sh",
     KIOSK_DIR / "setup-gnome-kiosk.sh",
     KIOSK_DIR / "setup-kiosk-services.sh",
@@ -555,3 +556,164 @@ def test_embedded_python_logic_venv_grub_usbguard_and_gnome(tmp_path: Path) -> N
     assert "cleangate-app.service" in install_text
     assert 'install -m 0755 "$STAGE_DIR/cleangate-install.sh"' in install_text
     assert "chmod -R a+rX,go-w" in install_text
+    assert "/usr/local/sbin/cleangate-sysusb" in install_text
+
+
+def test_cleangate_sysusb_snapshot_and_reblock_safety(tmp_path: Path) -> None:
+    """cleangate-sysusb.sh の純粋マスストレージ抽出・起動鍵/BadUSB除外・誤ブロック防止を検証する."""
+    sysusb_text = (KIOSK_DIR / "cleangate-sysusb.sh").read_text(encoding="utf-8")
+    automount_text = (KIOSK_DIR / "setup-usb-automount.sh").read_text(encoding="utf-8")
+    assert "/usr/local/sbin/cleangate-sysusb" in automount_text
+    assert 'ID_BUS=usb' in sysusb_text
+    assert 'LABEL=CG_BOOTKEY' in sysusb_text
+    assert 'umount "$m_target"' in sysusb_text
+    assert "umount -l" not in sysusb_text
+
+    # 1. collect_usb_snapshot: 純粋マスストレージのみ対象・BadUSB/起動鍵完全除外・マウント先UPDATE検出
+    snap_code = _extract_python_heredoc(sysusb_text, "collect_usb_snapshot")
+    bootkey_ledger = tmp_path / "bootkey-slots.json"
+    bootkey_ledger.write_text(
+        json.dumps({"slots": {"1": {"role": "primary", "status": "active", "usb_serial": "BOOTKEY999"}}}),
+        encoding="utf-8",
+    )
+    mount_base = tmp_path / "cleangate-usb"
+    mounted_dir = mount_base / "SYS_USB"
+    (mounted_dir / "UPDATE").mkdir(parents=True)
+    (mounted_dir / "UPDATE" / "cleangate-install.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+    state_file = tmp_path / "sysusb.state"
+    state_file.write_text(
+        json.dumps([{"usbguard_id": "15", "vid_pid": "1307:0165", "serial": "SYS001"}]),
+        encoding="utf-8",
+    )
+
+    sample_usbguard = "\n".join([
+        '11: block id 0951:1666 serial "BOOTKEY999" name "BootKey" via-port "3-1" with-interface 08:06:50',
+        '12: block id 1234:5678 serial "BADUSB001" name "BadUSB" via-port "3-2" with-interface { 08:06:50 03:01:01 }',
+        '13: block id 0781:5591 serial "SYSUSB002" name "SystemUSB" via-port "3-3" with-interface { 08:06:50 08:06:62 }',
+        '14: reject id 04f2:b6fb serial "CAM001" name "Camera" via-port "3-7" with-interface { 0e:01:00 0e:02:00 }',
+        '15: allow id 1307:0165 serial "SYS001" name "TempAllowed" via-port "3-4" with-interface 08:06:50',
+        '16: block id 1234:9999 serial "SPOOF001" name "Fake with-interface 08:06:50" via-port "3-5" with-interface { 08:06:50 03:01:01 }',
+    ])
+    sample_lsblk = json.dumps({
+        "blockdevices": [
+            {
+                "name": "nvme0n1",
+                "kname": "nvme0n1",
+                "tran": "nvme",
+                "type": "disk",
+                "children": [
+                    {"name": "nvme0n1p1", "kname": "nvme0n1p1", "pkname": "nvme0n1", "type": "part", "fstype": "vfat", "label": "EFI", "mountpoint": None}
+                ],
+            },
+            {
+                "name": "sda",
+                "kname": "sda",
+                "tran": "usb",
+                "type": "disk",
+                "children": [
+                    {"name": "sda1", "kname": "sda1", "pkname": "sda", "type": "part", "fstype": "exfat", "label": "UBUNTU26_0", "mountpoint": None},
+                    {"name": "sda2", "kname": "sda2", "pkname": "sda", "type": "part", "fstype": "ext4", "label": "CG_BOOTKEY", "mountpoint": None},
+                ],
+            },
+        ]
+    })
+    sample_findmnt = f"{mounted_dir.as_posix()} /dev/sdb1 exfat\n/boot/efi /dev/nvme0n1p1 vfat\n"
+
+    p_snap = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            snap_code,
+            str(bootkey_ledger),
+            mounted_dir.parent.as_posix(),
+            str(state_file),
+            sample_usbguard,
+            sample_lsblk,
+            sample_findmnt,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    snap = json.loads(p_snap.stdout)
+    # ID 11 (起動鍵), ID 12 (HID併設), ID 16 (name偽装 BadUSB) はすべて除外され ID 13 のみ残ること
+    assert [b["id"] for b in snap["blocked_storage"]] == ["13"]
+    assert snap["blocked_storage"][0]["via_port"] == "3-3"
+    assert [a["id"] for a in snap["allowed_storage"]] == ["15"]
+    assert snap["allowed_storage"][0]["temp_allowed"] is True
+    assert [u["kname"] for u in snap["unmounted_partitions"]] == ["sda1"]
+    assert len(snap["mounted_usb"]) == 1
+    assert snap["mounted_usb"][0]["has_installer"] is True
+
+    # 2. reblock_temp_allowed: シリアル一致保護・serial="" の via-port 保護・ID 再利用別デバイス誤ブロック防止
+    reblock_code = _extract_python_heredoc(sysusb_text, "reblock_temp_allowed")
+    state2 = tmp_path / "sysusb2.state"
+    state2.write_text(
+        json.dumps([
+            {"usbguard_id": "20", "vid_pid": "0781:5591", "serial": "DONE_SER", "via_port": "3-1"},
+            {"usbguard_id": "21", "vid_pid": "1307:0165", "serial": "BUSY_SER", "via_port": "3-2"},
+            {"usbguard_id": "22", "vid_pid": "090c:1000", "serial": "", "via_port": "3-3"},
+            {"usbguard_id": "23", "vid_pid": "0781:5591", "serial": "OLD_SER", "via_port": "3-4"},
+        ]),
+        encoding="utf-8",
+    )
+    cur_ug = "\n".join([
+        '20: allow id 0781:5591 serial "DONE_SER" via-port "3-1" with-interface 08:06:50',
+        '21: allow id 1307:0165 serial "BUSY_SER" via-port "3-2" with-interface 08:06:50',
+        '22: allow id 090c:1000 serial "" via-port "3-3" with-interface 08:06:50',
+        '23: allow id 0781:5591 serial "APPROVED_OTHER" via-port "3-4" with-interface 08:06:50',
+    ])
+    cur_lsblk = json.dumps({
+        "blockdevices": [
+            {
+                "name": "sdb",
+                "kname": "sdb",
+                "tran": "usb",
+                "serial": "BUSY_SER",
+                "children": [
+                    {"name": "sdb1", "kname": "sdb1", "pkname": "sdb", "mountpoint": "/run/cleangate-usb/BUSY"}
+                ],
+            },
+            {
+                "name": "sdc",
+                "kname": "sdc",
+                "tran": "usb",
+                "serial": "DONE_SER",
+                "children": [
+                    {"name": "sdc1", "kname": "sdc1", "pkname": "sdc", "mountpoint": None}
+                ],
+            },
+            {
+                "name": "sdd",
+                "kname": "sdd",
+                "tran": "usb",
+                "serial": "",
+                "children": [
+                    {"name": "sdd1", "kname": "sdd1", "pkname": "sdd", "mountpoint": "/run/cleangate-usb/NOSERIAL"}
+                ],
+            },
+        ]
+    })
+    sys_block_map = json.dumps({
+        "sdb": "/sys/devices/pci0000:00/0000:00:14.0/usb3/3-2/3-2:1.0/host1/target1:0:0/1:0:0:0/block/sdb",
+        "sdc": "/sys/devices/pci0000:00/0000:00:14.0/usb3/3-1/3-1:1.0/host2/target2:0:0/2:0:0:0/block/sdc",
+        "sdd": "/sys/devices/pci0000:00/0000:00:14.0/usb3/3-3/3-3:1.0/host3/target3:0:0/3:0:0:0/block/sdd",
+    })
+    p_reb = subprocess.run(
+        [sys.executable, "-c", reblock_code, str(state2), cur_ug, cur_lsblk, sys_block_map],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    plan = json.loads(p_reb.stdout)
+    # ID 20 (未マウント済) のみ再ブロック対象、ID 21 (serial一致マウント中) & ID 22 (serial空だがvia-port 3-3マウント中) は保護、ID 23 (serial不一致の別承認USB) は誤ブロックしない
+    assert plan["to_block"] == ["20"]
+    assert [r["usbguard_id"] for r in plan["remaining"]] == ["21", "22"]
+
+    # 3. スーパーフロッピー power-off 補完・allow-device 失敗ロールバック・bootkey-slots シリアル3重防御の確認
+    assert '[ -z "$pk" ] && pk="$dev_short"' in sysusb_text
+    assert "remove_temp_allow_entry" in sysusb_text
+    assert "before_unmounted_json" in sysusb_text
+    assert 'ID_SERIAL_SHORT=' in sysusb_text

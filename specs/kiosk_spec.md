@@ -115,8 +115,9 @@
 ### 6.1 通常保守（キオスク UI からの保守モード切替）
 1. 管理者が AI CleanGate の「⚙️ 設定」→「詳細オプション」→「🔧 保守モードへ切替」を開き、確認チェック＋管理者 PIN 再認証で実行する（`MAINTENANCE_MODE_ENTER` が監査ログへ記録される）。
 2. `cleangate-privd` が GDM3 自動ログインを一時 OFF にして `cleangate` セッションを終了し、GDM ログイン画面で停止する。
-3. 保守管理者が `cg-admin` でログインし、オフラインコード更新（`sudo bash /opt/ai-cleangate/cleangate-install.sh`）、USBGuard ホワイトリスト登録（`sudo cleangate-usbguard enroll`）、監査（`sudo bash /opt/ai-cleangate/scripts/kiosk/audit-kiosk.sh`）等を実施する。
-4. 作業完了後、`sudo cleangate-exit-maintenance` を実行して GDM3 自動ログイン（`cleangate`）を復元し、再起動してキオスク通常稼働へ戻す。
+3. 保守管理者が `cg-admin` でログインし、システム／更新用 USB を使う場合は `sudo cleangate-sysusb mount`（未登録 USB は今回限りの一時許可で `/run/cleangate-usb/<LABEL>` へ安全マウント）を実行する。続いてオフラインコード更新（`sudo bash /opt/ai-cleangate/cleangate-install.sh`）、USBGuard ホワイトリスト登録（`sudo cleangate-usbguard enroll`）、監査（`sudo bash /opt/ai-cleangate/scripts/kiosk/audit-kiosk.sh`）等を実施する。
+4. USB を取り外す際は、ダーティビット残存・活線抜去を防ぐため、端末のカレントディレクトリを USB 外へ戻した上で必ず `cd ~ && sudo cleangate-sysusb umount`（`sync` → 同期 `umount` → 電源断 → 一時許可の自動再ブロック）を実行してから引き抜く。
+5. 作業完了後、`sudo cleangate-exit-maintenance` を実行して GDM3 自動ログイン（`cleangate`）を復元し、再起動してキオスク通常稼働へ戻す。
 
 ### 6.2 緊急復旧（アプリ・GUI 不起動時）
 1. 起動時 GRUB メニューで **「AI CleanGate Maintenance Console (cg-admin)」** を選択し、GRUB 管理者（`cg-admin`）パスワードで認証して `multi-user.target`（CUI 保守コンソール）へ入る。
@@ -129,7 +130,7 @@
 | モジュール | 責務 | 実装成果物 |
 | :--- | :--- | :--- |
 | **M1. Architecture & Threat Selector** | 5 層設計・脅威モデル・例外統制 | [specs/kiosk_spec.md](kiosk_spec.md) |
-| **M2. OS & Hardware Hardening** | 3 ユーザー分離・GRUB・USBGuard・カーネル/VT/dconf/nftables/auditd・USB 自動マウント | `scripts/kiosk/setup-kiosk-accounts.sh`, `setup-grub-lock.sh`, `setup-usbguard.sh`, `cleangate-usbguard.sh`, `setup-os-hardening.sh`, `setup-usb-automount.sh`, `scripts/cleangate-airgap.sh` |
+| **M2. OS & Hardware Hardening** | 3 ユーザー分離・GRUB・USBGuard・カーネル/VT/dconf/nftables/auditd・USB 自動マウント・システム USB 管理 | `scripts/kiosk/setup-kiosk-accounts.sh`, `setup-grub-lock.sh`, `setup-usbguard.sh`, `cleangate-usbguard.sh`, `setup-os-hardening.sh`, `setup-usb-automount.sh`, `cleangate-sysusb.sh`, `scripts/cleangate-airgap.sh` |
 | **M3. Display & Browser Lockdown** | GNOME Kiosk Wayland・Chrome マネージドポリシー・保守入退出 | `scripts/kiosk/setup-gnome-kiosk.sh`, `setup-chrome-policy.sh` |
 | **M4. Streamlit Secure Runtime & Privd** | 本番 `config.toml`・systemd サンドボックス・`cleangate-privd`・アプリ UI 統合 | `.streamlit/config.toml`, `scripts/kiosk/cleangate-privd.py`, `cleangate-privd.service`, `cleangate-app.service`, `setup-kiosk-services.sh`, `src/priv_helper.py`, `src/config.py`, `src/clock_guard.py`, `src/ui/` |
 | **M5. Audit, Escape Pentest & Lifecycle** | 統合セットアップ・不要掃除・自動定量監査・7 領域脱出テスト・ロールバック | `scripts/kiosk/setup-kiosk-all.sh`, `cleanup-legacy-eval.sh`, `audit-kiosk.sh`, `cleangate-install.sh`, [docs/kiosk_pentest_checklist.md](../docs/kiosk_pentest_checklist.md) |

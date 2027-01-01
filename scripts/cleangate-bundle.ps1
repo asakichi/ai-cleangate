@@ -215,6 +215,7 @@ function Invoke-BundleMain {
         "scripts/kiosk/setup-usbguard.sh",
         "scripts/kiosk/setup-os-hardening.sh",
         "scripts/kiosk/setup-usb-automount.sh",
+        "scripts/kiosk/cleangate-sysusb.sh",
         "scripts/kiosk/setup-chrome-policy.sh",
         "scripts/kiosk/setup-gnome-kiosk.sh",
         "scripts/kiosk/setup-kiosk-services.sh",

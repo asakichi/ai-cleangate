@@ -15,9 +15,11 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MOUNT_BASE="/run/cleangate-usb"
 TMPFILES_CONF="/etc/tmpfiles.d/cleangate-kiosk.conf"
 MOUNT_HELPER="/usr/local/sbin/cleangate-usb-mount"
+SYSUSB_BIN="/usr/local/sbin/cleangate-sysusb"
 SYSTEMD_TEMPLATE="/etc/systemd/system/cleangate-usb-mount@.service"
 UDEV_RULE="/etc/udev/rules.d/98-cleangate-usb-automount.rules"
 SVC_USER="streamlit-svc"
@@ -186,8 +188,11 @@ EOF
   chown root:"$SVC_USER" "$MOUNT_BASE"
   chmod 0750 "$MOUNT_BASE"
 
-  echo "[2/4] マウントヘルパー ($MOUNT_HELPER) を配置しています..."
+  echo "[2/4] マウントヘルパー ($MOUNT_HELPER) ＆ システム USB 管理コマンド ($SYSUSB_BIN) を配置しています..."
   write_mount_helper
+  if [ -f "$SCRIPT_DIR/cleangate-sysusb.sh" ]; then
+    install -o root -g root -m 0755 "$SCRIPT_DIR/cleangate-sysusb.sh" "$SYSUSB_BIN"
+  fi
 
   echo "[3/4] systemd テンプレート ($SYSTEMD_TEMPLATE) を配置しています..."
   local tmp_svc
@@ -228,7 +233,7 @@ EOF
 
 cmd_disable() {
   require_root
-  rm -f "$UDEV_RULE" "$SYSTEMD_TEMPLATE" "$MOUNT_HELPER" "$TMPFILES_CONF"
+  rm -f "$UDEV_RULE" "$SYSTEMD_TEMPLATE" "$MOUNT_HELPER" "$SYSUSB_BIN" "$TMPFILES_CONF"
   udevadm control --reload-rules 2>/dev/null || true
   systemctl daemon-reload 2>/dev/null || true
   echo "[完了] セキュア USB 自動マウント設定を解除しました。"
@@ -239,6 +244,7 @@ cmd_status() {
   printf "  udev ルール    : %s\n" "$([ -f "$UDEV_RULE" ] && echo "配置済み" || echo "未配置")"
   printf "  systemd 定義   : %s\n" "$([ -f "$SYSTEMD_TEMPLATE" ] && echo "配置済み" || echo "未配置")"
   printf "  ヘルパー       : %s\n" "$([ -x "$MOUNT_HELPER" ] && echo "配置済み" || echo "未配置")"
+  printf "  システムUSB管理: %s\n" "$([ -x "$SYSUSB_BIN" ] && echo "配置済み" || echo "未配置")"
   echo ""
   echo "--- $MOUNT_BASE 配下のマウント ---"
   if [ -d "$MOUNT_BASE" ]; then
