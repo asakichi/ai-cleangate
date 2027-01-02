@@ -1210,6 +1210,16 @@ def test_ui_accessibility_contrast_and_form_safety() -> None:
     assert '[data-testid="stTextInput"] button[aria-pressed]' in MINIMAL_CSS
     assert "dict_clear_search_btn" in dict_src
     assert 'iframe[title="要確認箇所ジャンプ連動"]' in MINIMAL_CSS
+    # 8. 14〜16インチ向け高視認性タイポグラフィ（ルート18px・濃色キャプション・プレビュー19px・ボタン色継承）
+    st_cfg = (root / ".streamlit" / "config.toml").read_text(encoding="utf-8")
+    assert "baseFontSize = 18" in st_cfg
+    assert "font-size: 18px;" in MINIMAL_CSS
+    assert "--cg-text-base: 1rem;" in MINIMAL_CSS
+    assert "--cg-text-md: 1.0556rem;" in MINIMAL_CSS
+    assert '[data-testid="stCaptionContainer"]' in MINIMAL_CSS
+    assert '[data-testid="stWidgetLabel"]' in MINIMAL_CSS
+    assert 'button [data-testid="stMarkdownContainer"] p' in MINIMAL_CSS
+    assert 'font-feature-settings: "palt" 0;' in MINIMAL_CSS
     jump_src = (root / "src" / "ui" / "warning_jump.py").read_text(encoding="utf-8")
     assert "__cgWarnJumpKeyListenerInstalled" in jump_src
     assert "__cgWarnJumpClickHandler" in jump_src and "__cgWarnJumpKeyHandler" in jump_src

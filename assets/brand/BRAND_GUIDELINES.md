@@ -26,7 +26,7 @@
 | :--- | :--- | :--- | :--- |
 | **操作プライマリ（青）** | `--cg-primary` / `primaryColor` | `#2563EB` | 主要ボタン、フォーカスリング、アクティブタブ |
 | **アプリ背景** | `--cg-bg-top` / `backgroundColor` | `#F8FAFC`（〜`#EEF2F7`） | 画面地色（サーフェスカードは `#FFFFFF`） |
-| **本文・補足テキスト** | `--cg-ink` / `--cg-ink-muted` | `#0F172A` / `#475569` | 本文、ラベル、フッター表記（※WCAG 2.2 AA コントラスト確保のため `#475569` を適用。旧 `#64748B` は補助トークン `--cg-slate-500` へ退避） |
+| **本文・補足テキスト** | `--cg-ink` / `--cg-ink-muted` | `#0F172A` / `#334155` | 本文、ラベル、キャプション、フッター表記（※14〜16インチ実機での視認性および WCAG 2.2 AAA コントラスト［対白背景 10.35:1］確保のため `#334155` を適用。旧 `#64748B` は補助トークン `--cg-slate-500` へ退避） |
 | **セマンティック（安全／注意／危険）** | `--cg-safe-ink` / `--cg-warn-ink` / `--cg-danger-ink`（`--cg-danger-accent`） | `#047857` / `#92400E` / `#991B1B`（`#EF4444`） | 通信遮断・PASS／要確認／残存疑い・時刻異常警告 |
 
 ### カラー運用の厳守ルール
@@ -52,7 +52,7 @@
   ```
 - **オフラインアプリ UI（Streamlit）フォント規定**:
   - AI CleanGate アプリ本体は**外部通信を完全遮断したオフライン環境**で稼働するため、Google Fonts 等の外部 CDN 参照は**一切行わない**。
-  - OS 標準のシステムゴシックフォントスタック（`"Noto Sans CJK JP", "Yu Gothic UI", "Meiryo", "Ubuntu", sans-serif`、`src/ui/minimal.css` 定義。`.streamlit/config.toml` は `font = "sans serif"`）を使用し、マスクタグ表示（`.cg-hl-masked`）には等幅フォント（`Consolas, monospace`）を使用する。
+  - OS 標準のシステムゴシックフォントスタック（`"Noto Sans CJK JP", "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", "Ubuntu", sans-serif`、`src/ui/minimal.css` 定義・ルート `18px`。`.streamlit/config.toml` は `font = "sans serif"` / `baseFontSize = 18`）を使用し、マスクタグ表示（`.cg-hl-masked`）には等幅フォント（`Consolas, monospace`）を使用する。
 - **PowerPoint（`.pptx`）運用ルール**:
   - Windows には Google Fonts から取得した **静的 `.ttf`（`static/` フォルダ内）** をインストールする（可変フォントや `.otf` は PowerPoint の埋め込み・PDF出力不具合を避けるため非推奨）。
   - 顧客への配布資料は原則 **PDF 書き出し** を行う。`.pptx` のまま他社へ渡す場合は「ファイルにフォントを埋め込む（TrueType）」を有効化する。

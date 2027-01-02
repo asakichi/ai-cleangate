@@ -5,6 +5,7 @@ backgroundColor = "#F8FAFC"
 secondaryBackgroundColor = "#FFFFFF"
 textColor = "#0F172A"
 font = "sans serif"
+baseFontSize = 18
 
 [server]
 address = "127.0.0.1"

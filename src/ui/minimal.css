@@ -9,8 +9,8 @@
     --cg-ink: #0F172A;
     --cg-ink-strong: #1E293B;
     --cg-ink-secondary: #334155;
-    --cg-ink-muted: #475569;
-    --cg-ink-subtle: #475569;
+    --cg-ink-muted: #334155;
+    --cg-ink-subtle: #334155;
 
     --cg-brand-ink: #16231F;
     --cg-brand-accent: #125440;
@@ -70,12 +70,13 @@
     --cg-space-6: 24px;
     --cg-space-7: 28px;
 
-    --cg-text-xs: 0.8rem;
-    --cg-text-sm: 0.875rem;
-    --cg-text-base: 0.9375rem;
-    --cg-text-md: 1rem;
-    --cg-text-lg: 1.125rem;
-    --cg-text-xl: 1.375rem;
+    --cg-text-xs: 0.8333rem;
+    --cg-text-topbar: 0.8889rem;
+    --cg-text-sm: 0.9167rem;
+    --cg-text-base: 1rem;
+    --cg-text-md: 1.0556rem;
+    --cg-text-lg: 1.1667rem;
+    --cg-text-xl: 1.4444rem;
 
     --cg-radius-xs: 4px;
     --cg-radius-sm: 8px;
@@ -122,12 +123,69 @@ footer {
     padding: var(--cg-space-4) var(--cg-space-5) !important;
 }
 html, body, [class*="css"] {
-    font-family: "Noto Sans CJK JP", "Yu Gothic UI", "Meiryo", "Ubuntu", sans-serif;
-    font-size: 16px;
+    font-family: "Noto Sans CJK JP", "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", "Ubuntu", sans-serif;
+    font-size: 18px;
     color: var(--cg-ink);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     font-feature-settings: "palt" 1;
+}
+
+/* ===== Global Streamlit Typography & Readability (14-16 inch Monitor Scale) ===== */
+[data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li {
+    font-size: var(--cg-text-base);
+    line-height: 1.65;
+}
+[data-testid="stCaptionContainer"],
+[data-testid="stCaptionContainer"] p,
+.stCaption {
+    font-size: var(--cg-text-sm) !important;
+    line-height: 1.6 !important;
+    color: var(--cg-ink-muted) !important;
+    opacity: 1 !important;
+}
+[data-testid="stWidgetLabel"],
+[data-testid="stWidgetLabel"] p,
+[data-testid="stWidgetLabel"] label {
+    font-size: var(--cg-text-base) !important;
+    font-weight: 700 !important;
+    line-height: 1.45 !important;
+    color: var(--cg-ink-strong) !important;
+}
+[data-testid="stTextInput"] input,
+[data-testid="stDateInput"] input,
+[data-testid="stNumberInput"] input,
+[data-testid="stSelectbox"] [data-baseweb="select"] > div,
+[data-testid="stSelectbox"] [data-baseweb="select"] input,
+[data-testid="stMultiSelect"] [data-baseweb="select"] > div,
+[data-testid="stMultiSelect"] [data-baseweb="select"] input,
+[data-baseweb="popover"] [role="listbox"] [role="option"] {
+    font-size: var(--cg-text-base) !important;
+    color: var(--cg-ink) !important;
+}
+[data-testid="stCheckbox"] label p,
+[data-testid="stToggle"] label p,
+[data-testid="stRadio"] [role="radiogroup"] label p {
+    font-size: var(--cg-text-base) !important;
+    line-height: 1.5 !important;
+    color: var(--cg-ink) !important;
+}
+[data-testid="stAlert"],
+[data-testid="stAlert"] p,
+[data-testid="stAlert"] li {
+    font-size: var(--cg-text-base) !important;
+    line-height: 1.6 !important;
+}
+[data-testid="stExpander"] details summary,
+[data-testid="stExpander"] details summary p {
+    font-size: var(--cg-text-base) !important;
+}
+[data-testid="stTab"],
+[data-testid="stTab"] p,
+[data-testid="stTab"] button {
+    font-size: var(--cg-text-sm) !important;
+    color: inherit !important;
 }
 
 /* ===== Minimal Top Bar ===== */
@@ -689,8 +747,9 @@ html, body, [class*="css"] {
     overflow-y: auto;
     white-space: pre-wrap;
     word-break: break-word;
-    font-size: var(--cg-text-base);
-    line-height: 1.82;
+    font-size: var(--cg-text-md);
+    line-height: 1.85;
+    font-feature-settings: "palt" 0;
     color: var(--cg-ink);
     box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
     scrollbar-width: thin;
@@ -1238,6 +1297,28 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
     transform: none !important;
     opacity: 1 !important;
 }
+/* ボタン内部の Markdown <p> は親ボタンの文字サイズ・色（白文字含む）を厳密継承する */
+button [data-testid="stMarkdownContainer"] p,
+.stButton > button p,
+.stDownloadButton > button p,
+[data-testid="stFormSubmitButton"] > button p,
+[data-testid="stPopoverButton"] p,
+[data-testid="stFileUploaderDropzone"] button p {
+    font-size: inherit !important;
+    color: inherit !important;
+    line-height: 1.35 !important;
+    margin: 0 !important;
+}
+/* トップバー 2 段目は 1366px〜1920px 全幅で 1 行固定・全 5 ボタンサイズ均一を維持 */
+[data-testid="stHorizontalBlock"]:has(.cg-userbar-wrap) button {
+    font-size: var(--cg-text-topbar) !important;
+    padding: var(--cg-space-2) var(--cg-space-3) !important;
+    min-height: 44px !important;
+    white-space: nowrap !important;
+}
+[data-testid="stHorizontalBlock"]:has(.cg-userbar-wrap) .cg-user-pill {
+    font-size: var(--cg-text-topbar);
+}
 
 /* ===== Unified Inputs & Native Spin Buttons for Time Adjustment ===== */
 [data-testid="stTextInput"] [data-baseweb="input"],
@@ -1277,8 +1358,9 @@ iframe[title="要確認箇所ジャンプ連動"] {
     overflow: hidden !important;
 }
 textarea {
-    font-size: var(--cg-text-base) !important;
-    line-height: 1.75 !important;
+    font-size: var(--cg-text-md) !important;
+    line-height: 1.85 !important;
+    font-feature-settings: "palt" 0 !important;
     border-radius: var(--cg-radius-md) !important;
     background-color: var(--cg-surface) !important;
     color: var(--cg-ink) !important;
@@ -1511,7 +1593,6 @@ div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadi
     }
     .cg-preview-box {
         padding: var(--cg-space-3);
-        font-size: var(--cg-text-sm);
     }
     .cg-jump-bar {
         padding: var(--cg-space-2) var(--cg-space-3);
@@ -1522,7 +1603,6 @@ div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadi
     [data-testid="stFormSubmitButton"] > button,
     [data-testid="stPopoverButton"] {
         padding: var(--cg-space-2) var(--cg-space-3) !important;
-        font-size: var(--cg-text-sm) !important;
     }
 }
 
