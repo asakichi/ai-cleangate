@@ -5,12 +5,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence, Set as AbstractSet
+from collections.abc import Iterator, Sequence, Set as AbstractSet
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
+import os
 from pathlib import Path
 import sqlite3
+import tempfile
 
 from src.config import find_usb_mounts
 
@@ -130,6 +133,21 @@ def connect_sqlite(
     return conn
 
 
+@contextlib.contextmanager
+def sqlite_immediate_tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """SQLite 接続上で BEGIN IMMEDIATE の原子的書き込みトランザクションを実行する."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    else:
+        if conn.in_transaction:
+            conn.execute("COMMIT")
+
+
 def compute_file_sha256(path: Path) -> str:
     """ファイルの SHA-256（小文字 16 進 64 文字）をチャンク読み取りで算出する."""
     h = hashlib.sha256()
@@ -163,12 +181,33 @@ def parse_sha256_sidecar_text(content: str, *, source_name: str = "") -> str:
 
 
 def write_utf8_lf(path: Path, text: str) -> None:
-    """UTF-8（BOMなし）・改行コード LF でテキストファイルを書き出す."""
+    """UTF-8（BOMなし）・改行コード LF でテキストファイルを原子的に書き出す."""
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("w", encoding="utf-8", newline="\n") as f:
-        f.write(normalized)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp_path = Path(f.name)
+            f.write(normalized)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def unique_path(dest_dir: Path, stem: str, suffix: str) -> Path:

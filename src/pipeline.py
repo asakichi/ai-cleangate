@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import json
 import shutil
 import time
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from src.anonymizer import JapaneseAnonymizer
-from src.audit_log import AuditLogger, ClockAnomalyError
+from src.audit_log import AuditLogger, ClockAnomalyError, sanitize_audit_note_value
 from src.auth import AuthStore, has_permission
 from src.common import (
     OperatorContext,
@@ -132,6 +133,8 @@ def load_item_draft(
         data = json.loads(dp.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    if not isinstance(data, dict):
+        return None
     if str(data.get("operator_id", "")).strip() != operator_id.strip():
         return None
     draft_text = data.get("draft_text")
@@ -171,17 +174,25 @@ def list_raw_files(paths: DataPaths = DEFAULT_PATHS) -> list[Path]:
 
 
 def list_pending_reviews(paths: DataPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
-    """03_Anonymized にあり、確認・保存待ちのアイテム一覧を返す."""
+    """03_Anonymized にあり、確認・保存待ちのアイテム一覧を返す（破損メタはスキップして UI 停止を防止）."""
     paths.ensure_dirs()
     items: list[dict[str, Any]] = []
     for meta_file in sorted(paths.processing.glob("*.meta.json")):
-        data = json.loads(meta_file.read_text(encoding="utf-8"))
-        item_id = data["item_id"]
-        anon_file = _anonymized_path(item_id, paths)
-        if anon_file.exists():
+        try:
+            data = json.loads(meta_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
+            item_id = str(data.get("item_id", "")).strip()
+            if not item_id or not str(data.get("filename", "")).strip():
+                continue
+            anon_file = _anonymized_path(item_id, paths)
+            if not anon_file.exists():
+                continue
             data["anonymized_text"] = anon_file.read_text(encoding="utf-8")
             data.setdefault("reviewed", False)
             items.append(data)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
     return items
 
 
@@ -488,37 +499,39 @@ def approve_to_clean(
     meta = json.loads(meta_file.read_text(encoding="utf-8"))
     warnings = recheck_anonymized_text(final_text, local_dict_source)
 
-    out_path = _clean_path(item_id, paths)
-    write_utf8_lf(out_path, final_text)
-    out_sha256 = compute_sha256(out_path)
     dict_sha256 = _resolve_dictionary_sha256(local_dict_source, str(meta.get("dictionary_sha256", "")))
     initial_sha = str(meta.get("initial_anonymized_sha256", ""))
     manual_edited = bool(meta.get("manual_edited", False)) or (
         bool(initial_sha) and compute_text_sha256(final_text) != initial_sha
     )
 
-    # 処理済みの一時データ・生データコピー・対照表・下書きを削除
-    _anonymized_path(item_id, paths).unlink(missing_ok=True)
-    _mapping_path(item_id, paths).unlink(missing_ok=True)
-    _draft_path(item_id, paths).unlink(missing_ok=True)
-    proc_file = _resolve_proc_file(meta, paths)
-    if proc_file is not None:
-        proc_file.unlink(missing_ok=True)
-    meta_file.unlink(missing_ok=True)
+    out_path = _clean_path(item_id, paths)
+    existed_before = out_path.exists()
 
-    logger.log_event(
-        filename=meta["filename"],
-        input_sha256=meta["file_sha256"],
-        output_sha256=out_sha256,
-        dictionary_sha256=dict_sha256,
-        action="APPROVE_EXPORT",
-        status="WARN" if warnings else "PASS",
-        entity_counts=meta.get("entity_counts", {}),
-        recheck_warnings_count=len(warnings),
-        manual_edited=manual_edited,
-        note=f"output={out_path.name}",
-        operator=op,
-    )
+    # 出力書込から監査ログ確定までを単一保護区間とし、途中失敗時は新規出力物を巻き戻して一時データを保全
+    try:
+        write_utf8_lf(out_path, final_text)
+        out_sha256 = compute_sha256(out_path)
+        logger.log_event(
+            filename=meta["filename"],
+            input_sha256=meta["file_sha256"],
+            output_sha256=out_sha256,
+            dictionary_sha256=dict_sha256,
+            action="APPROVE_EXPORT",
+            status="WARN" if warnings else "PASS",
+            entity_counts=meta.get("entity_counts", {}),
+            recheck_warnings_count=len(warnings),
+            manual_edited=manual_edited,
+            note=f"output={out_path.name}",
+            operator=op,
+        )
+    except Exception:
+        if not existed_before:
+            out_path.unlink(missing_ok=True)
+        raise
+
+    # 監査記録確定後に処理済みの一時データ・生データコピー・対照表・下書きを削除
+    _cleanup_pending_item(meta, paths=paths)
     return out_path
 
 
@@ -542,55 +555,74 @@ def quarantine_item(
         operator_role=operator_role,
     )
     logger.assert_clock_safe(operator=op)
+    paths.ensure_dirs()
     meta_file = _meta_path(item_id, paths)
     meta = json.loads(meta_file.read_text(encoding="utf-8"))
     orig_filename = meta["filename"]
     orig_suffix = Path(orig_filename).suffix or ".txt"
 
-    # 1. 処理前の生データ (RawData) を調査用として 05_Error_Files へ保存
-    proc_file = _resolve_proc_file(meta, paths)
-    raw_dest = paths.error / f"{item_id}_raw{orig_suffix}"
-    if proc_file is not None and proc_file.exists():
-        shutil.move(str(proc_file), str(raw_dest))
-    else:
-        write_utf8_lf(paths.error / f"{item_id}_raw.txt", meta.get("original_text", ""))
+    created_error_files: list[Path] = []
 
-    # 2. 匿名化後のデータ (Anonymized) を調査用として 05_Error_Files へ保存
-    anon_file = _anonymized_path(item_id, paths)
-    anon_dest = paths.error / f"{item_id}_anonymized.txt"
-    if edited_text is not None:
-        write_utf8_lf(anon_dest, edited_text)
-        anon_file.unlink(missing_ok=True)
-    elif anon_file.exists():
-        shutil.move(str(anon_file), str(anon_dest))
+    def _track_if_new(dest: Path) -> None:
+        if not dest.exists():
+            created_error_files.append(dest)
 
-    # 3. 隔離理由・再検査警告の記録
-    warnings_lines = [
-        f"- [{w['rule_name']}] {w['matched_text']}: {w['message']}"
-        for w in meta.get("recheck_warnings", [])
-    ]
-    reason_body = (
-        f"OriginalFilename: {orig_filename}\n"
-        f"SHA256: {meta['file_sha256']}\n"
-        f"Reason: {reason}\n"
-        f"RecheckWarnings:\n"
-        + ("\n".join(warnings_lines) if warnings_lines else "(なし)")
-        + "\n"
-    )
-    write_utf8_lf(paths.error / f"{item_id}_reason.txt", reason_body)
-    _mapping_path(item_id, paths).unlink(missing_ok=True)
-    _draft_path(item_id, paths).unlink(missing_ok=True)
-    meta_file.unlink(missing_ok=True)
+    try:
+        # 1. 処理前の生データ (RawData) を調査用として 05_Error_Files へ複製保存（元ファイルは監査確定後に削除）
+        proc_file = _resolve_proc_file(meta, paths)
+        raw_dest = paths.error / f"{item_id}_raw{orig_suffix}"
+        if proc_file is not None and proc_file.exists():
+            _track_if_new(raw_dest)
+            shutil.copy2(str(proc_file), str(raw_dest))
+        else:
+            fallback_raw = paths.error / f"{item_id}_raw.txt"
+            _track_if_new(fallback_raw)
+            write_utf8_lf(fallback_raw, meta.get("original_text", ""))
 
-    logger.log_event(
-        filename=orig_filename,
-        input_sha256=meta["file_sha256"],
-        dictionary_sha256=str(meta.get("dictionary_sha256", "")),
-        action="QUARANTINE",
-        status="WARN",
-        note=reason,
-        operator=op,
-    )
+        # 2. 匿名化後のデータ (Anonymized) を調査用として 05_Error_Files へ保存
+        anon_file = _anonymized_path(item_id, paths)
+        anon_dest = paths.error / f"{item_id}_anonymized.txt"
+        if edited_text is not None:
+            _track_if_new(anon_dest)
+            write_utf8_lf(anon_dest, edited_text)
+        elif anon_file.exists():
+            _track_if_new(anon_dest)
+            shutil.copy2(str(anon_file), str(anon_dest))
+
+        # 3. 隔離理由・再検査警告の記録
+        warnings_lines = [
+            f"- [{w['rule_name']}] {w['matched_text']}: {w['message']}"
+            for w in meta.get("recheck_warnings", [])
+        ]
+        reason_body = (
+            f"OriginalFilename: {orig_filename}\n"
+            f"SHA256: {meta['file_sha256']}\n"
+            f"Reason: {reason}\n"
+            f"RecheckWarnings:\n"
+            + ("\n".join(warnings_lines) if warnings_lines else "(なし)")
+            + "\n"
+        )
+        reason_dest = paths.error / f"{item_id}_reason.txt"
+        _track_if_new(reason_dest)
+        write_utf8_lf(reason_dest, reason_body)
+
+        # 4. 監査ログのコミット完了を先に確定（失敗時は作成した隔離出力を巻き戻し元データを保全）
+        logger.log_event(
+            filename=orig_filename,
+            input_sha256=meta["file_sha256"],
+            dictionary_sha256=str(meta.get("dictionary_sha256", "")),
+            action="QUARANTINE",
+            status="WARN",
+            note=reason,
+            operator=op,
+        )
+    except Exception:
+        for created in created_error_files:
+            created.unlink(missing_ok=True)
+        raise
+
+    # 5. 監査確定後にローカル一時ファイルを削除
+    _cleanup_pending_item(meta, paths=paths)
 
 
 # ==============================================================================
@@ -717,30 +749,60 @@ def _index_usb_candidate_paths(
     return indexed
 
 
+def _find_matching_from_index(
+    indexed_paths: dict[str, list[Path]],
+    filename: str,
+    expected_hashes: set[str],
+) -> list[Path]:
+    """事前インデックス済みの候補パスから SHA-256 完全一致ファイル一覧を非破壊で特定する."""
+    candidates = indexed_paths.get(filename)
+    if not candidates or not expected_hashes:
+        return []
+    matched: list[Path] = []
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            if compute_sha256(candidate) in expected_hashes:
+                matched.append(candidate)
+        except OSError:
+            continue
+    return matched
+
+
+def _delete_paths_from_index(
+    indexed_paths: dict[str, list[Path]],
+    filename: str,
+    targets: list[Path],
+) -> int:
+    """特定済みの一致パス群を実削除し、インデックスから除外する."""
+    if not targets:
+        return 0
+    target_set = set(targets)
+    deleted = 0
+    failed: set[Path] = set()
+    for target in targets:
+        try:
+            if target.is_file():
+                target.unlink(missing_ok=True)
+                deleted += 1
+        except OSError:
+            failed.add(target)
+    if filename in indexed_paths:
+        indexed_paths[filename] = [
+            p for p in indexed_paths[filename] if (p not in target_set) or (p in failed)
+        ]
+    return deleted
+
+
 def _delete_matching_from_index(
     indexed_paths: dict[str, list[Path]],
     filename: str,
     expected_hashes: set[str],
 ) -> int:
     """事前インデックス済みの候補パスから SHA-256 完全一致ファイルのみを安全削除する."""
-    candidates = indexed_paths.get(filename)
-    if not candidates or not expected_hashes:
-        return 0
-    deleted = 0
-    remaining: list[Path] = []
-    for candidate in candidates:
-        if not candidate.is_file():
-            continue
-        try:
-            if compute_sha256(candidate) in expected_hashes:
-                candidate.unlink(missing_ok=True)
-                deleted += 1
-            else:
-                remaining.append(candidate)
-        except OSError:
-            remaining.append(candidate)
-    indexed_paths[filename] = remaining
-    return deleted
+    matched = _find_matching_from_index(indexed_paths, filename, expected_hashes)
+    return _delete_paths_from_index(indexed_paths, filename, matched)
 
 
 def delete_matching_usb_sources(
@@ -765,15 +827,12 @@ def delete_matching_usb_sources(
     return deleted
 
 
-def _prepare_and_cleanup_pending_item(
+def _evaluate_pending_item(
     item: dict[str, Any],
     *,
     local_dict_source: Path | LocalDictionary,
-    paths: DataPaths,
 ) -> tuple[list[RecheckWarning], str, bool, str]:
-    """承認待ちアイテムの再検査・辞書ハッシュ・手動編集判定を行い、ローカル一時データを消去する."""
-    item_id = item["item_id"]
-    orig_filename = item["filename"]
+    """承認待ちアイテムの再検査・辞書ハッシュ・手動編集判定のみを非破壊で行う."""
     final_text = item["anonymized_text"]
     reviewed_tag = "manual" if item.get("reviewed") else "auto"
 
@@ -785,15 +844,24 @@ def _prepare_and_cleanup_pending_item(
     manual_edited = bool(item.get("manual_edited", False)) or (
         bool(initial_sha) and compute_text_sha256(final_text) != initial_sha
     )
+    return warnings, dict_sha256, manual_edited, reviewed_tag
 
-    _anonymized_path(item_id, paths).unlink(missing_ok=True)
-    _mapping_path(item_id, paths).unlink(missing_ok=True)
-    _draft_path(item_id, paths).unlink(missing_ok=True)
+
+def _cleanup_pending_item(
+    item: dict[str, Any],
+    *,
+    paths: DataPaths,
+) -> None:
+    """承認待ちアイテムに紐づくローカル一時データ（仮匿名化・対照表・下書き・生コピー・メタ）を消去する."""
+    item_id = str(item.get("item_id", "")).strip()
+    if item_id:
+        _anonymized_path(item_id, paths).unlink(missing_ok=True)
+        _mapping_path(item_id, paths).unlink(missing_ok=True)
+        _draft_path(item_id, paths).unlink(missing_ok=True)
+        _meta_path(item_id, paths).unlink(missing_ok=True)
     proc_file = _resolve_proc_file(item, paths)
     if proc_file is not None:
         proc_file.unlink(missing_ok=True)
-    _meta_path(item_id, paths).unlink(missing_ok=True)
-    return warnings, dict_sha256, manual_edited, reviewed_tag
 
 
 def finalize_and_export_to_usb(
@@ -808,7 +876,7 @@ def finalize_and_export_to_usb(
     operator_name: str = "",
     operator_role: str = "",
 ) -> ExportSummary:
-    """確認待ちアイテムを一括承認して USB/安全化済み へ書き出し、ローカル一時データを消去する."""
+    """確認待ちアイテムを一括承認して USB/安全化済み へ書き出し、監査確定後にローカル一時データを消去する."""
     op = resolve_operator(
         operator,
         operator_id=operator_id,
@@ -839,40 +907,53 @@ def finalize_and_export_to_usb(
         orig_sha = str(item.get("file_sha256", ""))
         final_text = item["anonymized_text"]
 
-        out_path = _unique_dest_path(dest_dir, orig_filename)
-        write_utf8_lf(out_path, final_text)
-        out_sha256 = compute_sha256(out_path)
-        exported_names.append(out_path.name)
-
-        warnings, dict_sha256, manual_edited, reviewed_tag = _prepare_and_cleanup_pending_item(
+        # 1. 非破壊の再検査・一致 USB 元特定を先に完了する（出力書込前の例外でゴミを残さない）
+        warnings, dict_sha256, manual_edited, reviewed_tag = _evaluate_pending_item(
             item,
             local_dict_source=local_dict_source,
-            paths=paths,
         )
 
-        item_deleted_src = 0
+        matching_usb_sources: list[Path] = []
         if delete_usb_source and orig_filename and orig_sha:
-            item_deleted_src = _delete_matching_from_index(usb_source_index, orig_filename, {orig_sha})
-            deleted_src_total += item_deleted_src
+            matching_usb_sources = _find_matching_from_index(usb_source_index, orig_filename, {orig_sha})
 
-        # 途中失敗時の証跡欠落を防ぐため、搬出完了した 1 ファイルごとに即時記録する
-        logger.log_event(
-            filename=orig_filename,
-            input_sha256=orig_sha,
-            output_sha256=out_sha256,
-            dictionary_sha256=dict_sha256,
-            action="APPROVE_EXPORT",
-            status="WARN" if warnings else "PASS",
-            entity_counts=item.get("entity_counts", {}),
-            recheck_warnings_count=len(warnings),
-            manual_edited=manual_edited,
-            note=(
-                f"output={out_path.name}; review={reviewed_tag}; "
-                f"delete_usb_source={int(bool(delete_usb_source))}; "
-                f"deleted_src_count={item_deleted_src}"
-            ),
-            operator=op,
-        )
+        # 2. USB 書込から監査ログ確定までを保護区間とし、失敗時は新規出力物を巻き戻してローカル/USB 元を保全
+        out_path = _unique_dest_path(dest_dir, orig_filename)
+        try:
+            write_utf8_lf(out_path, final_text)
+            out_sha256 = compute_sha256(out_path)
+            logger.log_event(
+                filename=orig_filename,
+                input_sha256=orig_sha,
+                output_sha256=out_sha256,
+                dictionary_sha256=dict_sha256,
+                action="APPROVE_EXPORT",
+                status="WARN" if warnings else "PASS",
+                entity_counts=item.get("entity_counts", {}),
+                recheck_warnings_count=len(warnings),
+                manual_edited=manual_edited,
+                note=(
+                    f"output={out_path.name}; review={reviewed_tag}; "
+                    f"delete_usb_source={int(bool(delete_usb_source))}; "
+                    f"deleted_src_count={len(matching_usb_sources)}"
+                ),
+                operator=op,
+            )
+        except Exception:
+            out_path.unlink(missing_ok=True)
+            raise
+
+        # 3. 監査確定後にローカル一時データを削除し、その後 USB 元ファイルを削除
+        exported_names.append(out_path.name)
+        _cleanup_pending_item(item, paths=paths)
+
+        if matching_usb_sources:
+            item_deleted_src = _delete_paths_from_index(
+                usb_source_index,
+                orig_filename,
+                matching_usb_sources,
+            )
+            deleted_src_total += item_deleted_src
 
     # 旧フロー等で 04_CleanData に残っていたファイルがあれば併せて搬出・消去
     for cf in list_clean_files(paths):
@@ -929,14 +1010,13 @@ def finalize_and_collect_downloads(
 
         out_bytes = normalized.encode("utf-8")
         out_sha256 = compute_bytes_sha256(out_bytes)
-        results.append((out_name, out_bytes))
 
-        warnings, dict_sha256, manual_edited, reviewed_tag = _prepare_and_cleanup_pending_item(
+        warnings, dict_sha256, manual_edited, reviewed_tag = _evaluate_pending_item(
             item,
             local_dict_source=local_dict_source,
-            paths=paths,
         )
 
+        # 監査ログ確定を先行させ、失敗時はローカル一時データを保全する
         logger.log_event(
             filename=orig_filename,
             input_sha256=item.get("file_sha256", ""),
@@ -950,6 +1030,9 @@ def finalize_and_collect_downloads(
             note=f"download={out_name}; review={reviewed_tag}",
             operator=op,
         )
+
+        _cleanup_pending_item(item, paths=paths)
+        results.append((out_name, out_bytes))
 
     return results
 
@@ -994,25 +1077,39 @@ def discard_pending_items(
     discarded_names: list[str] = []
     prev_owners: list[str] = []
     for meta_file in list(paths.processing.glob("*.meta.json")):
+        fallback_item_id = meta_file.name[: -len(".meta.json")]
         try:
             data = json.loads(meta_file.read_text(encoding="utf-8"))
-            item_id = data.get("item_id", "")
-            orig_filename = data.get("filename", "")
-            owner_id = str(data.get("owner_operator_id", "")).strip()
-            if owner_id and owner_id not in prev_owners:
-                prev_owners.append(owner_id)
-            if orig_filename:
-                discarded_names.append(orig_filename)
+        except (OSError, ValueError):
+            data = None
+
+        try:
+            if isinstance(data, dict):
+                item_id = str(data.get("item_id", "") or fallback_item_id).strip()
+                orig_filename = str(data.get("filename", "") or "").strip()
+                owner_id = str(data.get("owner_operator_id", "") or "").strip()
+                if owner_id and owner_id not in prev_owners:
+                    prev_owners.append(owner_id)
+                if orig_filename:
+                    discarded_names.append(orig_filename)
+                proc_file = _resolve_proc_file(data, paths)
+                if proc_file is not None:
+                    proc_file.unlink(missing_ok=True)
+            else:
+                item_id = fallback_item_id
+                discarded_names.append(meta_file.name)
+
             if item_id:
                 _anonymized_path(item_id, paths).unlink(missing_ok=True)
                 _mapping_path(item_id, paths).unlink(missing_ok=True)
                 _draft_path(item_id, paths).unlink(missing_ok=True)
-            proc_file = _resolve_proc_file(data, paths)
-            if proc_file is not None:
-                proc_file.unlink(missing_ok=True)
+                if not isinstance(data, dict):
+                    for orphan_proc in paths.processing.glob(f"{glob.escape(item_id)}_*"):
+                        if orphan_proc.is_file():
+                            orphan_proc.unlink(missing_ok=True)
             meta_file.unlink(missing_ok=True)
             count += 1
-        except OSError:
+        except (OSError, TypeError, AttributeError):
             continue
     for df in list(paths.processing.glob("*.draft.json")):
         df.unlink(missing_ok=True)
@@ -1026,7 +1123,9 @@ def discard_pending_items(
         if prev_owners:
             note_parts.append(f"prev_owner={','.join(prev_owners)}")
         if reason:
-            note_parts.append(f"reason={reason}")
+            safe_reason = sanitize_audit_note_value(reason)
+            if safe_reason:
+                note_parts.append(f"reason={safe_reason}")
         logger.log_event(
             filename=", ".join(discarded_names[:10]),
             file_sha256="",
@@ -1288,6 +1387,8 @@ def refresh_pending_recheck_warnings(
         try:
             meta = json.loads(meta_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict):
             continue
         item_id = str(meta.get("item_id", "")).strip()
         if not item_id:

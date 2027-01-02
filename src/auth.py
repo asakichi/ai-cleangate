@@ -22,6 +22,7 @@ from src.common import (
     format_iso as _format_iso,
     now_jst as _now_jst,
     parse_iso as _parse_iso,
+    sqlite_immediate_tx,
 )
 from src.config import (
     IDLE_TIMEOUT_DEFAULT_MINUTES,
@@ -302,56 +303,56 @@ class AuthStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        return connect_sqlite(self.db_path, timeout=5.0)
+    def _connect(self, *, manual_tx: bool = False) -> sqlite3.Connection:
+        return connect_sqlite(self.db_path, timeout=5.0, manual_tx=manual_tx)
 
     def _init_db(self) -> None:
         now_iso = _format_iso(_now_jst())
-        with closing(self._connect()) as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS users (
-                    operator_id TEXT PRIMARY KEY,
-                    display_name TEXT NOT NULL,
-                    role TEXT NOT NULL CHECK (role IN ('operator', 'admin')),
-                    pin_salt TEXT NOT NULL,
-                    pin_hash TEXT NOT NULL,
-                    is_active INTEGER NOT NULL DEFAULT 1,
-                    failed_attempts INTEGER NOT NULL DEFAULT 0,
-                    locked_until TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        operator_id TEXT PRIMARY KEY,
+                        display_name TEXT NOT NULL,
+                        role TEXT NOT NULL CHECK (role IN ('operator', 'admin')),
+                        pin_salt TEXT NOT NULL,
+                        pin_hash TEXT NOT NULL,
+                        is_active INTEGER NOT NULL DEFAULT 1,
+                        failed_attempts INTEGER NOT NULL DEFAULT 0,
+                        locked_until TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
                 )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS auth_terminal_state (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    failed_attempts INTEGER NOT NULL DEFAULT 0,
-                    locked_until TEXT,
-                    updated_at TEXT NOT NULL
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS auth_terminal_state (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        failed_attempts INTEGER NOT NULL DEFAULT 0,
+                        locked_until TEXT,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
                 )
-                """
-            )
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO auth_terminal_state (id, failed_attempts, locked_until, updated_at)
-                VALUES (1, 0, NULL, ?)
-                """,
-                (now_iso,),
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS app_settings (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    updated_by TEXT NOT NULL
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO auth_terminal_state (id, failed_attempts, locked_until, updated_at)
+                    VALUES (1, 0, NULL, ?)
+                    """,
+                    (now_iso,),
                 )
-                """
-            )
-            conn.commit()
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS app_settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        updated_by TEXT NOT NULL
+                    )
+                    """
+                )
 
     def has_any_active_admin(self) -> bool:
         """有効な管理者アカウントが 1 名以上存在するか判定する."""
@@ -369,17 +370,43 @@ class AuthStore:
         *,
         now: datetime | None = None,
     ) -> AuthUser:
-        """初回起動時（有効管理者 0 名時）に初期管理者アカウントを作成する."""
-        if self.has_any_active_admin():
-            raise ValueError("管理者はすでに登録されているため、初期セットアップは実行できません。")
-        return self.add_user(
-            operator_id=operator_id,
-            display_name=display_name,
-            role="admin",
-            pin=pin,
-            actor_id="SYSTEM",
-            now=now,
-        )
+        """初回起動時（有効管理者 0 名時）に初期管理者アカウントを原子的に作成する."""
+        clean_id = validate_operator_id(operator_id)
+        clean_name = validate_display_name(display_name)
+        salt_hex, pin_hash = hash_pin(pin)
+        now_iso = _format_iso(_now_jst(now))
+
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                cnt_row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND is_active = 1"
+                ).fetchone()
+                if int(cnt_row["cnt"]) > 0:
+                    raise ValueError("管理者はすでに登録されているため、初期セットアップは実行できません。")
+                exists = conn.execute(
+                    "SELECT 1 FROM users WHERE operator_id = ?",
+                    (clean_id,),
+                ).fetchone()
+                if exists is not None:
+                    raise ValueError(f"ユーザー ID「{clean_id}」はすでに使用されています。")
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO users (
+                            operator_id, display_name, role, pin_salt, pin_hash,
+                            is_active, failed_attempts, locked_until, created_at, updated_at
+                        ) VALUES (?, ?, 'admin', ?, ?, 1, 0, NULL, ?, ?)
+                        """,
+                        (clean_id, clean_name, salt_hex, pin_hash, now_iso, now_iso),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise ValueError(f"ユーザー ID「{clean_id}」はすでに使用されています。") from exc
+                row = conn.execute(
+                    "SELECT * FROM users WHERE operator_id = ?",
+                    (clean_id,),
+                ).fetchone()
+        assert row is not None
+        return _row_to_user(row)
 
     def add_user(
         self,
@@ -391,7 +418,7 @@ class AuthStore:
         actor_id: str = "SYSTEM",
         now: datetime | None = None,
     ) -> AuthUser:
-        """新規担当者アカウントを登録する."""
+        """新規担当者アカウントを原子的に登録する."""
         _ = actor_id
         clean_id = validate_operator_id(operator_id)
         clean_name = validate_display_name(display_name)
@@ -399,28 +426,30 @@ class AuthStore:
         salt_hex, pin_hash = hash_pin(pin)
         now_iso = _format_iso(_now_jst(now))
 
-        with closing(self._connect()) as conn:
-            exists = conn.execute(
-                "SELECT 1 FROM users WHERE operator_id = ?",
-                (clean_id,),
-            ).fetchone()
-            if exists is not None:
-                raise ValueError(f"ユーザー ID「{clean_id}」はすでに使用されています。")
-
-            conn.execute(
-                """
-                INSERT INTO users (
-                    operator_id, display_name, role, pin_salt, pin_hash,
-                    is_active, failed_attempts, locked_until, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 1, 0, NULL, ?, ?)
-                """,
-                (clean_id, clean_name, clean_role, salt_hex, pin_hash, now_iso, now_iso),
-            )
-            conn.commit()
-            row = conn.execute(
-                "SELECT * FROM users WHERE operator_id = ?",
-                (clean_id,),
-            ).fetchone()
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                exists = conn.execute(
+                    "SELECT 1 FROM users WHERE operator_id = ?",
+                    (clean_id,),
+                ).fetchone()
+                if exists is not None:
+                    raise ValueError(f"ユーザー ID「{clean_id}」はすでに使用されています。")
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO users (
+                            operator_id, display_name, role, pin_salt, pin_hash,
+                            is_active, failed_attempts, locked_until, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, 1, 0, NULL, ?, ?)
+                        """,
+                        (clean_id, clean_name, clean_role, salt_hex, pin_hash, now_iso, now_iso),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise ValueError(f"ユーザー ID「{clean_id}」はすでに使用されています。") from exc
+                row = conn.execute(
+                    "SELECT * FROM users WHERE operator_id = ?",
+                    (clean_id,),
+                ).fetchone()
         assert row is not None
         return _row_to_user(row)
 
@@ -431,42 +460,42 @@ class AuthStore:
         actor_id: str = "SYSTEM",
         now: datetime | None = None,
     ) -> AuthUser:
-        """担当者を論理無効化（is_active = 0）する。最後の有効管理者は保護する."""
+        """担当者を論理無効化（is_active = 0）する。最後の有効管理者は BEGIN IMMEDIATE で保護する."""
         clean_id = operator_id.strip()
         if actor_id and actor_id != "SYSTEM" and actor_id == clean_id:
             raise ValueError("現在ログイン中の自分自身のアカウントは無効化できません。")
 
         now_iso = _format_iso(_now_jst(now))
-        with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT * FROM users WHERE operator_id = ?",
-                (clean_id,),
-            ).fetchone()
-            if row is None:
-                raise ValueError("指定されたユーザーが見つかりません。")
-            if not bool(row["is_active"]):
-                raise ValueError("指定されたユーザーはすでに無効化されています。")
-
-            if row["role"] == "admin":
-                cnt_row = conn.execute(
-                    "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND is_active = 1"
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                row = conn.execute(
+                    "SELECT * FROM users WHERE operator_id = ?",
+                    (clean_id,),
                 ).fetchone()
-                if int(cnt_row["cnt"]) <= 1:
-                    raise ValueError("最後の有効な管理者は削除（無効化）できません。")
+                if row is None:
+                    raise ValueError("指定されたユーザーが見つかりません。")
+                if not bool(row["is_active"]):
+                    raise ValueError("指定されたユーザーはすでに無効化されています。")
 
-            conn.execute(
-                """
-                UPDATE users
-                SET is_active = 0, failed_attempts = 0, locked_until = NULL, updated_at = ?
-                WHERE operator_id = ?
-                """,
-                (now_iso, clean_id),
-            )
-            conn.commit()
-            updated = conn.execute(
-                "SELECT * FROM users WHERE operator_id = ?",
-                (clean_id,),
-            ).fetchone()
+                if row["role"] == "admin":
+                    cnt_row = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND is_active = 1"
+                    ).fetchone()
+                    if int(cnt_row["cnt"]) <= 1:
+                        raise ValueError("最後の有効な管理者は削除（無効化）できません。")
+
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET is_active = 0, failed_attempts = 0, locked_until = NULL, updated_at = ?
+                    WHERE operator_id = ?
+                    """,
+                    (now_iso, clean_id),
+                )
+                updated = conn.execute(
+                    "SELECT * FROM users WHERE operator_id = ?",
+                    (clean_id,),
+                ).fetchone()
         assert updated is not None
         return _row_to_user(updated)
 
@@ -484,29 +513,29 @@ class AuthStore:
         salt_hex, pin_hash = hash_pin(new_pin)
         now_iso = _format_iso(_now_jst(now))
 
-        with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT * FROM users WHERE operator_id = ?",
-                (clean_id,),
-            ).fetchone()
-            if row is None:
-                raise ValueError("指定されたユーザーが見つかりません。")
-            if not bool(row["is_active"]):
-                raise ValueError("無効化済みのユーザーの PIN は変更できません。")
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                row = conn.execute(
+                    "SELECT * FROM users WHERE operator_id = ?",
+                    (clean_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("指定されたユーザーが見つかりません。")
+                if not bool(row["is_active"]):
+                    raise ValueError("無効化済みのユーザーの PIN は変更できません。")
 
-            conn.execute(
-                """
-                UPDATE users
-                SET pin_salt = ?, pin_hash = ?, failed_attempts = 0, locked_until = NULL, updated_at = ?
-                WHERE operator_id = ?
-                """,
-                (salt_hex, pin_hash, now_iso, clean_id),
-            )
-            conn.commit()
-            updated = conn.execute(
-                "SELECT * FROM users WHERE operator_id = ?",
-                (clean_id,),
-            ).fetchone()
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET pin_salt = ?, pin_hash = ?, failed_attempts = 0, locked_until = NULL, updated_at = ?
+                    WHERE operator_id = ?
+                    """,
+                    (salt_hex, pin_hash, now_iso, clean_id),
+                )
+                updated = conn.execute(
+                    "SELECT * FROM users WHERE operator_id = ?",
+                    (clean_id,),
+                ).fetchone()
         assert updated is not None
         return _row_to_user(updated)
 
@@ -558,18 +587,17 @@ class AuthStore:
         *,
         now: datetime | None = None,
     ) -> AuthResult:
-        """担当者 ID と個人 PIN を検証し、連続 5 回失敗時は 60 秒ロックを発動する."""
+        """担当者 ID と個人 PIN を検証し、連続 5 回失敗時は 60 秒ロックを原子的に発動する."""
         clean_id = operator_id.strip()
         now_dt = _now_jst(now)
         now_iso = _format_iso(now_dt)
 
+        # フェーズ 1: 短期読み取りで既存ロック状態および検証用ハッシュを取得（scrypt 中に DB 書込ロックを持たない）
         with closing(self._connect()) as conn:
             term_row = conn.execute(
-                "SELECT failed_attempts, locked_until FROM auth_terminal_state WHERE id = 1"
+                "SELECT locked_until FROM auth_terminal_state WHERE id = 1"
             ).fetchone()
-            term_failed = int(term_row["failed_attempts"]) if term_row else 0
             term_until = _parse_iso(term_row["locked_until"]) if term_row else None
-
             term_locked, term_rem = _is_lockout_active(term_until, now_dt)
             if term_locked:
                 return AuthResult(
@@ -578,95 +606,134 @@ class AuthStore:
                     locked_remaining_seconds=term_rem,
                     lockout_triggered=False,
                 )
-            if term_until is not None:
-                term_failed = 0
-                conn.execute(
-                    "UPDATE auth_terminal_state SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1",
-                    (now_iso,),
-                )
 
-            user_row = conn.execute(
-                "SELECT * FROM users WHERE operator_id = ?",
+            pre_user_row = conn.execute(
+                "SELECT is_active, locked_until, pin_salt, pin_hash FROM users WHERE operator_id = ?",
                 (clean_id,),
             ).fetchone()
-
-            user_failed = 0
-            if user_row is not None and bool(user_row["is_active"]):
-                user_failed = int(user_row["failed_attempts"])
-                user_until = _parse_iso(user_row["locked_until"])
+            if pre_user_row is not None and bool(pre_user_row["is_active"]):
+                user_until = _parse_iso(pre_user_row["locked_until"])
                 user_locked, user_rem = _is_lockout_active(user_until, now_dt)
                 if user_locked:
-                    conn.commit()
                     return AuthResult(
                         ok=False,
                         error=f"認証に連続して失敗したため、一時的にロックされています（残り {user_rem} 秒）。",
                         locked_remaining_seconds=user_rem,
                         lockout_triggered=False,
                     )
-                if user_until is not None:
-                    user_failed = 0
+
+        # フェーズ 2: トランザクション外で CPU 負荷の高い PIN ハッシュ検証を実行
+        candidate_salt = str(pre_user_row["pin_salt"]) if (pre_user_row and bool(pre_user_row["is_active"])) else ""
+        candidate_hash = str(pre_user_row["pin_hash"]) if (pre_user_row and bool(pre_user_row["is_active"])) else ""
+        verified_candidate = bool(candidate_salt and candidate_hash) and verify_pin_hash(
+            pin, candidate_salt, candidate_hash
+        )
+
+        # フェーズ 3: BEGIN IMMEDIATE で最新 DB 状態を再読込し、ロック判定・カウンタ更新を原子的に確定
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                term_row = conn.execute(
+                    "SELECT failed_attempts, locked_until FROM auth_terminal_state WHERE id = 1"
+                ).fetchone()
+                term_failed = int(term_row["failed_attempts"]) if term_row else 0
+                term_until = _parse_iso(term_row["locked_until"]) if term_row else None
+
+                term_locked, term_rem = _is_lockout_active(term_until, now_dt)
+                if term_locked:
+                    return AuthResult(
+                        ok=False,
+                        error=f"認証に連続して失敗したため、一時的にロックされています（残り {term_rem} 秒）。",
+                        locked_remaining_seconds=term_rem,
+                        lockout_triggered=False,
+                    )
+                if term_until is not None:
+                    term_failed = 0
+                    conn.execute(
+                        "UPDATE auth_terminal_state SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1",
+                        (now_iso,),
+                    )
+
+                user_row = conn.execute(
+                    "SELECT * FROM users WHERE operator_id = ?",
+                    (clean_id,),
+                ).fetchone()
+
+                user_failed = 0
+                if user_row is not None and bool(user_row["is_active"]):
+                    user_failed = int(user_row["failed_attempts"])
+                    user_until = _parse_iso(user_row["locked_until"])
+                    user_locked, user_rem = _is_lockout_active(user_until, now_dt)
+                    if user_locked:
+                        return AuthResult(
+                            ok=False,
+                            error=f"認証に連続して失敗したため、一時的にロックされています（残り {user_rem} 秒）。",
+                            locked_remaining_seconds=user_rem,
+                            lockout_triggered=False,
+                        )
+                    if user_until is not None:
+                        user_failed = 0
+                        conn.execute(
+                            "UPDATE users SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE operator_id = ?",
+                            (now_iso, clean_id),
+                        )
+
+                # 直前に無効化や PIN 変更が割り込んでいないことも再検証
+                pin_ok = (
+                    verified_candidate
+                    and user_row is not None
+                    and bool(user_row["is_active"])
+                    and str(user_row["pin_salt"]) == candidate_salt
+                    and str(user_row["pin_hash"]) == candidate_hash
+                )
+
+                if pin_ok:
+                    conn.execute(
+                        "UPDATE auth_terminal_state SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1",
+                        (now_iso,),
+                    )
                     conn.execute(
                         "UPDATE users SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE operator_id = ?",
                         (now_iso, clean_id),
                     )
+                    refreshed = conn.execute(
+                        "SELECT * FROM users WHERE operator_id = ?",
+                        (clean_id,),
+                    ).fetchone()
+                    assert refreshed is not None
+                    return AuthResult(ok=True, user=_row_to_user(refreshed))
 
-            pin_ok = (
-                user_row is not None
-                and bool(user_row["is_active"])
-                and verify_pin_hash(pin, str(user_row["pin_salt"]), str(user_row["pin_hash"]))
-            )
+                # 失敗時は DB 上の最新カウンタへ原子的に +1
+                new_term_failed = term_failed + 1
+                new_term_until: str | None = None
+                lockout_triggered = False
 
-            if pin_ok:
-                conn.execute(
-                    "UPDATE auth_terminal_state SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1",
-                    (now_iso,),
-                )
-                conn.execute(
-                    "UPDATE users SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE operator_id = ?",
-                    (now_iso, clean_id),
-                )
-                conn.commit()
-                refreshed = conn.execute(
-                    "SELECT * FROM users WHERE operator_id = ?",
-                    (clean_id,),
-                ).fetchone()
-                assert refreshed is not None
-                return AuthResult(ok=True, user=_row_to_user(refreshed))
-
-            # 失敗時は端末・対象ユーザー双方の失敗カウンタを加算
-            new_term_failed = term_failed + 1
-            new_term_until: str | None = None
-            lockout_triggered = False
-
-            if new_term_failed >= MAX_FAILED_ATTEMPTS:
-                new_term_until = _format_iso(now_dt + timedelta(seconds=LOCKOUT_SECONDS))
-                lockout_triggered = True
-
-            conn.execute(
-                """
-                UPDATE auth_terminal_state
-                SET failed_attempts = ?, locked_until = ?, updated_at = ?
-                WHERE id = 1
-                """,
-                (new_term_failed, new_term_until, now_iso),
-            )
-
-            if user_row is not None and bool(user_row["is_active"]):
-                new_user_failed = user_failed + 1
-                new_user_until: str | None = None
-                if new_user_failed >= MAX_FAILED_ATTEMPTS:
-                    new_user_until = _format_iso(now_dt + timedelta(seconds=LOCKOUT_SECONDS))
+                if new_term_failed >= MAX_FAILED_ATTEMPTS:
+                    new_term_until = _format_iso(now_dt + timedelta(seconds=LOCKOUT_SECONDS))
                     lockout_triggered = True
+
                 conn.execute(
                     """
-                    UPDATE users
+                    UPDATE auth_terminal_state
                     SET failed_attempts = ?, locked_until = ?, updated_at = ?
-                    WHERE operator_id = ?
+                    WHERE id = 1
                     """,
-                    (new_user_failed, new_user_until, now_iso, clean_id),
+                    (new_term_failed, new_term_until, now_iso),
                 )
 
-            conn.commit()
+                if user_row is not None and bool(user_row["is_active"]):
+                    new_user_failed = user_failed + 1
+                    new_user_until: str | None = None
+                    if new_user_failed >= MAX_FAILED_ATTEMPTS:
+                        new_user_until = _format_iso(now_dt + timedelta(seconds=LOCKOUT_SECONDS))
+                        lockout_triggered = True
+                    conn.execute(
+                        """
+                        UPDATE users
+                        SET failed_attempts = ?, locked_until = ?, updated_at = ?
+                        WHERE operator_id = ?
+                        """,
+                        (new_user_failed, new_user_until, now_iso, clean_id),
+                    )
 
         if lockout_triggered:
             return AuthResult(
@@ -751,20 +818,20 @@ class AuthStore:
         if updates:
             now_iso = _format_iso(_now_jst(now))
             clean_actor = (actor_id or "SYSTEM").strip() or "SYSTEM"
-            with closing(self._connect()) as conn:
-                for key, val in updates.items():
-                    conn.execute(
-                        """
-                        INSERT INTO app_settings (key, value, updated_at, updated_by)
-                        VALUES (?, ?, ?, ?)
-                        ON CONFLICT(key) DO UPDATE SET
-                            value = excluded.value,
-                            updated_at = excluded.updated_at,
-                            updated_by = excluded.updated_by
-                        """,
-                        (key, val, now_iso, clean_actor),
-                    )
-                conn.commit()
+            with closing(self._connect(manual_tx=True)) as conn:
+                with sqlite_immediate_tx(conn):
+                    for key, val in updates.items():
+                        conn.execute(
+                            """
+                            INSERT INTO app_settings (key, value, updated_at, updated_by)
+                            VALUES (?, ?, ?, ?)
+                            ON CONFLICT(key) DO UPDATE SET
+                                value = excluded.value,
+                                updated_at = excluded.updated_at,
+                                updated_by = excluded.updated_by
+                            """,
+                            (key, val, now_iso, clean_actor),
+                        )
 
         return self.get_settings()
 

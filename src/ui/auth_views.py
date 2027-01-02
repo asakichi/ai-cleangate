@@ -26,7 +26,7 @@ from src.ui.helpers import (
     operator_kwargs,
     render_bcp_inspect_preview,
 )
-from src.ui.session import logout_and_lock, rerun_app, reset_runtime_after_bcp_restore
+from src.ui.session import logout_and_lock, rerun_app, reset_runtime_after_bcp_restore, set_flash
 from src.ui_components import render_auth_hero, render_pending_owner_guard_card
 
 
@@ -65,6 +65,9 @@ def _handle_initial_admin_submit(auth_store: AuthStore, logger: AuditLogger) -> 
         st.session_state.pop("initial_setup_error_msg", None)
         st.session_state.pop("init_setup_admin_id", None)
         st.session_state.pop("init_setup_admin_name", None)
+        st.session_state.pop("_init_verified_bcp_passphrase", None)
+        st.session_state.pop("_init_verified_bcp_path", None)
+        st.session_state.pop("init_bcp_inspect", None)
     except ValueError as exc:
         st.session_state["initial_setup_error_msg"] = str(exc)
 
@@ -355,7 +358,7 @@ def render_other_pending_guard_screen(
                             **operator_kwargs(current_user),
                         )
                     except ClockAnomalyError as exc:
-                        st.error(str(exc))
+                        set_flash("workspace", "error", str(exc))
                         st.rerun()
                         return
                     st.session_state["confirm_other_discard"] = False

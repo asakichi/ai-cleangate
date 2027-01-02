@@ -22,6 +22,7 @@ from src.ui.helpers import (
     render_chips,
     threshold_to_preset_key,
 )
+from src.ui.session import render_flash, set_flash
 
 
 def render_admin_options_tab(
@@ -36,6 +37,8 @@ def render_admin_options_tab(
     if not has_permission(current_user.role, "manage_settings"):
         st.error("この操作は管理者のみ実行できます。")
         return
+
+    render_flash("options_tab")
 
     if clock_blocked:
         st.error("時刻異常を検知中のため、動作設定の変更は一時停止しています。")
@@ -96,7 +99,7 @@ def render_admin_options_tab(
                         ),
                         **operator_kwargs(current_user),
                     )
-                    st.success("設定を保存しました。")
+                    set_flash("options_tab", "success", "設定を保存しました。")
                     st.rerun()
                 except (ValueError, ClockAnomalyError) as exc:
                     st.error(str(exc))
@@ -122,6 +125,7 @@ def render_admin_options_tab(
                 if st.button("はい、完全に消去する", key="exec_clear_err_btn"):
                     clear_error_files()
                     st.session_state["confirm_clear_errors"] = False
+                    set_flash("options_tab", "success", "隔離ファイルを消去しました。")
                     st.rerun()
         else:
             with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):

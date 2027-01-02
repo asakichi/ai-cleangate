@@ -19,7 +19,7 @@ from typing import Any
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from src.common import compute_file_sha256, parse_sha256_sidecar_text
+from src.common import compute_bytes_sha256, compute_file_sha256, parse_sha256_sidecar_text
 from src.config import MAX_PASSPHRASE_LENGTH, MIN_PASSPHRASE_LENGTH
 
 ARCHIVE_MAGIC = b"CGBKP001"
@@ -83,6 +83,47 @@ def parse_sha256_sidecar(sidecar_path: Path) -> str:
         raise CryptoArchiveError(str(exc)) from exc
 
 
+def _require_strict_int(obj: dict[str, Any], key: str, *, error_message: str) -> int:
+    """JSON ヘッダから真偽値・null・文字列を排除した厳格な int 値を取り出す."""
+    val = obj.get(key)
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise CryptoArchiveError(error_message)
+    return val
+
+
+def _verify_digest_against_sidecar(
+    target_path: Path,
+    actual_sha256: str,
+    *,
+    required: bool = True,
+    expected_sha256: str | None = None,
+) -> tuple[str, bool]:
+    """算出済み SHA-256 を期待値または隣接 .sha256 と定数時間照合する."""
+    target = Path(target_path)
+    if expected_sha256 is not None:
+        exp = expected_sha256.strip().lower()
+        if len(exp) != 64 or any(c not in "0123456789abcdef" for c in exp):
+            raise CryptoArchiveError("指定された SHA-256 の形式が不正です。")
+        if not hmac.compare_digest(actual_sha256, exp):
+            raise CryptoArchiveError("ファイルの SHA-256 が一致しません（破損または改ざんの疑い）。")
+        return actual_sha256, True
+
+    sidecar = Path(f"{target}.sha256")
+    if not sidecar.is_file():
+        if required:
+            raise CryptoArchiveError(
+                f"整合性検証ファイル（{sidecar.name}）が見つかりません。アーカイブと .sha256 を同じフォルダへ配置してください。"
+            )
+        return actual_sha256, False
+
+    expected = parse_sha256_sidecar(sidecar)
+    if not hmac.compare_digest(actual_sha256, expected):
+        raise CryptoArchiveError(
+            f"ファイルの SHA-256 が {sidecar.name} と一致しません（破損または改ざんの疑い）。"
+        )
+    return actual_sha256, True
+
+
 def verify_sha256_sidecar(
     target_path: Path,
     *,
@@ -94,29 +135,12 @@ def verify_sha256_sidecar(
     if not target.is_file():
         raise CryptoArchiveError(f"対象ファイルが見つかりません: {target}")
     actual = compute_file_sha256(target)
-
-    if expected_sha256 is not None:
-        exp = expected_sha256.strip().lower()
-        if len(exp) != 64 or any(c not in "0123456789abcdef" for c in exp):
-            raise CryptoArchiveError("指定された SHA-256 の形式が不正です。")
-        if not hmac.compare_digest(actual, exp):
-            raise CryptoArchiveError("ファイルの SHA-256 が一致しません（破損または改ざんの疑い）。")
-        return actual, True
-
-    sidecar = Path(f"{target}.sha256")
-    if not sidecar.is_file():
-        if required:
-            raise CryptoArchiveError(
-                f"整合性検証ファイル（{sidecar.name}）が見つかりません。アーカイブと .sha256 を同じフォルダへ配置してください。"
-            )
-        return actual, False
-
-    expected = parse_sha256_sidecar(sidecar)
-    if not hmac.compare_digest(actual, expected):
-        raise CryptoArchiveError(
-            f"ファイルの SHA-256 が {sidecar.name} と一致しません（破損または改ざんの疑い）。"
-        )
-    return actual, True
+    return _verify_digest_against_sidecar(
+        target,
+        actual,
+        required=required,
+        expected_sha256=expected_sha256,
+    )
 
 
 def validate_passphrase(passphrase: str) -> str:
@@ -262,16 +286,23 @@ def decrypt_archive_to_directory(
     src = Path(archive_path)
     if not src.is_file():
         raise CryptoArchiveError(f"対象ファイルが見つかりません: {src}")
-    if src.stat().st_size > MAX_ARCHIVE_FILE_BYTES:
+
+    # 単一ハンドルから上限付き 1 回読込した blob に対してハッシュ検証と復号を連続実行（TOCTOU 回避）
+    try:
+        with src.open("rb") as fp:
+            blob = fp.read(MAX_ARCHIVE_FILE_BYTES + 1)
+    except OSError as exc:
+        raise CryptoArchiveError(f"アーカイブファイルの読み込みに失敗しました: {exc}") from exc
+    if len(blob) > MAX_ARCHIVE_FILE_BYTES:
         raise CryptoArchiveError("アーカイブファイルサイズが許容上限（512 MiB）を超えています。")
 
-    archive_sha256, _ = verify_sha256_sidecar(
+    archive_sha256, _ = _verify_digest_against_sidecar(
         src,
+        compute_bytes_sha256(blob),
         required=verify_sidecar,
         expected_sha256=expected_sha256,
     )
 
-    blob = src.read_bytes()
     min_prefix = len(ARCHIVE_MAGIC) + 4
     if len(blob) < min_prefix + 16 or not blob.startswith(ARCHIVE_MAGIC):
         raise CryptoArchiveError("AI CleanGate 暗号化アーカイブ形式ではありません。")
@@ -292,23 +323,32 @@ def decrypt_archive_to_directory(
     except (UnicodeDecodeError, ValueError) as exc:
         raise CryptoArchiveError("暗号化アーカイブのヘッダ解析に失敗しました。") from exc
 
-    if int(header.get("format_version", -1)) != ARCHIVE_FORMAT_VERSION:
+    format_version = _require_strict_int(
+        header,
+        "format_version",
+        error_message="未対応の暗号化アーカイブ版数です。",
+    )
+    if format_version != ARCHIVE_FORMAT_VERSION:
         raise CryptoArchiveError("未対応の暗号化アーカイブ版数です。")
-    actual_type = str(header.get("archive_type", ""))
-    if actual_type != expected_archive_type:
+    actual_type = header.get("archive_type")
+    if not isinstance(actual_type, str) or actual_type != expected_archive_type:
         raise CryptoArchiveError(
             f"アーカイブ種別が一致しません（期待: {expected_archive_type} / 実際: {actual_type or '不明'}）。"
         )
     if header.get("kdf") != "scrypt" or header.get("cipher") != "AES-256-GCM":
         raise CryptoArchiveError("未対応の暗号方式です。")
 
+    n_val = _require_strict_int(header, "scrypt_n", error_message="暗号化パラメータが破損しています。")
+    r_val = _require_strict_int(header, "scrypt_r", error_message="暗号化パラメータが破損しています。")
+    p_val = _require_strict_int(header, "scrypt_p", error_message="暗号化パラメータが破損しています。")
+    salt_hex = header.get("salt_hex")
+    nonce_hex = header.get("nonce_hex")
+    if not isinstance(salt_hex, str) or not isinstance(nonce_hex, str):
+        raise CryptoArchiveError("暗号化パラメータが破損しています。")
     try:
-        n_val = int(header["scrypt_n"])
-        r_val = int(header["scrypt_r"])
-        p_val = int(header["scrypt_p"])
-        salt = bytes.fromhex(str(header["salt_hex"]))
-        nonce = bytes.fromhex(str(header["nonce_hex"]))
-    except (KeyError, TypeError, ValueError) as exc:
+        salt = bytes.fromhex(salt_hex)
+        nonce = bytes.fromhex(nonce_hex)
+    except ValueError as exc:
         raise CryptoArchiveError("暗号化パラメータが破損しています。") from exc
 
     if (

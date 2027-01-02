@@ -131,7 +131,11 @@ cmd_enable() {
   [ "$ALLOW_INTERNAL_HID" -eq 1 ] && rebuild_args+=(--allow-internal-hid)
   "$TOOL_DEST" "${rebuild_args[@]}"
 
-  if [ "$ASSUME_YES" -ne 1 ] && [ -t 0 ]; then
+  if [ "$ASSUME_YES" -ne 1 ]; then
+    if [ ! -t 0 ]; then
+      echo "[ERROR] 非対話環境で USBGuard を有効化する場合は --yes を明示指定してください。" >&2
+      exit 1
+    fi
     echo ""
     echo "--- 生成された /etc/usbguard/rules.conf ---"
     cat /etc/usbguard/rules.conf

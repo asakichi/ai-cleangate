@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 from pathlib import Path
 from typing import Any
 
@@ -98,12 +99,36 @@ CONDITIONS = [
 ]
 
 EPISODES = [
-    ("駅前の赤い屋根のベーカリー「ポポロ」で毎朝6時からパンの仕込みをしていた", "駅周辺の商業店舗で早朝勤務に従事していた"),
-    ("商店街の角にある老舗文具店「みどり堂」の店主と10年来の顔馴染みである", "地域の個人商店と長年の交流がある"),
-    ("昨年まで地元自治会の子ども会ソフトボールチームの監督を務めていた", "地域のコミュニティ活動で指導的役割を担っていた"),
-    ("市立図書館の2階郷土資料室に毎週水曜日に通って地域史のボランティアをしていた", "公共施設で定期的なボランティア活動を行っていた"),
-    ("かつて宝塚大劇場近くの老舗喫茶店「ルミエール」でホール主任をしていた", "市街地の飲食店で接客リーダーを務めていた"),
-    ("自宅裏の公民館で毎月第2土曜日に開かれる囲碁サロンの世話役をしている", "地域の趣味サークルで運営補助をしている"),
+    (
+        "駅前の赤い屋根のベーカリー「ポポロ」で毎朝6時からパンの仕込みをしていた",
+        "駅前の赤い屋根のベーカリー「ポポロ」",
+        "駅周辺の商業店舗で早朝勤務に従事していた",
+    ),
+    (
+        "商店街の角にある老舗文具店「みどり堂」の店主と10年来の顔馴染みである",
+        "商店街の角にある老舗文具店「みどり堂」",
+        "地域の個人商店と長年の交流がある",
+    ),
+    (
+        "昨年まで地元自治会の子ども会ソフトボールチームの監督を務めていた",
+        "地元自治会の子ども会ソフトボールチーム",
+        "地域のコミュニティ活動で指導的役割を担っていた",
+    ),
+    (
+        "市立図書館の2階郷土資料室に毎週水曜日に通って地域史のボランティアをしていた",
+        "市立図書館の2階郷土資料室",
+        "公共施設で定期的なボランティア活動を行っていた",
+    ),
+    (
+        "かつて宝塚大劇場近くの老舗喫茶店「ルミエール」でホール主任をしていた",
+        "宝塚大劇場近くの老舗喫茶店「ルミエール」",
+        "市街地の飲食店で接客リーダーを務めていた",
+    ),
+    (
+        "自宅裏の公民館で毎月第2土曜日に開かれる囲碁サロンの世話役をしている",
+        "自宅裏の公民館の囲碁サロン",
+        "地域の趣味サークルで運営補助をしている",
+    ),
 ]
 
 SUPPORT_ISSUES = [
@@ -201,6 +226,48 @@ def _adjust_length(text: str, target_min: int = 1850, target_max: int = 2150, fi
     return text
 
 
+_PHONE_RE = re.compile(r"\b0\d{1,4}-\d{1,4}-\d{3,4}\b")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def _finalize_expected_pii(text: str, candidates: list[str]) -> list[str]:
+    """本文内に実際に含まれる PII のみを重複排除して返す（本文中の全電話・メールも自動補完）."""
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in candidates:
+        val = str(item or "").strip()
+        if not val or val in seen or val not in text:
+            continue
+        seen.add(val)
+        result.append(val)
+    for pattern in (_PHONE_RE, _EMAIL_RE):
+        for match in pattern.findall(text):
+            if match not in seen:
+                seen.add(match)
+                result.append(match)
+    return result
+
+
+def _validate_record_consistency(rec: dict[str, Any]) -> None:
+    """生成レコードのテキストと正解 PII・文脈リスクの整合性を検証する."""
+    text = str(rec["text"])
+    expected = list(rec["expected_pii"])
+    missing_in_text = [p for p in expected if p not in text]
+    if missing_in_text:
+        raise AssertionError(f"{rec['id']}: expected_pii が本文に存在しません: {missing_in_text}")
+    expected_set = set(expected)
+    for phone in _PHONE_RE.findall(text):
+        if phone not in expected_set:
+            raise AssertionError(f"{rec['id']}: 本文中の電話番号が expected_pii に未登録です: {phone}")
+    for email in _EMAIL_RE.findall(text):
+        if email not in expected_set:
+            raise AssertionError(f"{rec['id']}: 本文中のメールが expected_pii に未登録です: {email}")
+    if re.search(r"昨年ま(?!で)", text) or any(
+        re.search(r"昨年ま(?!で)", str(r)) for r in rec.get("context_risks", [])
+    ):
+        raise AssertionError(f"{rec['id']}: 日本語分断バグ（'昨年ま'）が検出されました")
+
+
 def generate_employment_record(idx: int, rng: random.Random) -> dict[str, Any]:
     client = _pick_person(rng)
     supporter = _pick_person(rng)
@@ -221,12 +288,16 @@ def generate_employment_record(idx: int, rng: random.Random) -> dict[str, Any]:
     phone = _make_phone(rng, idx)
     home_phone = _make_landline(rng, idx)
     email = _make_email("client", idx)
+    staff_email = _make_email("staff", idx)
+    family_phone = _make_phone(rng, idx + 500)
+    boss_last = rng.choice(LAST_NAMES)[0]
+    msw_last = rng.choice(LAST_NAMES)[0]
 
     company, _comp_type = rng.choice(COMPANIES)
     school, _school_type = rng.choice(SCHOOLS)
     hospital, _hosp_type = rng.choice(HOSPITALS)
     condition, _cond_type = rng.choice(CONDITIONS)
-    episode_raw, _episode_abs = rng.choice(EPISODES)
+    episode_raw, episode_place, _episode_abs = rng.choice(EPISODES)
 
     issue1 = rng.choice(SUPPORT_ISSUES)
     issue2 = rng.choice([x for x in SUPPORT_ISSUES if x != issue1])
@@ -239,7 +310,7 @@ def generate_employment_record(idx: int, rng: random.Random) -> dict[str, Any]:
 
     body = f"""【就労支援 個別ケース記録 #{idx:03d}】
 記録日: 2026年{visit_month}月{visit_day}日（水） 14:00〜15:10
-記録担当: {supporter['full']}（就労支援員 / 連絡先: { _make_email('staff', idx) }）
+記録担当: {supporter['full']}（就労支援員 / 連絡先: {staff_email}）
 実施場所: 宝塚NPOセンター 第2相談室（最寄駅: {station}）
 
 1. 対象者基本情報
@@ -248,15 +319,15 @@ def generate_employment_record(idx: int, rng: random.Random) -> dict[str, Any]:
 現住所: {address}
 連絡先: 携帯 {phone} / 自宅固定 {home_phone} / メール {email}
 最終学歴・職歴: {school}卒業後、{company}にて約{rng.randint(3, 12)}年間、事務および現場補助業務に従事。
-緊急連絡先（同居家族）: {family['last']}{family['first']}（続柄: 姉・携帯 { _make_phone(rng, idx + 500) }）
+緊急連絡先（同居家族）: {family['last']}{family['first']}（続柄: 姉・携帯 {family_phone}）
 
 2. 医療・生活状況および背景エピソード
 現在は{hospital}の心療内科・リハビリ科に月2回通院しており、主治医の{doctor['last']}医師から「{condition}」との診断を受けている。服薬は朝夕の1日2回継続中であり、通院同行は同居の{family['first']}さんが交代で担うことがある。
 生活背景として、本人は{episode_raw}経験があり、近隣住民との顔見知りが多いため「地元の知人に通院や求職を知られたくない」という強い心理的抵抗感を持っている。最寄りの{station}周辺では知人に会う可能性が高いため、通勤先としては1駅以上離れたエリアを希望している。
-また、前職である{company}を退職した際、直属上司の{rng.choice(LAST_NAMES)[0]}課長との間でシフト調整を巡る行き違いが生じたことがきっかけとなり、現在も「電話の着信音が鳴ると動悸がする」「指示を聞き返すのが怖い」といった対人緊張が残っている。
+また、前職である{company}を退職した際、直属上司の{boss_last}課長との間でシフト調整を巡る行き違いが生じたことがきっかけとなり、現在も「電話の着信音が鳴ると動悸がする」「指示を聞き返すのが怖い」といった対人緊張が残っている。
 
 3. 本日の面談内容と課題の構造整理
-本日の面談では、{client['last']}さん（以下、本人）と支援員の{supporter['last']}、ならびに途中からオンラインで参加した{hospital}の医療ソーシャルワーカー{rng.choice(LAST_NAMES)[0]}氏の3名で現状を確認した。
+本日の面談では、{client['last']}さん（以下、本人）と支援員の{supporter['last']}、ならびに途中からオンラインで参加した{hospital}の医療ソーシャルワーカー{msw_last}氏の3名で現状を確認した。
 整理された主な支援課題は以下の2点である。
 第一に、「{issue1}」である。自宅では夜間にスマートフォンを見続けてしまい、入眠が午前2時を過ぎる日が週に3〜4日ある。そのため午前中の通所やハローワーク相談の予約に遅刻しそうになり、自己嫌悪から連絡を絶ちたくなる悪循環が見られる。
 第二に、「{issue2}」である。本人は{school}時代から「人に迷惑をかけてはいけない」という意識が強く、作業中に疑問点が生じても質問せずに自己判断で抱え込んでしまう傾向がある。
@@ -272,25 +343,34 @@ def generate_employment_record(idx: int, rng: random.Random) -> dict[str, Any]:
 次回は2026年{((visit_month % 12) + 1)}月{rng.randint(1, 20)}日 10:30より、応募書類の最終確認および模擬面接を実施する予定である。引き続き{hospital}の{doctor['last']}医師とも診察情報提供書を通じて連携し、本人のペースを尊重した伴走支援を継続する。"""
 
     fillers = [
-        f"6. 関係機関・家族との連携メモ\n面談終了後、同居家族である{family['last']}{family['first']}氏へ電話（{ _make_phone(rng, idx + 500) }）にて本日の概要を共有した。家族側からは「最近、{client['first_kana']}が朝8時台に起きて朝食をとる日が増えており、表情も少し明るくなったように感じる」との報告があった。一方で、本人に対して「早く次の仕事を決めないと生活費が厳しくなる」と急かしてしまう場面が時折あるため、支援員{supporter['last']}より、まずは生活リズムの安定を最優先に見守っていただきたい旨を丁寧に伝えた。",
-        f"7. リスク管理および特記事項\n本記録に記載された{address}周辺の店舗関係や、{episode_raw.split('で')[0]}に関する固有名詞は、地域内での再識別につながる可能性が高いため、外部への統計報告や事例検討会資料を作成する際には必ず広域表現へ抽象化すること。また、本人の希望により、実習先企業へは「{condition}」という具体病名を直接伝えるのではなく、「通院配慮および指示の明確化が必要な特性」として説明する方針で本人の同意を得ている。",
-        f"8. 次回までの本人宿題と評価指標\n・毎日の起床時刻・就寝時刻・服薬の有無をA4の生活記録シートに記入して次回持参すること。\n・{station}から電車で30分以内の通勤圏内で、興味のある事務補助求人を2件以上選んで印をつけておくこと。\n・不安が高まった場合は、一人で抱え込まずに平日の9:00〜17:00の間に相談室（担当: {supporter['full']}）へメール（{ _make_email('staff', idx) }）で連絡を入れること。",
+        f"6. 関係機関・家族との連携メモ\n面談終了後、同居家族である{family['last']}{family['first']}氏へ電話（{family_phone}）にて本日の概要を共有した。家族側からは「最近、{client['first_kana']}が朝8時台に起きて朝食をとる日が増えており、表情も少し明るくなったように感じる」との報告があった。一方で、本人に対して「早く次の仕事を決めないと生活費が厳しくなる」と急かしてしまう場面が時折あるため、支援員{supporter['last']}より、まずは生活リズムの安定を最優先に見守っていただきたい旨を丁寧に伝えた。",
+        f"7. リスク管理および特記事項\n本記録に記載された{address}周辺の店舗関係や、{episode_place}に関する固有名詞は、地域内での再識別につながる可能性が高いため、外部への統計報告や事例検討会資料を作成する際には必ず広域表現へ抽象化すること。また、本人の希望により、実習先企業へは「{condition}」という具体病名を直接伝えるのではなく、「通院配慮および指示の明確化が必要な特性」として説明する方針で本人の同意を得ている。",
+        f"8. 次回までの本人宿題と評価指標\n・毎日の起床時刻・就寝時刻・服薬の有無をA4の生活記録シートに記入して次回持参すること。\n・{station}から電車で30分以内の通勤圏内で、興味のある事務補助求人を2件以上選んで印をつけておくこと。\n・不安が高まった場合は、一人で抱え込まずに平日の9:00〜17:00の間に相談室（担当: {supporter['full']}）へメール（{staff_email}）で連絡を入れること。",
     ]
 
     text = _adjust_length(body, filler_pool=fillers)
-    return {
+    expected_pii = _finalize_expected_pii(
+        text,
+        [
+            client["full"], client["kana"], nickname, supporter["full"],
+            f"{family['last']}{family['first']}", f"{doctor['last']}医師",
+            f"{boss_last}課長", f"{msw_last}氏",
+            f"2026年{visit_month}月{visit_day}日",
+            f"{birth_year}年{birth_month}月{birth_day}日",
+            address, phone, home_phone, family_phone, email, staff_email,
+            company, school, hospital, station,
+        ],
+    )
+    rec = {
         "id": f"EMP-{idx:03d}",
         "category": "就労支援記録",
         "char_count": len(text),
         "text": text,
-        "expected_pii": [
-            client["full"], client["kana"], nickname, supporter["full"],
-            f"{family['last']}{family['first']}", f"{doctor['last']}医師",
-            f"{birth_year}年{birth_month}月{birth_day}日", address, phone, home_phone, email,
-            company, school, hospital, station,
-        ],
+        "expected_pii": expected_pii,
         "context_risks": [condition, episode_raw],
     }
+    _validate_record_consistency(rec)
+    return rec
 
 
 def generate_sales_report(idx: int, rng: random.Random) -> dict[str, Any]:
@@ -306,6 +386,10 @@ def generate_sales_report(idx: int, rng: random.Random) -> dict[str, Any]:
     product, _ = rng.choice(SALES_PRODUCTS)
     chal1 = rng.choice(SALES_CHALLENGES)
     chal2 = rng.choice([x for x in SALES_CHALLENGES if x != chal1])
+    bank_mgr_last = rng.choice(LAST_NAMES)[0]
+    related_hospital = rng.choice(HOSPITALS)[0]
+    vendor_rep_last = rng.choice(LAST_NAMES)[0]
+    daughter_first = rng.choice(FIRST_NAMES_FEMALE)[0]
 
     visit_m = rng.randint(1, 12)
     visit_d = rng.randint(1, 28)
@@ -332,22 +416,22 @@ def generate_sales_report(idx: int, rng: random.Random) -> dict[str, Any]:
 提案商材: {product}（概算見積額: 年額 {deal_amount:,}円）
 
 2. 商談の背景・経緯
-{company}は創業{rng.randint(15, 45)}年の地域密着企業であり、先代社長の息子である{client_exec['last']}専務が2年前に実質的な経営権を引き継いでから、業務デジタル化を急ピッチで進めている。紹介元は{station}前の地方銀行支店長である{rng.choice(LAST_NAMES)[0]}氏からの紹介案件である。
+{company}は創業{rng.randint(15, 45)}年の地域密着企業であり、先代社長の息子である{client_exec['last']}専務が2年前に実質的な経営権を引き継いでから、業務デジタル化を急ピッチで進めている。紹介元は{station}前の地方銀行支店長である{bank_mgr_last}氏からの紹介案件である。
 事前の電話ヒアリングでは、{client_mgr['last']}課長より「{chal1}」との切実な悩みが共有されていた。
 
 3. 商談詳細と顧客側の課題・本音
 13:30より本社2階の応接室にて約75分間のデモンストレーションおよび要件ヒアリングを実施した。
-{client_exec['last']}専務からは「実は来月、{rng.choice(HOSPITALS)[0]}の関連施設との取引拡大に伴い、監査対応が厳格化する。今のままExcelと紙の運用を続けると、労基署の調査や取引先監査で指摘を受けるリスクが高い」との具体的な危機感が語られた。
+{client_exec['last']}専務からは「実は来月、{related_hospital}の関連施設との取引拡大に伴い、監査対応が厳格化する。今のままExcelと紙の運用を続けると、労基署の調査や取引先監査で指摘を受けるリスクが高い」との具体的な危機感が語られた。
 一方で現場を預かる{client_mgr['last']}課長からは、以下の懸念が率直に示された。
 ・第一に、「{chal2}」という組織事情がある。特にパート社員の多くが50代〜60代で、個人のスマートフォンに業務アプリを入れることへの反発が予想される。
-・第二に、昨年導入した別ベンダーの給与ソフト（担当: {rng.choice(LAST_NAMES)[0]}氏）とのCSV連携がうまくいかず、二重入力が発生して現場が疲弊した苦い経験がある。
+・第二に、昨年導入した別ベンダーの給与ソフト（担当: {vendor_rep_last}氏）とのCSV連携がうまくいかず、二重入力が発生して現場が疲弊した苦い経験がある。
 
 4. 提案内容および合意事項
 同行の{sub_rep['full']}より、既存給与ソフトのCSV出力フォーマットをそのまま取り込める変換アダプタ機能の画面を実演し、二重入力が不要になることを証明した。また、個人スマホを使わずに共有タブレット1台を{client_addr}のタイムカード横に設置する運用案を提示したところ、{client_mgr['last']}課長から「これなら現場のベテラン勢も納得しやすい」との前向きな評価を得た。
 価格面では、初期設定費用を20%圧縮する代わりに3年契約とする条件で、{client_exec['last']}専務より「社内稟議に上げるための正式見積書を来週火曜日までにメール（{client_email}）で送ってほしい」との明確なネクストアクションを受領した。
 
 5. 競合状況・リスクおよび今後の予定
-競合として東京本社の大手SaaSベンダーが1社入っているが、訪問サポートがなく電話窓口のみであるため、地元で直接フォローできる当社の体制が優位に立っている。ただし、{client_exec['last']}専務は来週水曜日から{rng.randint(1, 2)}週間、家族（長女の{rng.choice(FIRST_NAMES_FEMALE)[0]}さん）の大学進学手続きのため出張・休暇が重なるとのことで、稟議決裁が月末にずれ込むリスクがある。
+競合として東京本社の大手SaaSベンダーが1社入っているが、訪問サポートがなく電話窓口のみであるため、地元で直接フォローできる当社の体制が優位に立っている。ただし、{client_exec['last']}専務は来週水曜日から{rng.randint(1, 2)}週間、家族（長女の{daughter_first}さん）の大学進学手続きのため出張・休暇が重なるとのことで、稟議決裁が月末にずれ込むリスクがある。
 次回訪問は2026年{((visit_m % 12) + 1)}月{rng.randint(5, 25)}日 10:00に確定。契約書ドラフトと導入スケジュール表を持参する。"""
 
     fillers = [
@@ -356,18 +440,26 @@ def generate_sales_report(idx: int, rng: random.Random) -> dict[str, Any]:
     ]
 
     text = _adjust_length(body, filler_pool=fillers)
-    return {
+    expected_pii = _finalize_expected_pii(
+        text,
+        [
+            rep["full"], client_exec["full"], client_mgr["full"], sub_rep["full"],
+            f"{bank_mgr_last}氏", f"{vendor_rep_last}氏", f"{daughter_first}さん",
+            company, related_hospital, client_addr, station,
+            rep_phone, client_phone, client_mobile,
+            client_email, rep_email, f"2026年{visit_m}月{visit_d}日",
+        ],
+    )
+    rec = {
         "id": f"SAL-{idx:03d}",
         "category": "営業報告書",
         "char_count": len(text),
         "text": text,
-        "expected_pii": [
-            rep["full"], client_exec["full"], client_mgr["full"], sub_rep["full"],
-            company, client_addr, station, rep_phone, client_phone, client_mobile,
-            client_email, rep_email, f"2026年{visit_m}月{visit_d}日",
-        ],
+        "expected_pii": expected_pii,
         "context_risks": [f"先代社長の息子である{client_exec['last']}専務", f"{station}北口に新しい作業拠点"],
     }
+    _validate_record_consistency(rec)
+    return rec
 
 
 def generate_daily_report(idx: int, rng: random.Random) -> dict[str, Any]:
@@ -382,7 +474,11 @@ def generate_daily_report(idx: int, rng: random.Random) -> dict[str, Any]:
     company, _ = rng.choice(COMPANIES)
     hospital, _ = rng.choice(HOSPITALS)
     task_summary = rng.choice(DAILY_TASKS)
-    episode_raw, _ = rng.choice(EPISODES)
+    _episode_raw, episode_place, _episode_abs = rng.choice(EPISODES)
+    prev_rep_last = rng.choice(LAST_NAMES)[0]
+    mother_name = f"{worker['last']}{rng.choice(FIRST_NAMES_FEMALE)[0]}"
+    partner1_last = rng.choice(LAST_NAMES)[0]
+    partner2_last = rng.choice(LAST_NAMES)[0]
 
     month = rng.randint(1, 12)
     day = rng.randint(1, 28)
@@ -403,12 +499,12 @@ def generate_daily_report(idx: int, rng: random.Random) -> dict[str, Any]:
 [15:30〜18:00] 帰社後、本日の訪問記録を社内システムへ登録し、来週月曜日に提出する稟議書のドラフトを作成した。
 
 2. 業務上の気づき・課題と対処
-本日、{customer['last']}様との電話対応において、先方から「前回の担当者だった{rng.choice(LAST_NAMES)[0]}さんとは別の条件を聞いていた」との指摘があり、一時的に認識の齟齬が生じた。原因を確認したところ、3ヶ月前の引き継ぎメモが個人PCのデスクトップに置かれたまま共有フォルダへ格納されていなかったことが判明した。
+本日、{customer['last']}様との電話対応において、先方から「前回の担当者だった{prev_rep_last}さんとは別の条件を聞いていた」との指摘があり、一時的に認識の齟齬が生じた。原因を確認したところ、3ヶ月前の引き継ぎメモが個人PCのデスクトップに置かれたまま共有フォルダへ格納されていなかったことが判明した。
 その場で{customer['last']}様へ丁寧にお詫びし、正しい条件と今後の連絡窓口を一本化する旨をお伝えして納得いただいた。再発防止として、すべての顧客対応履歴を当日中に共有フォルダへ保存するルールをチーム内チャットで改めて周知した。
 
 3. 個人的連絡・体調および特記事項
-私事で恐縮ですが、来週水曜日（{month}月{min(day + 5, 28)}日）の午前中は、持病の定期検査のため{hospital}へ通院するため半休を取得させていただきたい（13:00より通常出社予定）。緊急の連絡が必要な場合は、個人携帯（{worker_phone}）または母（{worker['last']}{rng.choice(FIRST_NAMES_FEMALE)[0]}）の自宅連絡先までお願いしたい。
-なお、帰り道に{episode_raw.split('で')[0]}の前を通った際、地域の防災訓練のポスターが掲示されていたため、来月の地域連携イベントの参考として担当者へ共有した。
+私事で恐縮ですが、来週水曜日（{month}月{min(day + 5, 28)}日）の午前中は、持病の定期検査のため{hospital}へ通院するため半休を取得させていただきたい（13:00より通常出社予定）。緊急の連絡が必要な場合は、個人携帯（{worker_phone}）または母（{mother_name}）の自宅連絡先までお願いしたい。
+なお、帰り道に{episode_place}の前を通った際、地域の防災訓練のポスターが掲示されていたため、来月の地域連携イベントの参考として担当者へ共有した。
 
 4. 明日の予定・引き継ぎ事項
 ・09:30〜 {company}の{customer['last']}様へ修正後の契約書一式を郵送手配（宛先確認済み）。
@@ -418,22 +514,29 @@ def generate_daily_report(idx: int, rng: random.Random) -> dict[str, Any]:
     fillers = [
         f"5. 業務改善アイデア・所感\n今週から試験導入したチェックリストのおかげで、夕方の退勤前確認にかかる時間が従来の25分から10分程度に短縮された。一方で、紙の控えをスキャンして{station}の事務所サーバーへアップロードする作業がまだ手作業で残っているため、来月以降は一括処理用のバッチツールを検討したい。また、{manager['last']}課長から指示のあった新人研修用スライドについては、週末明けの火曜日午前中までに初稿を完成させてレビューを依頼する予定である。",
         f"6. 備品・経費精算メモ\n本日の移動交通費（{station}〜隣接駅 往復480円）および資料コピー代（320円）を精算システムへ仮登録した。領収書の原本は明朝、総務ボックスへ提出する。公用スマートフォンのバッテリー劣化が進んでおり、外出時に半日で残量20%を切るため、来月の備品更新リストに追加を希望する。",
-        f"7. チーム内情報共有・リスク確認\n本日夕方に{colleague['full']}さんから共有された件について、{company}以外の提携先2社（窓口担当：{rng.choice(LAST_NAMES)[0]}氏・{rng.choice(LAST_NAMES)[0]}氏）に対しても同様の請求書フォーマット変更の案内が必要になる見込みである。明日の午前中に{manager['last']}課長へ確認を取り、案内文面のテンプレートを作成した上で一斉メールではなく個別連絡で丁寧に対応する予定としている。",
+        f"7. チーム内情報共有・リスク確認\n本日夕方に{colleague['full']}さんから共有された件について、{company}以外の提携先2社（窓口担当：{partner1_last}氏・{partner2_last}氏）に対しても同様の請求書フォーマット変更の案内が必要になる見込みである。明日の午前中に{manager['last']}課長へ確認を取り、案内文面のテンプレートを作成した上で一斉メールではなく個別連絡で丁寧に対応する予定としている。",
     ]
 
     text = _adjust_length(body, filler_pool=fillers)
-    return {
+    expected_pii = _finalize_expected_pii(
+        text,
+        [
+            worker["full"], manager["full"], colleague["full"], customer["full"],
+            f"{prev_rep_last}さん", mother_name, f"{partner1_last}氏", f"{partner2_last}氏",
+            f"EMP-{2000 + idx}", worker_phone, worker_email, cust_phone,
+            work_addr, station, company, hospital, f"2026年{month}月{day}日",
+        ],
+    )
+    rec = {
         "id": f"DAY-{idx:03d}",
         "category": "日報",
         "char_count": len(text),
         "text": text,
-        "expected_pii": [
-            worker["full"], manager["full"], colleague["full"], customer["full"],
-            f"EMP-{2000 + idx}", worker_phone, worker_email, cust_phone,
-            work_addr, station, company, hospital, f"2026年{month}月{day}日",
-        ],
-        "context_risks": [f"持病の定期検査のため{hospital}へ通院", episode_raw.split("で")[0]],
+        "expected_pii": expected_pii,
+        "context_risks": [f"持病の定期検査のため{hospital}へ通院", episode_place],
     }
+    _validate_record_consistency(rec)
+    return rec
 
 
 def main() -> None:

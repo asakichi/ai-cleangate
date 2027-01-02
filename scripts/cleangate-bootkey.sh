@@ -52,6 +52,29 @@ AI CleanGate 起動鍵 USB 管理ツール (cleangate-bootkey.sh)
 EOF
 }
 
+_BOOTKEY_ENROLL_TMP_DIR=""
+_BOOTKEY_ENROLL_TMP_KEY=""
+_BOOTKEY_ENROLL_TMP_MNT=""
+
+_cleanup_bootkey_enroll_tmp() {
+  if [ -n "${_BOOTKEY_ENROLL_TMP_MNT:-}" ] && mountpoint -q "$_BOOTKEY_ENROLL_TMP_MNT" 2>/dev/null; then
+    umount "$_BOOTKEY_ENROLL_TMP_MNT" 2>/dev/null || true
+  fi
+  if [ -n "${_BOOTKEY_ENROLL_TMP_KEY:-}" ] && [ -f "$_BOOTKEY_ENROLL_TMP_KEY" ]; then
+    if command -v shred >/dev/null 2>&1; then
+      shred -u "$_BOOTKEY_ENROLL_TMP_KEY" 2>/dev/null || rm -f "$_BOOTKEY_ENROLL_TMP_KEY"
+    else
+      rm -f "$_BOOTKEY_ENROLL_TMP_KEY"
+    fi
+  fi
+  if [ -n "${_BOOTKEY_ENROLL_TMP_DIR:-}" ] && [ -d "$_BOOTKEY_ENROLL_TMP_DIR" ]; then
+    rm -rf "$_BOOTKEY_ENROLL_TMP_DIR"
+  fi
+  _BOOTKEY_ENROLL_TMP_DIR=""
+  _BOOTKEY_ENROLL_TMP_KEY=""
+  _BOOTKEY_ENROLL_TMP_MNT=""
+}
+
 require_root() {
   if [ "$(id -u)" -ne 0 ]; then
     echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
@@ -71,7 +94,9 @@ require_cmd() {
 
 detect_initramfs_backend() {
   if command -v dracut >/dev/null 2>&1; then
-    if [ -d /etc/dracut.conf.d ] || dpkg-query -W -f='${Status}' dracut-core 2>/dev/null | grep -q "install ok installed"; then
+    local dracut_status
+    dracut_status="$(dpkg-query -W -f='${Status}' dracut-core 2>/dev/null || true)"
+    if [ -d /etc/dracut.conf.d ] || grep -q "install ok installed" <<< "$dracut_status"; then
       echo "dracut"
       return 0
     fi
@@ -526,15 +551,15 @@ verify_dracut_initrd_contents() {
     return 0
   fi
   local has_crypttab has_usb has_ext4 builtin_file
-  has_crypttab="$(echo "$listing" | grep -qE '(^|/)etc/crypttab$' && echo "OK" || echo "未検出")"
-  has_usb="$(echo "$listing" | grep -qE 'usb-storage|usb_storage' && echo "OK" || echo "未検出")"
+  has_crypttab="$(grep -qE '(^|/)etc/crypttab$' <<< "$listing" && echo "OK" || echo "未検出")"
+  has_usb="$(grep -qE 'usb-storage|usb_storage' <<< "$listing" && echo "OK" || echo "未検出")"
   builtin_file="/usr/lib/modules/${kver}/modules.builtin"
   [ -f "$builtin_file" ] || builtin_file="/lib/modules/${kver}/modules.builtin"
-  if echo "$listing" | grep -qE 'ext4\.ko'; then
+  if grep -qE 'ext4\.ko' <<< "$listing"; then
     has_ext4="OK"
   elif [ -f "$builtin_file" ] && grep -qE '/ext4\.ko$' "$builtin_file"; then
     has_ext4="OK(builtin)"
-  elif echo "$listing" | grep -qE 'fsck\.ext4|rootfstype=ext4'; then
+  elif grep -qE 'fsck\.ext4|rootfstype=ext4' <<< "$listing"; then
     has_ext4="OK(builtin)"
   else
     has_ext4="未検出"
@@ -612,7 +637,9 @@ cryptsetup_add_key_to_slot() {
   local slot="$1"
   local luks_dev="$2"
   local key_file="$3"
-  if cryptsetup luksAddKey --help 2>&1 | grep -q -- '--new-key-slot'; then
+  local help_out
+  help_out="$(cryptsetup luksAddKey --help 2>&1 || true)"
+  if grep -q -- '--new-key-slot' <<< "$help_out"; then
     cryptsetup luksAddKey --new-key-slot "$slot" "$luks_dev" "$key_file"
   else
     cryptsetup luksAddKey --key-slot "$slot" "$luks_dev" "$key_file"
@@ -922,27 +949,13 @@ cmd_enroll() {
     exit 0
   fi
 
-  local tmp_dir tmp_key tmp_mnt
-  tmp_dir="$(mktemp -d)"
-  chmod 0700 "$tmp_dir"
-  tmp_key="$tmp_dir/$BOOTKEY_FILENAME"
-  tmp_mnt="$tmp_dir/mnt"
-  mkdir -p "$tmp_mnt"
-
-  cleanup_enroll() {
-    if mountpoint -q "$tmp_mnt" 2>/dev/null; then
-      umount "$tmp_mnt" 2>/dev/null || true
-    fi
-    if [ -f "$tmp_key" ]; then
-      if command -v shred >/dev/null 2>&1; then
-        shred -u "$tmp_key" 2>/dev/null || rm -f "$tmp_key"
-      else
-        rm -f "$tmp_key"
-      fi
-    fi
-    rm -rf "$tmp_dir"
-  }
-  trap cleanup_enroll EXIT
+  # EXIT trap から参照するため関数 local 変数ではなくグローバル変数で一時資産を管理する
+  _BOOTKEY_ENROLL_TMP_DIR="$(mktemp -d)"
+  chmod 0700 "$_BOOTKEY_ENROLL_TMP_DIR"
+  _BOOTKEY_ENROLL_TMP_KEY="$_BOOTKEY_ENROLL_TMP_DIR/$BOOTKEY_FILENAME"
+  _BOOTKEY_ENROLL_TMP_MNT="$_BOOTKEY_ENROLL_TMP_DIR/mnt"
+  mkdir -p "$_BOOTKEY_ENROLL_TMP_MNT"
+  trap _cleanup_bootkey_enroll_tmp EXIT
 
   echo "[1/6] USB メモリの既存マウントを解除し、GPT + ext4 (LABEL=$BOOTKEY_LABEL) で初期化しています..."
   while IFS= read -r mp; do
@@ -958,7 +971,7 @@ cmd_enroll() {
 
   local usb_part=""
   for _ in $(seq 1 20); do
-    usb_part="$(lsblk -nr -o PATH,TYPE "$c_path" | awk '$2=="part" {print $1; exit}')"
+    usb_part="$(lsblk -nr -o PATH,TYPE "$c_path" | awk '$2=="part" && !found {print $1; found=1}')"
     if [ -n "$usb_part" ] && [ -b "$usb_part" ]; then
       break
     fi
@@ -972,19 +985,19 @@ cmd_enroll() {
   mkfs.ext4 -F -q -L "$BOOTKEY_LABEL" "$usb_part"
 
   echo "[2/6] 4096 バイトの高エントロピー鍵ファイルを生成して USB へ書き込んでいます..."
-  dd if=/dev/urandom of="$tmp_key" bs=4096 count=1 status=none
-  chmod 0400 "$tmp_key"
+  dd if=/dev/urandom of="$_BOOTKEY_ENROLL_TMP_KEY" bs=4096 count=1 status=none
+  chmod 0400 "$_BOOTKEY_ENROLL_TMP_KEY"
 
-  mount -t ext4 "$usb_part" "$tmp_mnt"
-  install -o root -g root -m 0400 "$tmp_key" "$tmp_mnt/$BOOTKEY_FILENAME"
+  mount -t ext4 "$usb_part" "$_BOOTKEY_ENROLL_TMP_MNT"
+  install -o root -g root -m 0400 "$_BOOTKEY_ENROLL_TMP_KEY" "$_BOOTKEY_ENROLL_TMP_MNT/$BOOTKEY_FILENAME"
   sync
-  umount "$tmp_mnt"
+  umount "$_BOOTKEY_ENROLL_TMP_MNT"
 
   echo "[3/6] LUKS スロット $slot へ起動鍵を登録します（現在の手動パスフレーズを入力してください）..."
-  cryptsetup_add_key_to_slot "$slot" "$luks_dev" "$tmp_key"
+  cryptsetup_add_key_to_slot "$slot" "$luks_dev" "$_BOOTKEY_ENROLL_TMP_KEY"
 
   echo "      登録した起動鍵での復号テストを実施しています..."
-  if ! cryptsetup open --test-passphrase --key-file "$tmp_key" "$luks_dev"; then
+  if ! cryptsetup open --test-passphrase --key-file "$_BOOTKEY_ENROLL_TMP_KEY" "$luks_dev"; then
     echo "[ERROR] 登録鍵の復号テストに失敗しました。スロット $slot をロールバック削除します。" >&2
     cryptsetup luksKillSlot "$luks_dev" "$slot" || true
     exit 1
@@ -1007,6 +1020,9 @@ cmd_enroll() {
 
   echo "[6/6] ローカル管理台帳 ($LEDGER_PATH) へメタデータを記録しています（鍵本体は保存しません）..."
   record_ledger_entry "enroll" "$slot" "$role" "$memo" "$c_vendor" "$c_model" "$c_serial" "$luks_dev"
+
+  _cleanup_bootkey_enroll_tmp
+  trap - EXIT
 
   echo ""
   echo "[完了] 起動鍵 USB（role=$role / スロット $slot）の登録が完了しました！"

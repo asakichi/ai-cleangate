@@ -22,6 +22,7 @@ from src.audit_log import (
     AuditLogger,
     ClockAnomalyError,
     detect_clock_anomaly,
+    sanitize_audit_note_value,
 )
 from src.auth import AuthStore, has_permission, verify_admin_reauth
 from src.common import JST, format_iso, now_jst
@@ -393,7 +394,7 @@ class ClockGuard:
             note_parts.append("resolved_future_jump=1")
             if status.trusted_latest_iso:
                 note_parts.append(f"prev_reference={status.trusted_latest_iso}")
-        clean_note = note.strip()
+        clean_note = sanitize_audit_note_value(note)
         if clean_note:
             note_parts.append(f"note={clean_note}")
 
@@ -477,7 +478,7 @@ class ClockGuard:
                 ),
             )
 
-        clean_reason = reason.strip()
+        clean_reason = sanitize_audit_note_value(reason)
         if requires_adjust_reason(delta_seconds) and not clean_reason:
             return TimeAdjustResult(
                 ok=False,
@@ -496,11 +497,12 @@ class ClockGuard:
         after_iso = format_iso(after_dt)
 
         if not helper_ok:
+            safe_error = sanitize_audit_note_value(helper_output[:200])
             note_parts = [
                 f"before={before_iso}",
                 f"target={after_iso}",
                 f"delta_sec={delta_seconds}",
-                f"error={helper_output[:200]}",
+                f"error={safe_error}",
             ]
             if clean_reason:
                 note_parts.append(f"reason={clean_reason}")

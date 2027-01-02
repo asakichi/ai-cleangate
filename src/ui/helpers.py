@@ -33,6 +33,7 @@ from src.config import (
 )
 from src.dictionary import STANDARD_DICTIONARY_CATEGORY_LABELS
 from src.pipeline import ingest_uploaded_file, item_needs_attention, list_pending_reviews
+from src.ui.session import set_flash
 from src.ui_components import render_bcp_inspect_card
 
 UPLOAD_TYPES = sorted(ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS)
@@ -766,7 +767,7 @@ def process_uploaded_files(
             )
         except ClockAnomalyError as exc:
             progress.empty()
-            st.error(str(exc))
+            set_flash("workspace", "error", str(exc))
             st.rerun()
             return
         if not outcome.success:
@@ -825,7 +826,7 @@ def process_usb_selected_files(
             )
         except ClockAnomalyError as exc:
             progress.empty()
-            st.error(str(exc))
+            set_flash("workspace", "error", str(exc))
             st.rerun()
             return
         if not outcome.success:

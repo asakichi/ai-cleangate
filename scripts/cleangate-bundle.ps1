@@ -243,6 +243,7 @@ function Invoke-BundleMain {
         "tests/test_kiosk_prep_script.py",
         "tests/test_priv_helper.py",
         "tests/test_kiosk_scripts.py",
+        "tests/test_phase1_hardening.py",
         "tests/sample_data/sample_01_consultation.txt",
         "tests/sample_data/sample_02_report.csv",
         "tests/sample_data/sample_03_interview.xlsx",

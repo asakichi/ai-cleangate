@@ -318,7 +318,11 @@ cmd_revoke_kiosk_privs() {
     exit 1
   fi
 
-  if [ "$ASSUME_YES" -ne 1 ] && [ -t 0 ]; then
+  if [ "$ASSUME_YES" -ne 1 ]; then
+    if [ ! -t 0 ]; then
+      echo "[ERROR] 非対話環境で特権剥奪を実行する場合は --yes を明示指定してください。" >&2
+      exit 1
+    fi
     echo "対象ユーザー : $KIOSK_USER"
     echo "現在の所属   : $(id "$KIOSK_USER")"
     echo "保守管理者   : $ADMIN_USER ($(id -nG "$ADMIN_USER"))"

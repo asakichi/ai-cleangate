@@ -53,6 +53,7 @@ from src.ui.session import (
     close_help_dialog,
     dialog_kwargs,
     logout_and_lock,
+    set_flash,
     persist_active_detail_draft,
 )
 from src.ui_components import (
@@ -1002,7 +1003,7 @@ def render_list_screen(
                             **operator_kwargs(current_user),
                         )
                     except ClockAnomalyError as exc:
-                        st.error(str(exc))
+                        set_flash("workspace", "error", str(exc))
                         st.rerun()
                         return
                     st.session_state["show_add_uploader"] = False

@@ -524,7 +524,8 @@ def _stage_and_verify_backup(
     except (OSError, ValueError) as exc:
         raise ValueError(f"backup_manifest.json の読み込みに失敗しました: {exc}") from exc
 
-    if int(manifest.get("format_version", -1)) != MANIFEST_FORMAT_VERSION:
+    manifest_version = manifest.get("format_version")
+    if isinstance(manifest_version, bool) or not isinstance(manifest_version, int) or manifest_version != MANIFEST_FORMAT_VERSION:
         raise ValueError("未対応のバックアップマニフェスト版数です。")
 
     files_spec = manifest.get("files")
@@ -544,8 +545,11 @@ def _stage_and_verify_backup(
         fpath = stage_dir / rel
         if not fpath.is_file() or not isinstance(meta, dict):
             raise ValueError(f"マニフェスト記載ファイルが欠損しています: {rel}")
-        exp_sha = str(meta.get("sha256", "")).strip().lower()
-        exp_size = int(meta.get("size", -1))
+        exp_sha_raw = meta.get("sha256")
+        exp_size = meta.get("size")
+        if not isinstance(exp_sha_raw, str) or isinstance(exp_size, bool) or not isinstance(exp_size, int) or exp_size < 0:
+            raise ValueError(f"マニフェスト記載のメタ情報が不正です: {rel}")
+        exp_sha = exp_sha_raw.strip().lower()
         if fpath.stat().st_size != exp_size:
             raise ValueError(f"ファイルサイズがマニフェストと一致しません: {rel}")
         actual_sha = compute_file_sha256(fpath)
@@ -588,13 +592,17 @@ def _stage_and_verify_backup(
 
     local_policy = load_plan_policy(local_plan_policy_path)
     backup_policy = manifest.get("plan_policy") if isinstance(manifest.get("plan_policy"), dict) else {}
+    backup_retention_raw = backup_policy.get("audit_retention_days", local_policy.audit_retention_days)
+    if isinstance(backup_retention_raw, bool) or not isinstance(backup_retention_raw, int):
+        backup_retention_days = -1
+    else:
+        backup_retention_days = backup_retention_raw
     policy_differs = bool(
         local_plan_policy_path.is_file()
         and backup_policy
         and (
             str(backup_policy.get("plan", "")) != local_policy.plan
-            or int(backup_policy.get("audit_retention_days", local_policy.audit_retention_days))
-            != local_policy.audit_retention_days
+            or backup_retention_days != local_policy.audit_retention_days
         )
     )
 
@@ -629,7 +637,7 @@ def inspect_bcp_backup(
                 local_plan_policy_path=local_plan_policy_path,
                 expected_sha256=expected_sha256,
             )
-    except (CryptoArchiveError, ValueError, OSError, sqlite3.Error) as exc:
+    except (CryptoArchiveError, ValueError, TypeError, OSError, sqlite3.Error) as exc:
         return BcpInspectResult(ok=False, message=str(exc), archive_path=path)
 
     manifest = staged.manifest
@@ -846,17 +854,38 @@ def _apply_restored_state(
 
     def _rollback_live_dbs() -> list[str]:
         rollback_errors: list[str] = []
-        if pre_restore_dir is not None:
-            if pre_snapshot.had_audit_db and (pre_restore_dir / "audit.db").is_file():
+
+        def _remove_sqlite_with_sidecars(db_path: Path, label: str) -> None:
+            for candidate in (
+                db_path,
+                Path(f"{db_path}-wal"),
+                Path(f"{db_path}-shm"),
+                Path(f"{db_path}-journal"),
+            ):
+                try:
+                    candidate.unlink(missing_ok=True)
+                except OSError as rb_exc:
+                    rollback_errors.append(f"{label} 掃除失敗 ({candidate.name}): {rb_exc}")
+
+        if pre_snapshot.had_audit_db:
+            if pre_restore_dir is not None and (pre_restore_dir / "audit.db").is_file():
                 try:
                     _sqlite_online_backup(pre_restore_dir / "audit.db", paths.audit_db)
                 except (OSError, sqlite3.Error, ValueError) as rb_exc:
                     rollback_errors.append(f"audit.db 復元失敗: {rb_exc}")
-            if pre_snapshot.had_dict_db and (pre_restore_dir / "dictionary.db").is_file():
+        else:
+            # 初期セットアップ復元など元々 audit.db がなかった場合は途中作成物を完全撤去（端末ブリック防止）
+            _remove_sqlite_with_sidecars(paths.audit_db, "audit.db")
+
+        if pre_snapshot.had_dict_db:
+            if pre_restore_dir is not None and (pre_restore_dir / "dictionary.db").is_file():
                 try:
                     _sqlite_online_backup(pre_restore_dir / "dictionary.db", paths.dictionary_db)
                 except (OSError, sqlite3.Error, ValueError) as rb_exc:
                     rollback_errors.append(f"dictionary.db 復元失敗: {rb_exc}")
+        else:
+            _remove_sqlite_with_sidecars(paths.dictionary_db, "dictionary.db")
+
         if created_policy_file and not pre_snapshot.had_policy_file:
             try:
                 plan_policy_path.unlink(missing_ok=True)
@@ -999,7 +1028,7 @@ def restore_bcp_backup(
                 local_plan_policy_path=plan_policy_path,
                 expected_sha256=expected_sha256,
             )
-        except (CryptoArchiveError, ValueError, OSError, sqlite3.Error) as exc:
+        except (CryptoArchiveError, ValueError, TypeError, OSError, sqlite3.Error) as exc:
             return BcpRestoreResult(ok=False, message=str(exc))
 
         staged_audit = stage_dir / "db" / "audit.db"

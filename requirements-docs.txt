@@ -1,0 +1,4 @@
+# 営業資料・図表生成スクリプト（scripts/build_sales_deck.py, scripts/generate_deck_assets.py）専用の任意依存
+# 本番端末（オフラインキオスク）への導入は不要。開発・資料作成環境でのみ `pip install -r requirements-docs.txt` で使用する。
+python-pptx>=1.0.0
+Pillow>=10.0.0

@@ -25,15 +25,28 @@ usage() {
 AI CleanGate OS 自動ログイン・自動起動セットアップ (setup-kiosk-autologin.sh)
 
 使い方:
-  sudo bash scripts/setup-kiosk-autologin.sh enable [対象ユーザー名] [--keep-os-lock]
+  sudo bash scripts/setup-kiosk-autologin.sh enable [対象ユーザー名] [--keep-os-lock] [--force]
       GDM3 自動ログイン・CleanGate 自動起動・スタンバイ復帰ロック抑止（既定）を有効化
 
-  sudo bash scripts/setup-kiosk-autologin.sh disable [対象ユーザー名]
+  sudo bash scripts/setup-kiosk-autologin.sh disable [対象ユーザー名] [--force]
       自動ログイン・自動起動・dconf ロック抑止を解除して初期状態へ戻す
 
   sudo bash scripts/setup-kiosk-autologin.sh status [対象ユーザー名]
       現在の自動ログイン・自動起動・ロック設定の状態を表示
 EOF
+}
+
+guard_against_dedicated_kiosk() {
+  local force_flag="${1:-0}"
+  if [ "$force_flag" -eq 1 ]; then
+    return 0
+  fi
+  if [ -f /usr/share/wayland-sessions/cleangate-kiosk.desktop ] || [ -d /etc/dconf/db/cleangate-kiosk.d ]; then
+    echo "[ERROR] 専用キオスク構成（setup-gnome-kiosk.sh）が導入済みです。" >&2
+    echo "        この旧デスクトップ用スクリプトを実行すると GDM3 / dconf 設定が競合破壊されます。" >&2
+    echo "        専用キオスクの操作は scripts/kiosk/setup-gnome-kiosk.sh を使用してください（強制実行時は --force）。" >&2
+    exit 1
+  fi
 }
 
 require_root() {
@@ -219,14 +232,18 @@ cmd_enable() {
   require_root
   local target_arg=""
   local keep_os_lock=0
+  local force_mode=0
 
   while [ $# -gt 0 ]; do
     case "$1" in
       --keep-os-lock) keep_os_lock=1; shift ;;
+      --force) force_mode=1; shift ;;
       -*) echo "[ERROR] 不明なオプション: $1" >&2; usage; exit 1 ;;
       *) target_arg="$1"; shift ;;
     esac
   done
+
+  guard_against_dedicated_kiosk "$force_mode"
 
   local user user_home
   user="$(resolve_target_user "$target_arg")"
@@ -254,7 +271,19 @@ cmd_enable() {
 
 cmd_disable() {
   require_root
-  local target_arg="${1:-}"
+  local target_arg=""
+  local force_mode=0
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force) force_mode=1; shift ;;
+      -*) echo "[ERROR] 不明なオプション: $1" >&2; usage; exit 1 ;;
+      *) target_arg="$1"; shift ;;
+    esac
+  done
+
+  guard_against_dedicated_kiosk "$force_mode"
+
   local user user_home
   user="$(resolve_target_user "$target_arg")"
   user_home="$(resolve_user_home "$user")"

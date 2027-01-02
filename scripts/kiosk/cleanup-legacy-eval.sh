@@ -263,7 +263,11 @@ cleanup_legacy_desktop_and_configs() {
 cmd_run() {
   require_root
   validate_username "$KIOSK_USER"
-  if [ "$DRY_RUN" -eq 0 ] && [ "$ASSUME_YES" -ne 1 ] && [ -t 0 ]; then
+  if [ "$DRY_RUN" -eq 0 ] && [ "$ASSUME_YES" -ne 1 ]; then
+    if [ ! -t 0 ]; then
+      echo "[ERROR] 非対話環境で削除処理を実行する場合は --yes を明示指定してください（確認のみは dry-run サブコマンド）。" >&2
+      exit 1
+    fi
     echo "=== AI CleanGate 不要パッケージ（Firefox）＆旧ファイル掃除 ==="
     echo "保護対象 (/opt/ai-cleangate, /var/lib/cleangate/DATA, /etc/cleangate, ollama, reload-touchpad) は一切削除しません。"
     read -r -p "Firefox のアンインストールおよび旧ホーム配置・キャッシュの掃除を実行しますか？ [y/N]: " ans

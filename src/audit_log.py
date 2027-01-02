@@ -85,6 +85,20 @@ _META_LAST_CLOCK_CHECK_ACTION_KEY = "last_clock_check_action"
 _META_CLOCK_MONITOR_STARTED_AT_KEY = "clock_monitor_started_at"
 
 
+def sanitize_audit_note_value(value: str) -> str:
+    """構造化 note（'; ' 区切り）に埋め込む自由記述値から区切り文字・改行を無害化する."""
+    cleaned = str(value or "").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    cleaned = cleaned.replace(";", "；")
+    return cleaned.strip()
+
+
+def _has_clock_untrusted_marker(note: str) -> bool:
+    """';' 区切りの独立トークンとして CLOCK_UNTRUSTED_MARKER が存在するかを厳密判定する."""
+    if not note:
+        return False
+    return any(part.strip() == CLOCK_UNTRUSTED_MARKER for part in str(note).split(";"))
+
+
 class ClockAnomalyError(RuntimeError):
     """OS 時刻異常（巻き戻し・未来飛び・リリース下限違反）により業務処理・ログ書込をブロックした例外."""
 
@@ -138,8 +152,7 @@ def _is_untrusted_clock_row(row: dict[str, Any]) -> bool:
         return True
     if action in {"TIME_ADJUST", "TIME_CHECK"} and str(row.get("status", "")) not in {"PASS", "INFO"}:
         return True
-    note = str(row.get("note", ""))
-    return CLOCK_UNTRUSTED_MARKER in note
+    return _has_clock_untrusted_marker(str(row.get("note", "")))
 
 
 def _compute_clock_reference_from_rows(
@@ -260,7 +273,13 @@ class AuditLogger:
         self._init_db()
 
     def _connect(self, *, manual_tx: bool = False) -> sqlite3.Connection:
-        return connect_sqlite(self.db_path, timeout=5.0, manual_tx=manual_tx)
+        conn = connect_sqlite(self.db_path, timeout=5.0, manual_tx=manual_tx)
+        conn.create_function(
+            "cg_has_clock_untrusted_marker",
+            1,
+            lambda note_val: 1 if _has_clock_untrusted_marker(str(note_val or "")) else 0,
+        )
+        return conn
 
     @staticmethod
     def _create_audit_logs_table_sql(table_name: str = "audit_logs") -> str:
@@ -328,10 +347,11 @@ class AuditLogger:
         """現在の監査ログ保持ポリシー設定を読み込む."""
         return load_plan_policy(self.policy_path)
 
+    _NOTE_TOKEN_UNTRUSTED_ABSENT_SQL = "cg_has_clock_untrusted_marker(note) = 0"
     _TRUSTED_CLOCK_WHERE_SQL = (
         "action != 'CLOCK_ANOMALY' "
         "AND NOT (action IN ('TIME_ADJUST', 'TIME_CHECK') AND status NOT IN ('PASS', 'INFO')) "
-        "AND instr(note, ?) = 0 "
+        f"AND {_NOTE_TOKEN_UNTRUSTED_ABSENT_SQL} "
         "AND timestamp != ''"
     )
 
@@ -351,17 +371,16 @@ class AuditLogger:
 
         # 1. 最新の有効アンカー（TIME_ADJUST / TIME_CHECK の成功行）を降順で探索
         anchor_row = conn.execute(
-            """
+            f"""
             SELECT id, timestamp, action
             FROM audit_logs
             WHERE action IN ('TIME_ADJUST', 'TIME_CHECK')
               AND status IN ('PASS', 'INFO')
-              AND instr(note, ?) = 0
+              AND {self._NOTE_TOKEN_UNTRUSTED_ABSENT_SQL}
               AND timestamp != ''
             ORDER BY id DESC
             LIMIT 1
-            """,
-            (CLOCK_UNTRUSTED_MARKER,),
+            """
         ).fetchone()
 
         need_fallback = False
@@ -384,12 +403,11 @@ class AuditLogger:
             if anchor_id is not None:
                 max_row = conn.execute(
                     f"SELECT MAX(timestamp) AS ts FROM audit_logs WHERE id >= ? AND {self._TRUSTED_CLOCK_WHERE_SQL}",
-                    (anchor_id, CLOCK_UNTRUSTED_MARKER),
+                    (anchor_id,),
                 ).fetchone()
             else:
                 max_row = conn.execute(
-                    f"SELECT MAX(timestamp) AS ts FROM audit_logs WHERE {self._TRUSTED_CLOCK_WHERE_SQL}",
-                    (CLOCK_UNTRUSTED_MARKER,),
+                    f"SELECT MAX(timestamp) AS ts FROM audit_logs WHERE {self._TRUSTED_CLOCK_WHERE_SQL}"
                 ).fetchone()
 
             if max_row is not None and max_row["ts"] is not None:
@@ -399,8 +417,7 @@ class AuditLogger:
 
         if not need_fallback:
             min_row = conn.execute(
-                f"SELECT MIN(timestamp) AS ts FROM audit_logs WHERE {self._TRUSTED_CLOCK_WHERE_SQL}",
-                (CLOCK_UNTRUSTED_MARKER,),
+                f"SELECT MIN(timestamp) AS ts FROM audit_logs WHERE {self._TRUSTED_CLOCK_WHERE_SQL}"
             ).fetchone()
             if min_row is not None and min_row["ts"] is not None:
                 oldest_trusted = _parse_iso(str(min_row["ts"]))
@@ -776,7 +793,7 @@ class AuditLogger:
                             raise ClockAnomalyError(kind, msg, now_iso=ts_iso, reference_iso=ref_iso)
                         if (
                             clean_action not in {"CLOCK_ANOMALY", "TIME_CHECK", "TIME_ADJUST"}
-                            and CLOCK_UNTRUSTED_MARKER not in clean_note
+                            and not _has_clock_untrusted_marker(clean_note)
                         ):
                             clean_note = (
                                 f"{clean_note}; {CLOCK_UNTRUSTED_MARKER}"
@@ -787,7 +804,7 @@ class AuditLogger:
                         ref_state.last_anomaly_signature
                         and clean_action in CLOCK_GUARD_BYPASS_ACTIONS
                         and clean_action not in {"CLOCK_ANOMALY", "TIME_CHECK", "TIME_ADJUST"}
-                        and CLOCK_UNTRUSTED_MARKER not in clean_note
+                        and not _has_clock_untrusted_marker(clean_note)
                     ):
                         clean_note = (
                             f"{clean_note}; {CLOCK_UNTRUSTED_MARKER}"
@@ -829,7 +846,7 @@ class AuditLogger:
 
                 is_trusted_row = (
                     clean_action != "CLOCK_ANOMALY"
-                    and CLOCK_UNTRUSTED_MARKER not in clean_note
+                    and not _has_clock_untrusted_marker(clean_note)
                     and not (
                         clean_action in {"TIME_CHECK", "TIME_ADJUST"}
                         and clean_status not in {"PASS", "INFO"}

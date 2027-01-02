@@ -2,9 +2,18 @@
 # AI CleanGate 評価検証機用：通信遮断・自動更新停止 切り替えスクリプト
 # Usage: sudo ./cleangate-airgap.sh {on|off|status}
 
-set -u
+set -euo pipefail
 
 BLACKLIST_CONF="/etc/modprobe.d/blacklist-cleangate-net.conf"
+_AIRGAP_TMP_BLACKLIST=""
+
+_cleanup_airgap_tmp() {
+  if [ -n "${_AIRGAP_TMP_BLACKLIST:-}" ] && [ -e "$_AIRGAP_TMP_BLACKLIST" ]; then
+    rm -f "$_AIRGAP_TMP_BLACKLIST" || true
+  fi
+  _AIRGAP_TMP_BLACKLIST=""
+}
+trap _cleanup_airgap_tmp EXIT
 
 NET_SERVICES=(
   "NetworkManager.service"
@@ -79,13 +88,37 @@ for k in valid:
 PYEOF
 )"
     if [ -n "$kvers" ]; then
+      local built_count=0
+      local running_built=0
+      local kver rc
       while IFS= read -r kver; do
         [ -z "$kver" ] && continue
         echo "      dracut で initramfs を再生成しています: /boot/initrd.img-${kver}"
-        dracut --force "/boot/initrd.img-${kver}" "$kver"
+        rc=0
+        dracut --force "/boot/initrd.img-${kver}" "$kver" || rc=$?
+        if [ "$rc" -eq 0 ]; then
+          built_count=$((built_count + 1))
+          if [ "$kver" = "$running_kver" ]; then
+            running_built=1
+          fi
+        else
+          if [ "$kver" = "$running_kver" ]; then
+            echo "[ERROR] 稼働中カーネル ($kver) の dracut initramfs 再生成に失敗しました (rc=$rc)。" >&2
+            return 1
+          fi
+          echo "[WARN] 旧カーネル ($kver) の dracut initramfs 再生成に失敗しました（稼働カーネル: $running_kver）。" >&2
+        fi
       done <<< "$kvers"
+      if [ "$built_count" -eq 0 ] || { [ -n "$running_kver" ] && [ "$running_built" -eq 0 ]; }; then
+        echo "[ERROR] 稼働中カーネル ($running_kver) の initramfs を再生成できませんでした。" >&2
+        return 1
+      fi
       return 0
     fi
+  fi
+  if ! command -v update-initramfs >/dev/null 2>&1; then
+    echo "[ERROR] dracut / update-initramfs のいずれも利用できません。" >&2
+    return 1
   fi
   update-initramfs -u
 }
@@ -113,12 +146,17 @@ enable_airgap() {
   done
 
   echo "[4/5] 通信カーネルモジュールを blacklist 化しています..."
+  install -d -o root -g root -m 0755 "$(dirname "$BLACKLIST_CONF")"
+  _AIRGAP_TMP_BLACKLIST="$(mktemp "$(dirname "$BLACKLIST_CONF")/.blacklist-cleangate-net.XXXXXX")"
   {
     echo "# AI CleanGate: 評価機 通信完全遮断（自動生成）"
     for mod in "${NET_MODULES[@]}"; do
       echo "blacklist $mod"
     done
-  } > "$BLACKLIST_CONF"
+  } > "$_AIRGAP_TMP_BLACKLIST"
+  chmod 0644 "$_AIRGAP_TMP_BLACKLIST"
+  mv -f "$_AIRGAP_TMP_BLACKLIST" "$BLACKLIST_CONF"
+  _AIRGAP_TMP_BLACKLIST=""
 
   for mod in "${NET_MODULES[@]}"; do
     modprobe -r "$mod" 2>/dev/null || true
@@ -192,7 +230,7 @@ show_status() {
 
   echo ""
   echo "--- ネットワークインターフェース (ip -br addr) ---"
-  ip -br addr
+  ip -br addr || true
 
   echo ""
   echo "--- ロード中の通信モジュール ---"

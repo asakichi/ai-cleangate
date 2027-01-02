@@ -124,6 +124,47 @@ def is_valid_serial(serial: str) -> tuple[bool, str]:
 
 ALLOWED_STORAGE_IFACES = {"08:06:50", "08:06:62"}
 
+# 引用符内リテラル（攻撃者が偽装可能な name "..." 等）を 1 トークンとして分離し、
+# 実 id / serial / with-interface のみを厳密抽出するトークナイザ
+import re as _re
+_TOKEN_RE = _re.compile(r'"(?:\\.|[^"\\])*"|\{[^}]*\}|\S+')
+
+def _parse_usbguard_tokens(line: str) -> dict:
+    tokens = _TOKEN_RE.findall(line)
+    vid_pid = ""
+    serial = ""
+    ifaces = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if tok == "id" and not vid_pid and _re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}", nxt):
+            vid_pid = nxt.lower()
+            i += 2
+            continue
+        if tok == "serial" and not serial and len(nxt) >= 2 and nxt.startswith('"') and nxt.endswith('"'):
+            serial = nxt[1:-1].replace('\\"', '"').replace('\\\\', '\\').strip()
+            i += 2
+            continue
+        if tok == "with-interface" and nxt:
+            val_tok = nxt
+            step = 2
+            if nxt in {"equals", "equals-ordered", "one-of", "all-of", "none-of"} and i + 2 < len(tokens):
+                val_tok = tokens[i + 2]
+                step = 3
+            if val_tok.startswith("{") and val_tok.endswith("}"):
+                raw_items = val_tok[1:-1].split()
+                if raw_items and all(_re.fullmatch(r"[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}", x) for x in raw_items):
+                    ifaces = sorted({x.lower() for x in raw_items})
+                else:
+                    ifaces = []
+            elif _re.fullmatch(r"[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}", val_tok):
+                ifaces = [val_tok.lower()]
+            i += step
+            continue
+        i += 1
+    return {"vid_pid": vid_pid, "serial": serial, "interfaces": ifaces}
+
 # usbguard list-devices / generate-policy から実記述子の全 altsetting インターフェース集合を優先取得（UASP 対応）
 usbguard_ifaces_by_key = {}
 for ug_cmd in (["usbguard", "list-devices"], ["usbguard", "generate-policy"]):
@@ -133,22 +174,13 @@ for ug_cmd in (["usbguard", "list-devices"], ["usbguard", "generate-policy"]):
         continue
     if not ug_out.strip():
         continue
-    import re as _re
     for line in ug_out.splitlines():
-        m_id = _re.search(r"\bid\s+([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\b", line)
-        m_ser = _re.search(r'\bserial\s+"([^"]*)"', line)
-        if not m_id or not m_ser:
+        parsed = _parse_usbguard_tokens(line)
+        if not parsed["vid_pid"] or not parsed["serial"] or not parsed["interfaces"]:
             continue
-        m_multi = _re.search(r"\bwith-interface\s+\{([^}]+)\}", line)
-        m_single = _re.search(r"\bwith-interface\s+([0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2})\b", line)
-        if m_multi:
-            found_ifaces = sorted({tok.strip().lower() for tok in m_multi.group(1).split() if tok.strip()})
-        elif m_single:
-            found_ifaces = [m_single.group(1).strip().lower()]
-        else:
-            continue
-        key = (m_id.group(1).lower(), m_ser.group(1).strip())
-        usbguard_ifaces_by_key[key] = found_ifaces
+        key = (parsed["vid_pid"], parsed["serial"])
+        merged = set(usbguard_ifaces_by_key.get(key, [])) | set(parsed["interfaces"])
+        usbguard_ifaces_by_key[key] = sorted(merged)
     if usbguard_ifaces_by_key:
         break
 
@@ -239,6 +271,60 @@ lines = [
     "# 1. USB Root Hubs & Hardwired Internal Hubs (09:00:00)",
 ]
 
+# 引用符内リテラル（攻撃者が偽装可能な name "..." 等）を 1 トークンとして分離し、
+# 実 id / with-interface / with-connect-type のみを厳密抽出するトークナイザ（BadUSB ポリシー注入対策）
+_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"|\{[^}]*\}|\S+')
+_IFACE_RE = re.compile(r"[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}")
+_VIDPID_RE = re.compile(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}")
+_CAMERA_BT_IFACES = {"0e:01:00", "0e:02:00", "e0:01:01"}
+
+def _parse_policy_line(line: str) -> dict:
+    tokens = _TOKEN_RE.findall(line)
+    target = tokens[0].lower() if tokens else ""
+    vid_pid = ""
+    connect_type = ""
+    ifaces = []
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if tok == "id" and not vid_pid and _VIDPID_RE.fullmatch(nxt):
+            vid_pid = nxt.lower()
+            i += 2
+            continue
+        if tok == "with-connect-type" and len(nxt) >= 2 and nxt.startswith('"') and nxt.endswith('"'):
+            connect_type = nxt[1:-1].replace('\\"', '"').replace('\\\\', '\\').strip().lower()
+            i += 2
+            continue
+        if tok == "with-interface" and nxt:
+            # 修飾子（equals / one-of / all-of 等）の直後にも対応
+            val_tok = nxt
+            step = 2
+            if nxt in {"equals", "equals-ordered", "one-of", "all-of", "none-of"} and i + 2 < len(tokens):
+                val_tok = tokens[i + 2]
+                step = 3
+            if val_tok.startswith("{") and val_tok.endswith("}"):
+                raw_items = val_tok[1:-1].split()
+                if raw_items and all(_IFACE_RE.fullmatch(x) for x in raw_items):
+                    ifaces = sorted({x.lower() for x in raw_items})
+                else:
+                    ifaces = []
+            elif _IFACE_RE.fullmatch(val_tok):
+                ifaces = [val_tok.lower()]
+            i += step
+            continue
+        # その他の引用符付き属性（name / serial / hash / parent-hash / via-port 等）は値ごとスキップ
+        if tok in {"name", "serial", "hash", "parent-hash", "via-port"} and nxt:
+            i += 2
+            continue
+        i += 1
+    return {
+        "target": target,
+        "vid_pid": vid_pid,
+        "connect_type": connect_type,
+        "interfaces": ifaces,
+    }
+
 hub_rules = []
 hardwired_hid_rules = []
 camera_bt_rejects = []
@@ -247,20 +333,27 @@ for raw_line in policy_raw.splitlines():
     s = raw_line.strip()
     if not s or s.startswith("#"):
         continue
-    # ルートハブ (1d6b:0002/0003) およびマザーボード内蔵 hardwired ハブ (09:00:00) を許可
-    if "09:00:00" in s and (
-        re.search(r"\bid 1d6b:000[23]\b", s) or 'with-connect-type "hardwired"' in s
-    ):
+    parsed = _parse_policy_line(s)
+    if parsed["target"] != "allow":
+        continue
+    vid_pid = parsed["vid_pid"]
+    connect_type = parsed["connect_type"]
+    ifaces = parsed["interfaces"]
+    if not ifaces:
+        continue
+
+    # ルートハブ (1d6b:0002/0003) およびマザーボード内蔵 hardwired ハブ（純粋ハブ 09:* のみ）を許可
+    is_pure_hub = ("09:00:00" in ifaces) and all(x.startswith("09:") for x in ifaces)
+    if is_pure_hub and (vid_pid in {"1d6b:0002", "1d6b:0003"} or connect_type == "hardwired"):
         hub_rules.append(s)
         continue
     # 内蔵カメラ (0e:*)・Bluetooth (e0:01:01) は明示的に reject
-    if "0e:01:00" in s or "0e:02:00" in s or "e0:01:01" in s:
-        m_id = re.search(r"\bid\s+([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\b", s)
-        if m_id:
-            camera_bt_rejects.append(f"reject id {m_id.group(1).lower()}")
+    if any(x in _CAMERA_BT_IFACES for x in ifaces):
+        if vid_pid:
+            camera_bt_rejects.append(f"reject id {vid_pid}")
         continue
-    # 外販機等で内蔵キーボード・タッチパネルが USB hardwired 接続されている場合
-    if allow_internal_hid and 'with-connect-type "hardwired"' in s and re.search(r"\b03:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\b", s):
+    # 外販機等で内蔵キーボード・タッチパネルが USB hardwired 接続されている場合（純粋 HID 03:* のみ）
+    if allow_internal_hid and connect_type == "hardwired" and all(x.startswith("03:") for x in ifaces):
         hardwired_hid_rules.append(s)
 
 # --allow-internal-hid 指定かつ非ドライラン時は検出済み内蔵 HID ルールを台帳へ永続保存（次回 enroll/revoke 時のロックアウト防止）

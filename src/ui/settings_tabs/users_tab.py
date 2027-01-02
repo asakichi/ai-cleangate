@@ -17,6 +17,7 @@ from src.ui.helpers import (
     normalize_pin_input,
     operator_kwargs,
 )
+from src.ui.session import render_flash, set_flash
 from src.ui_components import render_role_comparison_html
 
 
@@ -29,6 +30,8 @@ def render_user_management_tab(
     if not has_permission(current_user.role, "manage_users"):
         st.error("この操作は管理者のみ実行できます。")
         return
+
+    render_flash("users_tab")
 
     all_users = auth_store.list_all_users()
     rows = [
@@ -90,7 +93,11 @@ def render_user_management_tab(
                             **operator_kwargs(current_user),
                         )
                         st.session_state["user_add_form_nonce"] = add_nonce + 1
-                        st.success(f"ユーザーを追加しました：{created.display_name}（{created.operator_id}）")
+                        set_flash(
+                            "users_tab",
+                            "success",
+                            f"ユーザーを追加しました：{created.display_name}（{created.operator_id}）",
+                        )
                         st.rerun()
                     except ValueError as exc:
                         st.error(str(exc))
@@ -136,7 +143,11 @@ def render_user_management_tab(
                                 **operator_kwargs(current_user),
                             )
                             st.session_state["user_reset_form_nonce"] = reset_nonce + 1
-                            st.success(f"PIN を再設定しました（{target_reset}）。")
+                            set_flash(
+                                "users_tab",
+                                "success",
+                                f"PIN を再設定しました（{target_reset}）。",
+                            )
                             st.rerun()
                         except ValueError as exc:
                             st.error(str(exc))
@@ -183,7 +194,11 @@ def render_user_management_tab(
                                 **operator_kwargs(current_user),
                             )
                             st.session_state.pop("confirm_disable_user_id", None)
-                            st.success(f"ユーザーを無効化しました：{disabled.display_name}（{disabled.operator_id}）")
+                            set_flash(
+                                "users_tab",
+                                "success",
+                                f"ユーザーを無効化しました：{disabled.display_name}（{disabled.operator_id}）",
+                            )
                             st.rerun()
                         except ValueError as exc:
                             st.session_state.pop("confirm_disable_user_id", None)

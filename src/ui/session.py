@@ -27,7 +27,64 @@ from src.pipeline import save_item_draft
 IDLE_WATCH_INTERVAL_SECONDS = 15
 IDLE_WARNING_THRESHOLD_SECONDS = 60
 
+_FLASH_KEY_PREFIX = "_cg_flash_"
+
+# 管理・保守モーダル閉鎖時およびログアウト時に必ず破棄する機密・一時キー
+_ADMIN_DIALOG_SECRET_KEYS: tuple[str, ...] = (
+    "maint_admin_pin",
+    "maint_confirm_chk",
+    "_verified_bcp_passphrase",
+    "_verified_bcp_path",
+    "bcp_inspect_result",
+)
+
+# ログアウト・ロック時に一括消去すべき動的プレフィックス（業務編集状態・確認フラグ・フラッシュ通知）
+_AUTH_SESSION_DYNAMIC_PREFIXES: tuple[str, ...] = (
+    "edit_",
+    "qmemo_",
+    "confirm_warn_ok_",
+    "confirm_quarantine_",
+    "draft_restored_",
+    "toggle_edit_",
+    "_pending_edit_text_",
+    _FLASH_KEY_PREFIX,
+)
+
 _ANONYMIZER_WARMED: bool = False
+
+
+def set_flash(scope: str, level: str, message: str) -> None:
+    """次リラン時に指定スコープで 1 回だけ表示するフラッシュ通知を予約する."""
+    clean_scope = str(scope).strip()
+    if not clean_scope or not message:
+        return
+    st.session_state[f"{_FLASH_KEY_PREFIX}{clean_scope}"] = (
+        str(level).strip().lower(),
+        str(message),
+    )
+
+
+def render_flash(scope: str) -> bool:
+    """予約済みフラッシュ通知を取り出して表示する。表示した場合 True を返す."""
+    entry = st.session_state.pop(f"{_FLASH_KEY_PREFIX}{str(scope).strip()}", None)
+    if not isinstance(entry, tuple) or len(entry) != 2:
+        return False
+    level, message = entry
+    if level == "success":
+        st.success(str(message))
+    elif level == "warning":
+        st.warning(str(message))
+    elif level == "info":
+        st.info(str(message))
+    else:
+        st.error(str(message))
+    return True
+
+
+def clear_admin_dialog_secrets() -> None:
+    """管理・保守モーダルで使用した平文 PIN・検証済み BCP パスワード等の機密状態を即時破棄する."""
+    for secret_key in _ADMIN_DIALOG_SECRET_KEYS:
+        st.session_state.pop(secret_key, None)
 
 
 def is_anonymizer_warmed() -> bool:
@@ -153,12 +210,13 @@ def clear_auth_session(*, notice: str = "", preselect_user_id: str | None = None
     st.session_state.pop("completed_info", None)
     st.session_state.pop("pending_download", None)
     st.session_state.pop("last_audit_verify", None)
-    st.session_state.pop("bcp_inspect_result", None)
+    clear_admin_dialog_secrets()
     st.session_state.pop("init_bcp_inspect", None)
-    st.session_state.pop("_verified_bcp_passphrase", None)
-    st.session_state.pop("_verified_bcp_path", None)
     st.session_state.pop("_init_verified_bcp_passphrase", None)
     st.session_state.pop("_init_verified_bcp_path", None)
+    st.session_state.pop("_pending_clear_item_id", None)
+    st.session_state.pop("_pending_filter_mode", None)
+    st.session_state.pop("ingest_errors", None)
     st.session_state.pop("confirm_clear_errors", None)
     st.session_state.pop("confirm_disable_user_id", None)
     st.session_state.pop("confirm_other_discard", None)
@@ -175,6 +233,11 @@ def clear_auth_session(*, notice: str = "", preselect_user_id: str | None = None
         st.session_state.pop(f"{prefix}_usb_folder_select", None)
         st.session_state.pop(f"{prefix}_usb_range_start", None)
         st.session_state.pop(f"{prefix}_usb_range_end", None)
+    for dyn_key in [
+        k for k in list(st.session_state.keys())
+        if isinstance(k, str) and k.startswith(_AUTH_SESSION_DYNAMIC_PREFIXES)
+    ]:
+        st.session_state.pop(dyn_key, None)
     if notice:
         st.session_state["auth_notice"] = notice
 
@@ -318,6 +381,7 @@ def close_admin_dialog() -> None:
     st.session_state["show_admin_dialog"] = False
     st.session_state["settings_focus_clock"] = False
     st.session_state["settings_focus_bcp"] = False
+    clear_admin_dialog_secrets()
     for clock_key in ("clock_adj_date", "clock_adj_hour", "clock_adj_min", "clock_adj_sec"):
         st.session_state.pop(clock_key, None)
 

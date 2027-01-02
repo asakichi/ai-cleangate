@@ -21,7 +21,7 @@ from src.ui.helpers import (
     operator_kwargs,
     render_hidden_html_script,
 )
-from src.ui.session import close_detail_dialog, dialog_kwargs
+from src.ui.session import close_detail_dialog, dialog_kwargs, set_flash
 from src.ui.warning_jump import (
     build_warning_jump_script,
     build_warning_jump_targets,
@@ -318,7 +318,7 @@ def render_detail_pane(
                         **operator_kwargs(current_user),
                     )
                 except ClockAnomalyError as exc:
-                    st.error(str(exc))
+                    set_flash("workspace", "error", str(exc))
                     st.rerun()
                     return
                 _schedule_item_widget_reset(item_id)

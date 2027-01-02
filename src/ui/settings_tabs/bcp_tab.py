@@ -138,7 +138,7 @@ def render_bcp_backup_tab(
             st.session_state.pop("_verified_bcp_passphrase", None)
             st.session_state.pop("_verified_bcp_path", None)
 
-        with st.form("admin_bcp_inspect_form", clear_on_submit=False):
+        with st.form("admin_bcp_inspect_form", clear_on_submit=True):
             chk_pass = st.text_input("復号パスワード（事前確認用・必須）", type="password", autocomplete="off")
             if st.form_submit_button("① バックアップの中身を事前確認する"):
                 insp = inspect_bcp_backup(picked_bcp, chk_pass)
@@ -159,7 +159,7 @@ def render_bcp_backup_tab(
             else ""
         )
 
-        with st.form("admin_bcp_restore_form", clear_on_submit=False):
+        with st.form("admin_bcp_restore_form", clear_on_submit=True):
             if verified_pw:
                 st.caption("✓ ①で確認済みのパスワードを使用します。")
                 rst_pass_input = ""

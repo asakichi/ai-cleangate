@@ -12,6 +12,15 @@ tests/日報/
 docs/KIOSK_PREP_REPORT/packages/*.deb
 *.deb
 
+# 実行時機密データ（生データ・復元マッピング・SQLite DB・リリース成果物）
+DATA/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+RELEASE_INFO.txt
+cleangate-release.tar.gz*
+
 # 秘密情報・環境変数
 .env
 .env.*
