@@ -12,12 +12,14 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -32,11 +34,23 @@ if str(PROJECT_ROOT) not in sys.path:
 
 try:
     from src.config import LOCAL_DICT_PATH
+    from src.dictionary import LocalDictionary
     from src.rechecker import recheck_anonymized_text
 
     HAS_RECHECKER = True
 except Exception:
     HAS_RECHECKER = False
+
+
+def sanitize_model_filename(model: str) -> str:
+    """レジストリ接頭辞（/ や :）を含む Ollama モデル名を安全な出力ファイル名パーツへ正規化する."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(model).strip()) or "model"
+
+
+@lru_cache(maxsize=1)
+def _get_cached_dictionary() -> Any:
+    """再検査用 LocalDictionary を 1 回だけロード・コンパイルして再利用する."""
+    return LocalDictionary(LOCAL_DICT_PATH)
 
 
 PROMPT_TEMPLATE = """【役割】
@@ -149,7 +163,7 @@ def run_recheck(text: str) -> int:
     if not HAS_RECHECKER or not text.strip():
         return -1
     try:
-        warnings = recheck_anonymized_text(text, LOCAL_DICT_PATH)
+        warnings = recheck_anonymized_text(text, _get_cached_dictionary())
         return len(warnings)
     except Exception:
         return -1
@@ -296,7 +310,7 @@ def main() -> None:
                     eval_rate = (eval_tokens / eval_sec) if eval_sec > 0 else 0.0
                     warn_count = run_recheck(output_text)
 
-                    safe_model = model.replace(":", "_")
+                    safe_model = sanitize_model_filename(model)
                     out_file = outputs_dir / f"{safe_model}_think-{think_lbl}_{file_id}.txt"
                     out_file.write_text(output_text + "\n", encoding="utf-8")
 

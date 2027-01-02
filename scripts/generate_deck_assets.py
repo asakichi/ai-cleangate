@@ -18,38 +18,51 @@ docs/assets/ へ生成する。
 
 from __future__ import annotations
 
+import argparse
 import math
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFilter
+import sys
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-ASSETS_DIR = PROJECT_ROOT / "docs" / "assets"
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from deck_theme import ASSETS_DIR as _DEFAULT_ASSETS_DIR, BRAND_HEX, hex_to_rgba
+
+ASSETS_DIR = _DEFAULT_ASSETS_DIR
+
+try:
+    from PIL import Image, ImageDraw, ImageFilter
+except ImportError as exc:
+    raise SystemExit(
+        "図版生成には Pillow が必要です: pip install -r requirements-docs.txt"
+    ) from exc
 
 # ==============================================================================
-# 新ブランドVI カラーパレット（assets/brand/BRAND_GUIDELINES.md 正本準拠）
+# 新ブランドVI カラーパレット（scripts/deck_theme.py 経由で BRAND_GUIDELINES.md 準拠）
 # ==============================================================================
-WHITE = (255, 255, 255, 255)
-SURFACE = (242, 246, 244, 255)        # #F2F6F4
-SURFACE_2 = (231, 240, 236, 255)      # #E7F0EC
-BORDER = (213, 224, 220, 255)         # #D5E0DC
-BORDER_STRONG = (181, 201, 193, 255)  # #B5C9C1
+WHITE = hex_to_rgba(BRAND_HEX["BASE"])
+SURFACE = hex_to_rgba(BRAND_HEX["SURFACE"])
+SURFACE_2 = hex_to_rgba(BRAND_HEX["SURFACE_2"])
+BORDER = hex_to_rgba(BRAND_HEX["BORDER"])
+BORDER_STRONG = hex_to_rgba(BRAND_HEX["BORDER_STRONG"])
 
-KEY = (18, 84, 64, 255)               # #125440 正統派深緑（キーカラー）
-KEY_DEEP = (11, 56, 43, 255)          # #0B382B 深緑ダーク（表紙・コントラスト補助）
-KEY_CARD = (25, 102, 79, 255)         # #19664F 濃緑上のサブカード面
-KEY_MID = (38, 128, 100, 255)         # #268064 深緑ミドル（図解の階調表現）
-KEY_SOFT = (158, 194, 181, 255)       # #9EC2B5 淡い深緑（線・補助バー）
-KEY_PALE = (213, 232, 224, 255)       # #D5E8E0 反転ロゴの AI 色と同調
+KEY = hex_to_rgba(BRAND_HEX["KEY"])
+KEY_DEEP = hex_to_rgba(BRAND_HEX["KEY_DEEP"])
+KEY_CARD = hex_to_rgba(BRAND_HEX["KEY_CARD"])
+KEY_MID = hex_to_rgba(BRAND_HEX["KEY_MID"])
+KEY_SOFT = hex_to_rgba(BRAND_HEX["KEY_SOFT"])
+KEY_PALE = hex_to_rgba(BRAND_HEX["KEY_PALE"])
 
-ACCENT = (217, 56, 72, 255)           # #D93848 クリムゾン赤（5%以下・1点強調）
-ACCENT_SOFT = (251, 234, 236, 255)    # #FBEAEC 赤系淡サーフェス
-ACCENT_BORDER = (240, 181, 188, 255)  # #F0B5BC 赤系淡ボーダー
+ACCENT = hex_to_rgba(BRAND_HEX["ACCENT"])
+ACCENT_SOFT = hex_to_rgba(BRAND_HEX["ACCENT_SOFT"])
+ACCENT_BORDER = hex_to_rgba(BRAND_HEX["ACCENT_BORDER"])
 
-TEXT = (22, 35, 31, 255)              # #16231F 本文テキスト（純黒不使用）
-MUTED = (78, 95, 89, 255)             # #4E5F59 補足テキスト
+TEXT = hex_to_rgba(BRAND_HEX["TEXT"])
+MUTED = hex_to_rgba(BRAND_HEX["MUTED"])
 
-SKIN = (244, 211, 191, 255)
-HAIR = (22, 35, 31, 255)
+SKIN = hex_to_rgba(BRAND_HEX["SKIN"])
+HAIR = TEXT
 
 SS = 2  # 2x スーパーサンプリング
 
@@ -1211,27 +1224,48 @@ def gen_18_trial_dummy() -> None:
     finish_canvas(img, W, H, ASSETS_DIR / "18_trial_dummy.png")
 
 
-def main() -> None:
-    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    gen_01_cover()
-    gen_02_dilemma()
-    gen_03_architecture()
-    gen_04_security_3step()
-    gen_05_benefits()
-    gen_06_dict_custom()
-    gen_07_trial_support()
-    gen_08_purpose_security()
-    gen_09_purpose_ai()
-    gen_10_purpose_cost()
-    gen_11_usecase_hub()
-    gen_12_model_entry()
-    gen_13_model_mid()
-    gen_14_model_high()
-    gen_15_maint_backup()
-    gen_16_maint_usb()
-    gen_17_training_online()
-    gen_18_trial_dummy()
-    print(f"Generated 18 visual assets in: {ASSETS_DIR}")
+def main(argv: list[str] | None = None) -> None:
+    global ASSETS_DIR
+    generators = {
+        "01": gen_01_cover,
+        "02": gen_02_dilemma,
+        "03": gen_03_architecture,
+        "04": gen_04_security_3step,
+        "05": gen_05_benefits,
+        "06": gen_06_dict_custom,
+        "07": gen_07_trial_support,
+        "08": gen_08_purpose_security,
+        "09": gen_09_purpose_ai,
+        "10": gen_10_purpose_cost,
+        "11": gen_11_usecase_hub,
+        "12": gen_12_model_entry,
+        "13": gen_13_model_mid,
+        "14": gen_14_model_high,
+        "15": gen_15_maint_backup,
+        "16": gen_16_maint_usb,
+        "17": gen_17_training_online,
+        "18": gen_18_trial_dummy,
+    }
+    parser = argparse.ArgumentParser(description="AI CleanGate 営業提案資料向け PNG 図版生成ツール")
+    parser.add_argument("--out-dir", type=Path, default=_DEFAULT_ASSETS_DIR, help="出力先ディレクトリ")
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        choices=sorted(generators.keys()),
+        default=None,
+        help="再生成する図版番号を指定（例: --only 01 18）",
+    )
+    args = parser.parse_args(argv)
+    prev_assets_dir = ASSETS_DIR
+    ASSETS_DIR = args.out_dir
+    try:
+        ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+        selected = args.only if args.only else sorted(generators.keys())
+        for key in selected:
+            generators[key]()
+        print(f"Generated {len(selected)} visual assets in: {ASSETS_DIR}")
+    finally:
+        ASSETS_DIR = prev_assets_dir
 
 
 if __name__ == "__main__":

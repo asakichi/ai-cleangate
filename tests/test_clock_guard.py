@@ -15,7 +15,6 @@ from src.audit_log import (
     ClockAnomalyError,
     PlanPolicy,
 )
-from src.auth import AuthStore
 from src.clock_guard import (
     ClockGuard,
     find_release_floor,

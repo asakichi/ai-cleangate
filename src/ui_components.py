@@ -694,16 +694,6 @@ def render_file_row_label(
     )
 
 
-def render_drop_hero() -> str:
-    """初期画面のドロップ枠ヘッダ."""
-    return (
-        '<div class="cg-drop-hero">'
-        f'<div class="cg-drop-icon">{SVG_ICONS["upload"]}</div>'
-        '<div class="cg-drop-title">ファイルをここへ入れるか、下のボタンで選択</div>'
-        "</div>"
-    )
-
-
 def render_complete_card(
     exported_count: int,
     dest_label: str,

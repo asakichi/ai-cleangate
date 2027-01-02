@@ -3,7 +3,7 @@
 #
 # - 評価機上で長い診断コマンドを手打ちせず、1 語コマンド (sudo cleangate-ime-test diag) で
 #   GNOME Shell 50 / IBus / Mozc / dconf の差分ログを全収集し、1 画面要約表示＋接続中 USB へ自動保存する。
-# - USB を焼き直さずに GNOME Shell 50 切り分けモード (s1〜s4) および従来の Chrome/IBus パターン (p1〜p8) を
+# - USB を焼き直さずに GNOME Shell 50 切り分けモード (s1〜s5) および従来の Chrome/IBus パターン (p1〜p8) を
 #   安全に切替・検証し、原本復元 (restore) を行う。
 # - 配置先: /opt/ai-cleangate/scripts/kiosk/test-kiosk-ime.sh および /usr/local/sbin/cleangate-ime-test
 #
@@ -625,7 +625,7 @@ cmd_apply_shell() {
     install -o root -g root -m 0644 "$tmp_mode" "$KIOSK_MODE_FILE"
   fi
 
-  # 2) dconf の input-sources ロック制御（s1: 原本保持 / s2〜s4: input-sources のみロック解除）
+  # 2) dconf の input-sources ロック制御（s1: 原本保持 / s2〜s5: input-sources のみロック解除）
   if [ -f "$BACKUP_DCONF_CONF" ] && [ -f "$BACKUP_DCONF_LOCKS" ]; then
     if [ "$smode" = "s1" ]; then
       install -o root -g root -m 0644 "$BACKUP_DCONF_CONF" "$KIOSK_DCONF_CONF"
@@ -682,7 +682,7 @@ cmd_apply() {
   require_root
   local mode
   if ! mode="$(normalize_mode "${1:-}")"; then
-    echo "[ERROR] 不明なパターンです: ${1:-}（p1〜p8 または s1〜s4 のいずれかを指定してください）" >&2
+    echo "[ERROR] 不明なパターンです: ${1:-}（p1〜p8 または s1〜s5 のいずれかを指定してください）" >&2
     exit 1
   fi
   if [ ! -f "$SESSION_SCRIPT" ]; then

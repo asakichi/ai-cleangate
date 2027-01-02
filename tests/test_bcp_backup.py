@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import timedelta
 import io
 import json
 from pathlib import Path
@@ -15,7 +15,7 @@ import tarfile
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import pytest
 
-from src.audit_log import CLOCK_UNTRUSTED_MARKER, JST, AuditLogger, ClockAnomalyError, load_plan_policy
+from src.audit_log import CLOCK_UNTRUSTED_MARKER, AuditLogger, load_plan_policy
 from src.auth import AuthStore
 import src.bcp_backup as bcp_mod
 from src.bcp_backup import (

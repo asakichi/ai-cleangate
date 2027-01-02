@@ -106,41 +106,6 @@
     margin: var(--cg-space-3) 0;
 }
 
-/* ===== Dropzone Hero ===== */
-.cg-drop-hero {
-    text-align: center;
-    padding: var(--cg-space-6) var(--cg-space-4) var(--cg-space-3) var(--cg-space-4);
-}
-.cg-drop-icon {
-    width: 70px;
-    height: 70px;
-    border-radius: var(--cg-radius-lg);
-    background: linear-gradient(135deg, var(--cg-primary-soft) 0%, var(--cg-primary-tint) 100%);
-    border: 1px solid var(--cg-primary-border);
-    color: var(--cg-primary);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    margin-bottom: var(--cg-space-4);
-    box-shadow: 0 8px 18px -4px rgba(37, 99, 235, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.8);
-}
-.cg-drop-title {
-    font-size: var(--cg-text-xl);
-    font-weight: 800;
-    color: var(--cg-ink);
-    letter-spacing: -0.02em;
-    margin-bottom: var(--cg-space-1);
-}
-.cg-ext-hint {
-    text-align: center;
-    font-size: var(--cg-text-sm);
-    font-weight: 600;
-    color: var(--cg-ink-subtle);
-    letter-spacing: 0.02em;
-    margin-top: var(--cg-space-3);
-    padding-bottom: var(--cg-space-3);
-}
-
 /* File uploader polish */
 [data-testid="stFileUploader"] {
     padding: var(--cg-space-1) var(--cg-space-3);

@@ -11,7 +11,9 @@ Usage:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import json
+import math
 import statistics
 import sys
 import time
@@ -26,6 +28,15 @@ from src.config import LOCAL_DICT_PATH
 from src.rechecker import recheck_anonymized_text
 
 DATASET_PATH = PROJECT_ROOT / "tests" / "eval_dataset_50.json"
+
+
+def compute_p95(values: Sequence[float]) -> float:
+    """Nearest-rank 法により第 95 パーセンタイル（p95）を算出する."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, math.ceil(len(ordered) * 0.95) - 1))
+    return float(ordered[idx])
 
 
 def run_benchmark(score_threshold: float = 0.5) -> dict[str, object]:
@@ -81,16 +92,13 @@ def run_benchmark(score_threshold: float = 0.5) -> dict[str, object]:
                 false_positives += 1
                 fp_details.append({"id": cid, "term": safe_term})
 
-    times_sorted = sorted(times_ms)
-    p95_idx = min(len(times_sorted) - 1, max(0, int(len(times_sorted) * 0.95) - 1))
-
     fnr = (missed_pii / total_expected_pii * 100.0) if total_expected_pii else 0.0
     effective_fnr = ((missed_pii - rescued_by_recheck) / total_expected_pii * 100.0) if total_expected_pii else 0.0
     fpr = (false_positives / total_non_pii * 100.0) if total_non_pii else 0.0
     total_ms = sum(times_ms)
-    avg_ms = statistics.mean(times_ms)
-    med_ms = statistics.median(times_ms)
-    p95_ms = times_sorted[p95_idx]
+    avg_ms = statistics.mean(times_ms) if times_ms else 0.0
+    med_ms = statistics.median(times_ms) if times_ms else 0.0
+    p95_ms = compute_p95(times_ms)
 
     return {
         "case_count": len(cases),

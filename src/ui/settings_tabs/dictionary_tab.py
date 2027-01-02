@@ -57,7 +57,9 @@ def render_dictionary_settings_tab(
         list(categories.keys()),
         active_custom_categories=active_custom_keys,
     )
-    cat_label_fn = lambda c: format_dict_category_label(c, custom_cats)
+    def _cat_label(cat: str) -> str:
+        return format_dict_category_label(cat, custom_cats)
+
     st.caption("ここへ登録した施設名・団体名・地域名・人名・商品名などの固有名詞は、自動的に隠されるようになります。")
 
     add_nonce = int(st.session_state.get("dict_add_form_nonce", 0))
@@ -68,7 +70,7 @@ def render_dictionary_settings_tab(
             new_cat = st.selectbox(
                 "種類（必須）",
                 options=add_cat_options,
-                format_func=cat_label_fn,
+                format_func=_cat_label,
                 key=f"dict_add_cat_{add_nonce}",
             )
         with c2:
@@ -117,7 +119,7 @@ def render_dictionary_settings_tab(
             continue
         filtered = [t for t in terms if (not search_kw) or (search_kw.lower() in t.lower())]
         total_matched += len(filtered)
-        cat_label = cat_label_fn(cat)
+        cat_label = _cat_label(cat)
         expanded_default = bool(search_kw) and bool(filtered)
         with st.expander(f"{cat_label}（{len(filtered)}件）", expanded=expanded_default):
             if filtered:
@@ -138,7 +140,7 @@ def render_dictionary_settings_tab(
         del_cat = st.selectbox(
             "除外する種類",
             options=non_empty_cats,
-            format_func=cat_label_fn,
+            format_func=_cat_label,
             key="dict_del_cat",
         )
         del_terms = categories.get(del_cat, [])
@@ -175,7 +177,7 @@ def render_dictionary_settings_tab(
             picked_inact = st.selectbox(
                 "元に戻す語句",
                 options=inact_options,
-                format_func=lambda pair: f"[{cat_label_fn(pair[0])}] {pair[1]}",
+                format_func=lambda pair: f"[{_cat_label(pair[0])}] {pair[1]}",
                 key="dict_reenable_select",
             )
             if st.button(

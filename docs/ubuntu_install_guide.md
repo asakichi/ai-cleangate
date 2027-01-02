@@ -125,11 +125,11 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m spacy download ja_core_news_md
 ```
-> 必須依存パッケージの SSOT は [requirements.txt](../requirements.txt)（`streamlit`, `pandas`, `presidio-analyzer`, `presidio-anonymizer`, `spacy`, `python-docx`, `openpyxl`, `pypdf`, `cryptography`, `pytest`）。
+> 必須依存パッケージの SSOT は [requirements.txt](../requirements.txt)（`streamlit`, `pandas`, `presidio-analyzer`, `spacy`, `python-docx`, `openpyxl`, `pypdf`, `cryptography`, `pytest`）。
 
 ### 8.2 Windows 開発機での配布 USB 作成
 ```powershell
-# 変更コミット済み状態で実行（PowerShell 7.x 優先・5.1 フォールバック、67項目標準ホワイトリスト出力／-WithBenchmarks 指定時 72項目）
+# 変更コミット済み状態で実行（PowerShell 7.x 優先・5.1 フォールバック、78項目標準ホワイトリスト出力／-WithBenchmarks 指定時 83項目）
 .\cleangate-bundle.bat
 ```
 USB の `UPDATE/` 配下へ `cleangate-release.tar.gz`・`.sha256`・`cleangate-install.sh`・`RELEASE_INFO.txt` が生成される。

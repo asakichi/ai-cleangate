@@ -20,55 +20,76 @@ AI CleanGate 営業用プレゼンテーション資料（16:9 PowerPoint）自�
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
+import sys
 from typing import Iterable
 
-from pptx import Presentation
-from pptx.dml.color import RGBColor
-from pptx.enum.shapes import MSO_SHAPE
-from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
-from pptx.oxml.ns import qn
-from pptx.oxml.xmlchemy import OxmlElement
-from pptx.util import Inches, Pt
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from deck_theme import (
+    ASSETS_DIR,
+    BRAND_DIR,
+    BRAND_HEX,
+    FONT_JP,
+    FONT_WEIGHTS,
+    MIN_FONT_PT,
+    OUTPUT_PATH,
+    SCREENSHOT_DIR,
+    TOTAL_SLIDES,
+    hex_to_rgb,
+)
+
+try:
+    from PIL import Image as PILImage
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+    from pptx.oxml.ns import qn
+    from pptx.oxml.xmlchemy import OxmlElement
+    from pptx.util import Inches, Pt
+except ImportError as exc:
+    raise SystemExit(
+        "営業資料生成には python-pptx / Pillow が必要です: "
+        "pip install -r requirements-docs.txt"
+    ) from exc
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-OUTPUT_PATH = PROJECT_ROOT / "docs" / "AI_CleanGate_営業提案資料.pptx"
-ASSETS_DIR = PROJECT_ROOT / "docs" / "assets"
-BRAND_DIR = PROJECT_ROOT / "assets" / "brand"
-SCREENSHOT_DIR = PROJECT_ROOT / "screen-shot"
+def _rgb(key: str) -> RGBColor:
+    return RGBColor(*hex_to_rgb(BRAND_HEX[key]))
+
 
 # ==============================================================================
-# 新ブランドVI カラーシステム（assets/brand/BRAND_GUIDELINES.md 正本準拠）
+# 新ブランドVI カラーシステム（scripts/deck_theme.py 経由で BRAND_GUIDELINES.md 準拠）
 # ==============================================================================
-C_BASE = RGBColor(0xFF, 0xFF, 0xFF)          # --cg-base: 白背景（約80%）
-C_SURFACE = RGBColor(0xF2, 0xF6, 0xF4)       # --cg-surface: 補助面・カード・縞行
-C_SURFACE_2 = RGBColor(0xE7, 0xF0, 0xEC)     # 主力行・強調カード用の淡い深緑面
-C_BORDER = RGBColor(0xD5, 0xE0, 0xDC)        # --cg-border: 細い区切り線・カード枠線
-C_BORDER_STRONG = RGBColor(0xB5, 0xC9, 0xC1)
+C_BASE = _rgb("BASE")
+C_SURFACE = _rgb("SURFACE")
+C_SURFACE_2 = _rgb("SURFACE_2")
+C_BORDER = _rgb("BORDER")
+C_BORDER_STRONG = _rgb("BORDER_STRONG")
 
-C_KEY = RGBColor(0x12, 0x54, 0x40)           # --cg-key: 正統派深緑（約15%）
-C_KEY_DEEP = RGBColor(0x0B, 0x38, 0x2B)      # 濃緑ダーク補助（表紙サブカード・見出し深み）
-C_KEY_MID = RGBColor(0x1F, 0x6E, 0x56)       # 深緑ミドル（ステップ階調・補助見出し）
-C_KEY_PALE = RGBColor(0xD5, 0xE8, 0xE0)      # 濃緑上の淡緑テキスト（反転ロゴ AI 色と統一）
-C_KEY_LINE = RGBColor(0x2B, 0x70, 0x5A)      # 濃緑上の細枠線
+C_KEY = _rgb("KEY")
+C_KEY_DEEP = _rgb("KEY_DEEP")
+C_KEY_MID = _rgb("KEY_MID")
+C_KEY_PALE = _rgb("KEY_PALE")
+C_KEY_LINE = _rgb("KEY_LINE")
 
-C_ACCENT = RGBColor(0xD9, 0x38, 0x48)        # --cg-accent: クリムゾン赤（5%以下・1〜2箇所上限）
-C_ACCENT_SOFT = RGBColor(0xFB, 0xEA, 0xEC)   # 赤系淡背景（白地上の課題・警告枠）
-C_ACCENT_BORDER = RGBColor(0xF0, 0xB5, 0xBC)
+C_ACCENT = _rgb("ACCENT")
+C_ACCENT_SOFT = _rgb("ACCENT_SOFT")
+C_ACCENT_BORDER = _rgb("ACCENT_BORDER")
 
-C_TEXT = RGBColor(0x16, 0x23, 0x1F)          # --cg-text: 本文テキスト（純黒不使用）
-C_MUTED = RGBColor(0x4E, 0x5F, 0x59)         # --cg-muted: 注釈・キャプション・フッター
+C_TEXT = _rgb("TEXT")
+C_MUTED = _rgb("MUTED")
 
-FONT_JP = "IBM Plex Sans JP"
-FONT_WEIGHTS: dict[str, tuple[str, bool]] = {
-    "regular": ("IBM Plex Sans JP", False),           # 400: 本文・注釈
-    "medium": ("IBM Plex Sans JP Medium", False),     # 500: 小見出し・ラベル・トラッカー・バッジ
-    "semibold": ("IBM Plex Sans JP SemiBold", False), # 600: カード見出し・強調ラベル・表ヘッダー
-    "bold": ("IBM Plex Sans JP", True),               # 700: スライドタイトル・KPI数値・金額・社名
-}
-MIN_FONT_PT = 14.0
-TOTAL_SLIDES = 23
+
+@lru_cache(maxsize=64)
+def _get_image_dimensions(path_str: str) -> tuple[int, int]:
+    """画像の縦横ピクセル数をキャッシュしてロゴ等の多重ファイル読込を回避する."""
+    with PILImage.open(path_str) as im:
+        return im.size
 
 
 def add_picture_fitted(
@@ -87,10 +108,7 @@ def add_picture_fitted(
     img_path = (base_dir or ASSETS_DIR) / image_name
     if not img_path.exists():
         raise FileNotFoundError(f"Asset not found: {img_path}")
-    from PIL import Image as PILImage
-
-    with PILImage.open(img_path) as im:
-        iw, ih = im.size
+    iw, ih = _get_image_dimensions(str(img_path.resolve()))
     ratio = min(box_w / iw, box_h / ih)
     w = iw * ratio
     h = ih * ratio
@@ -213,14 +231,6 @@ def set_slide_bg(slide, color: RGBColor) -> None:
     fill = bg.fill
     fill.solid()
     fill.fore_color.rgb = color
-
-
-def set_slide_hidden(slide, hidden: bool = True) -> None:
-    """PowerPoint の非表示スライド（スライドショー時スキップ）を設定する."""
-    if hidden:
-        slide._element.set("show", "0")
-    elif "show" in slide._element.attrib:
-        del slide._element.attrib["show"]
 
 
 def disable_shadow(shape) -> None:

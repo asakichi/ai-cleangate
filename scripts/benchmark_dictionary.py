@@ -15,7 +15,6 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.dictionary import (
     LocalDictionary,
     build_flat_regex,
-    build_trie_regex,
     compute_normalized_dictionary_sha256,
 )
 
@@ -41,7 +40,7 @@ def _generate_diverse_terms(count: int) -> dict[str, list[str]]:
         "翼", "桜", "蓮", "葵", "悠斗", "凛", "湊", "紬", "陽翔", "芽依",
         "商事", "工業", "建設", "電機", "運輸", "物産", "製薬", "食品", "不動産", "総研",
     ]
-    cats = ["LOCAL_PERSON", "LOCAL_ORG", "LOCAL_FACILITY"]
+    cats = ["PERSON", "LOCAL_ORG", "LOCAL_FACILITY"]
     out: dict[str, list[str]] = {c: [] for c in cats}
     for i in range(count):
         cat = cats[i % len(cats)]
@@ -99,6 +98,16 @@ def _build_document(sample_terms: list[str], target_chars: int = 10000) -> str:
     return "".join(chunks)[:target_chars]
 
 
+def sample_uniform_terms(all_terms: list[str], limit: int = 50) -> list[str]:
+    """辞書全体から先頭偏りなく均等間隔でサンプル語句を抽出する."""
+    if not all_terms or limit <= 0:
+        return []
+    if len(all_terms) <= limit:
+        return list(all_terms)
+    step = len(all_terms) / limit
+    return [all_terms[min(len(all_terms) - 1, int(i * step))] for i in range(limit)]
+
+
 def run_benchmark(
     sizes: list[int],
     *,
@@ -119,7 +128,7 @@ def run_benchmark(
         for size in sizes:
             terms_by_cat = _generate_terms(size) if mode == "shared_prefix" else _generate_diverse_terms(size)
             all_terms = [t for ts in terms_by_cat.values() for t in ts]
-            doc = _build_document(all_terms[: min(50, len(all_terms))], target_chars=doc_chars)
+            doc = _build_document(sample_uniform_terms(all_terms, limit=50), target_chars=doc_chars)
 
             db_path = tmp_dir / f"dict_{mode}_{size}.db"
             ld = LocalDictionary(db_path, seed_json_path=None)

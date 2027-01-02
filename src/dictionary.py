@@ -1022,8 +1022,3 @@ class LocalDictionary:
         """棚卸し確認用 CSV 行一覧を構築する（payload 指定時は二重 DB クエリを回避）."""
         resolved = payload if payload is not None else self.export_terms_payload(scope=scope)
         return rows_to_csv_rows(resolved["terms"])
-
-
-def load_local_dictionary(dict_path: Path) -> dict[str, list[str]]:
-    """後方互換ヘルパー：辞書パス（SQLite DB または JSON）からカテゴリ別語句リストを返す."""
-    return LocalDictionary(dict_path).categories

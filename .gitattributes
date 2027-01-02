@@ -1,17 +1,19 @@
 # AI CleanGate: Windows / Ubuntu 間での改行コード統一設定 (UTF-8 / LF)
 * text=auto eol=lf
 
-*.sh   text eol=lf
-*.py   text eol=lf
-*.md   text eol=lf
-*.txt  text eol=lf
-*.json text eol=lf
-*.yaml text eol=lf
-*.yml  text eol=lf
-*.csv  text eol=lf
-*.toml text eol=lf
+*.sh      text eol=lf
+*.desktop text eol=lf
+*.service text eol=lf
+*.py      text eol=lf
+*.md      text eol=lf
+*.txt     text eol=lf
+*.json    text eol=lf
+*.yaml    text eol=lf
+*.yml     text eol=lf
+*.csv     text eol=lf
+*.toml    text eol=lf
 
-# Windows 専用バッチやバイナリ
+# Windows 専用バッチ（CRLF）・PowerShell（Windows PowerShell 5.1 互換のため UTF-8 BOM 付き）・バイナリ
 *.bat  text eol=crlf
 *.ps1  text eol=crlf
 *.png  binary
@@ -19,4 +21,5 @@
 *.pdf  binary
 *.docx binary
 *.xlsx binary
+*.pptx binary
 tests/sample_data/sample_06_sjis_crlf.txt binary

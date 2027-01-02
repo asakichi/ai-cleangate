@@ -9,9 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from src.audit_log import AuditLogger
-from src.auth import AuthStore, has_permission
-from src.clock_guard import ClockGuard, _default_helper_executor, is_clock_helper_available
+from src.auth import has_permission
+from src.clock_guard import _default_helper_executor, is_clock_helper_available
 from src.common import now_jst
 from src.config import find_usb_mounts
 from src.priv_helper import (

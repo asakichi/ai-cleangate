@@ -528,56 +528,6 @@ def render_bcp_inspect_preview(
     return list(insp.active_admins)
 
 
-def process_uploaded_files(
-    uploaded_files: list[Any],
-    anonymizer: JapaneseAnonymizer,
-    logger: AuditLogger,
-    current_user: AuthUser,
-    app_settings: AppSettings,
-) -> None:
-    """ドロップ／選択されたファイルを即座に匿名化・自動チェックする."""
-    if not uploaded_files:
-        return
-
-    threshold = float(app_settings.score_threshold)
-    total = len(uploaded_files)
-    progress = st.progress(0.0, text=f"匿名化しています…（0 / {total}件）")
-    errors: list[str] = []
-
-    for idx, uf in enumerate(uploaded_files):
-        try:
-            outcome = ingest_uploaded_file(
-                uf.name,
-                uf.getvalue(),
-                anonymizer,
-                logger,
-                score_threshold=threshold,
-                **operator_kwargs(current_user),
-            )
-        except ClockAnomalyError as exc:
-            progress.empty()
-            set_flash("workspace", "error", str(exc))
-            st.rerun()
-            return
-        if not outcome.success:
-            errors.append(f"{outcome.filename}（読み取り失敗：隔離済み）")
-        if st.session_state.get("last_activity_ts") is not None:
-            st.session_state["last_activity_ts"] = time.time()
-        progress.progress((idx + 1) / total, text=f"匿名化しています…（{idx + 1} / {total}件）")
-
-    progress.empty()
-    if errors:
-        st.session_state["ingest_errors"] = errors
-    st.session_state["uploader_nonce"] += 1
-    st.session_state["show_add_uploader"] = False
-    if st.session_state.get("last_activity_ts") is not None:
-        st.session_state["last_activity_ts"] = time.time()
-    st.session_state.pop("completed_info", None)
-    st.session_state.pop("pending_download", None)
-    st.session_state.pop("confirm_discard_all", None)
-    st.rerun()
-
-
 def process_usb_selected_files(
     selected_paths: Sequence[Path],
     anonymizer: JapaneseAnonymizer,

@@ -255,6 +255,7 @@ function Invoke-BundleMain {
         "tests/test_phase1_hardening.py",
         "tests/test_phase2_foundation.py",
         "tests/test_phase3_architecture.py",
+        "tests/test_phase4_polish_and_boundaries.py",
         "tests/test_packaging_and_hygiene.py",
         "tests/test_ui_session.py",
         "tests/test_crypto_archive.py",

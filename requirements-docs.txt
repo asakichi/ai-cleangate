@@ -1,4 +1,5 @@
-# 営業資料・図表生成スクリプト（scripts/build_sales_deck.py, scripts/generate_deck_assets.py）専用の任意依存
-# 本番端末（オフラインキオスク）への導入は不要。開発・資料作成環境でのみ `pip install -r requirements-docs.txt` で使用する。
+# AI CleanGate 営業資料・図版生成スクリプト専用依存（開発機向け・アプリ本体には不要）
+# Usage:
+#   .venv\Scripts\python.exe -m pip install -r requirements-docs.txt
 python-pptx>=1.0.0
 Pillow>=10.0.0

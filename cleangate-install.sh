@@ -457,7 +457,6 @@ required = [
     ("streamlit", "streamlit"),
     ("pandas", "pandas"),
     ("presidio_analyzer", "presidio-analyzer"),
-    ("presidio_anonymizer", "presidio-anonymizer"),
     ("spacy", "spacy"),
     ("docx", "python-docx"),
     ("openpyxl", "openpyxl"),
