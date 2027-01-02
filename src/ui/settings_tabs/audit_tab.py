@@ -128,7 +128,8 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
             disabled=target_usb is None,
             key="audit_export_usb_btn",
         ):
-            assert target_usb is not None
+            if target_usb is None:
+                return
             try:
                 d_from, d_to = resolve_export_date_range(
                     preset,

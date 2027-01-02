@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
-import html
-
 import pandas as pd
 import streamlit as st
 
 from src.audit_log import AuditLogger
 from src.auth import ROLE_LABELS, AuthStore, AuthUser, has_permission
+from src.auth_service import (
+    add_user_with_audit,
+    disable_user_with_audit,
+    reset_user_pin_with_audit,
+)
+from src.ui.common_flows import render_confirm_action_box
 from src.ui.helpers import (
     NARROW_FIELD_COLUMNS,
-    container_align_kwargs,
     dataframe_stretch_kwargs,
     normalize_id_input,
     normalize_pin_input,
-    operator_kwargs,
 )
 from src.ui.session import render_flash, set_flash
 from src.ui_components import render_role_comparison_html
@@ -79,18 +81,14 @@ def render_user_management_tab(
                     st.error("確認用 PIN が一致しません。")
                 else:
                     try:
-                        created = auth_store.add_user(
-                            norm_id,
-                            new_name,
-                            new_role,
-                            norm_pin,
-                            actor_id=current_user.operator_id,
-                        )
-                        logger.log_event(
-                            action="USER_ADD",
-                            status="INFO",
-                            note=f"target_id={created.operator_id}; role={created.role}",
-                            **operator_kwargs(current_user),
+                        created = add_user_with_audit(
+                            auth_store,
+                            logger,
+                            operator_id=norm_id,
+                            display_name=new_name,
+                            role=new_role,
+                            pin=norm_pin,
+                            actor=current_user,
                         )
                         st.session_state["user_add_form_nonce"] = add_nonce + 1
                         set_flash(
@@ -99,10 +97,14 @@ def render_user_management_tab(
                             f"ユーザーを追加しました：{created.display_name}（{created.operator_id}）",
                         )
                         st.rerun()
-                    except ValueError as exc:
+                    except (ValueError, PermissionError) as exc:
                         st.error(str(exc))
 
     active_users = auth_store.list_active_users()
+    active_user_labels = {
+        u.operator_id: f"{u.display_name}（{u.operator_id} / {u.role_label}）"
+        for u in active_users
+    }
     if active_users:
         st.divider()
         _, reset_col, _ = st.columns(NARROW_FIELD_COLUMNS)
@@ -113,11 +115,7 @@ def render_user_management_tab(
                 target_reset = st.selectbox(
                     "対象ユーザー（必須）",
                     options=[u.operator_id for u in active_users],
-                    format_func=lambda oid: next(
-                        f"{u.display_name}（{u.operator_id} / {u.role_label}）"
-                        for u in active_users
-                        if u.operator_id == oid
-                    ),
+                    format_func=lambda oid: active_user_labels.get(oid, oid),
                 )
                 rp_c1, rp_c2 = st.columns(2)
                 with rp_c1:
@@ -131,16 +129,12 @@ def render_user_management_tab(
                         st.error("確認用 PIN が一致しません。")
                     else:
                         try:
-                            auth_store.reset_pin(
-                                target_reset,
-                                norm_rp,
-                                actor_id=current_user.operator_id,
-                            )
-                            logger.log_event(
-                                action="USER_PIN_RESET",
-                                status="INFO",
-                                note=f"target_id={target_reset}",
-                                **operator_kwargs(current_user),
+                            reset_user_pin_with_audit(
+                                auth_store,
+                                logger,
+                                target_operator_id=target_reset,
+                                new_pin=norm_rp,
+                                actor=current_user,
                             )
                             st.session_state["user_reset_form_nonce"] = reset_nonce + 1
                             set_flash(
@@ -149,10 +143,11 @@ def render_user_management_tab(
                                 f"PIN を再設定しました（{target_reset}）。",
                             )
                             st.rerun()
-                        except ValueError as exc:
+                        except (ValueError, PermissionError) as exc:
                             st.error(str(exc))
 
     removable_users = [u for u in active_users if u.operator_id != current_user.operator_id]
+    removable_map = {u.operator_id: u for u in removable_users}
     if removable_users:
         st.divider()
         _, del_col, _ = st.columns(NARROW_FIELD_COLUMNS)
@@ -162,47 +157,41 @@ def render_user_management_tab(
             target_disable = st.selectbox(
                 "削除するユーザー",
                 options=[u.operator_id for u in removable_users],
-                format_func=lambda oid: next(
-                    f"{u.display_name}（{u.operator_id} / {u.role_label}）"
-                    for u in removable_users
-                    if u.operator_id == oid
-                ),
+                format_func=lambda oid: active_user_labels.get(oid, oid),
                 key="admin_disable_user_select",
             )
             pending_disable_id = st.session_state.get("confirm_disable_user_id")
             if pending_disable_id == target_disable:
-                target_user_obj = next((u for u in removable_users if u.operator_id == target_disable), None)
+                target_user_obj = removable_map.get(target_disable)
                 disp = f"{target_user_obj.display_name}（{target_disable}）" if target_user_obj else target_disable
-                st.markdown(
-                    '<div class="cg-confirm-box">'
-                    f"<strong>⚠️ {html.escape(disp)} を削除（ログイン不可）にしますか？</strong><br>"
-                    "無効化したユーザーは元に戻せません。"
-                    "</div>",
-                    unsafe_allow_html=True,
+                decision = render_confirm_action_box(
+                    f"{disp} を削除（ログイン不可）にしますか？",
+                    "無効化したユーザーは元に戻せません。",
+                    confirm_label="はい、削除（無効化）する",
+                    cancel_key="cancel_disable_user_btn",
+                    confirm_key="exec_disable_user_btn",
                 )
-                with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
-                    if st.button("やめる", type="primary", key="cancel_disable_user_btn"):
+                if decision == "cancel":
+                    st.session_state.pop("confirm_disable_user_id", None)
+                    st.rerun()
+                elif decision == "confirm":
+                    try:
+                        disabled = disable_user_with_audit(
+                            auth_store,
+                            logger,
+                            target_operator_id=target_disable,
+                            actor=current_user,
+                        )
                         st.session_state.pop("confirm_disable_user_id", None)
+                        set_flash(
+                            "users_tab",
+                            "success",
+                            f"ユーザーを無効化しました：{disabled.display_name}（{disabled.operator_id}）",
+                        )
                         st.rerun()
-                    if st.button("はい、削除（無効化）する", key="exec_disable_user_btn"):
-                        try:
-                            disabled = auth_store.disable_user(target_disable, actor_id=current_user.operator_id)
-                            logger.log_event(
-                                action="USER_DISABLE",
-                                status="INFO",
-                                note=f"target_id={disabled.operator_id}; role={disabled.role}",
-                                **operator_kwargs(current_user),
-                            )
-                            st.session_state.pop("confirm_disable_user_id", None)
-                            set_flash(
-                                "users_tab",
-                                "success",
-                                f"ユーザーを無効化しました：{disabled.display_name}（{disabled.operator_id}）",
-                            )
-                            st.rerun()
-                        except ValueError as exc:
-                            st.session_state.pop("confirm_disable_user_id", None)
-                            st.error(str(exc))
+                    except (ValueError, PermissionError) as exc:
+                        st.session_state.pop("confirm_disable_user_id", None)
+                        st.error(str(exc))
             else:
                 if st.button("選択したユーザーを削除（無効化）", key="admin_disable_user_btn"):
                     st.session_state["confirm_disable_user_id"] = target_disable

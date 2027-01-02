@@ -15,6 +15,7 @@ from src.common import (
     HYPHEN_CHAR_CLASS,
     JP_PREFECTURE_PATTERN,
     ZERO_DIGIT_CLASS,
+    format_anonymized_tag,
 )
 from src.config import LOCAL_DICT_PATH
 from src.dictionary import LocalDictionary
@@ -513,7 +514,7 @@ class JapaneseAnonymizer:
             if key not in value_to_tag:
                 cnt = type_counters.get(m.entity_type, 0) + 1
                 type_counters[m.entity_type] = cnt
-                tag = f"[{m.entity_type}_{cnt:03d}]"
+                tag = format_anonymized_tag(m.entity_type, cnt)
                 value_to_tag[key] = tag
                 tag_to_value[tag] = m.text
             else:

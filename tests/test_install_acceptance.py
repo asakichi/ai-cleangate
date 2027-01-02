@@ -83,6 +83,14 @@ def test_install_required_packages_assets_and_ui_modules() -> None:
         "requirements.txt",
         ".streamlit/config.toml",
         "src/ui/minimal.css",
+        "src/ui/styles/00_tokens.css",
+        "src/ui/styles/10_base_layout.css",
+        "src/ui/styles/20_chrome_nav.css",
+        "src/ui/styles/30_highlight_cards.css",
+        "src/ui/styles/40_controls_surfaces.css",
+        "src/ui/styles/50_workspace_usb.css",
+        "src/ui/styles/90_a11y.css",
+        "src/ui/assets/warning_jump.js",
         "assets/brand/cleangate-mark.svg",
         "assets/brand/cleangate-app-icon-green.svg",
         "assets/brand/cleangate-app-icon-green-128.png",
@@ -158,10 +166,14 @@ def test_install_required_packages_assets_and_ui_modules() -> None:
 
     # 8. UI 全パスワード入力欄（st.text_input(..., type="password")）に autocomplete="off" が明示されていること
     pw_inputs_checked = 0
+    reauth_helper_calls = 0
     for py_file in ui_py_files:
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name) and node.func.id == "admin_pin_reauth_input":
+                reauth_helper_calls += 1
                 continue
             if not (isinstance(node.func, ast.Attribute) and node.func.attr == "text_input"):
                 continue
@@ -173,7 +185,8 @@ def test_install_required_packages_assets_and_ui_modules() -> None:
                 assert isinstance(ac_node, ast.Constant) and ac_node.value == "off", (
                     f"{py_file.relative_to(PROJECT_ROOT)}:{node.lineno} のパスワード入力欄に autocomplete='off' がありません"
                 )
-    assert pw_inputs_checked >= 20
+    assert pw_inputs_checked >= 15
+    assert pw_inputs_checked + reauth_helper_calls >= 20
 
 
 def test_install_real_presidio_spacy_ner_anonymization(

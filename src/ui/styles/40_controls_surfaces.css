@@ -1,0 +1,237 @@
+/* ===== Surfaces, Dialogs, Forms, Tabs & Expanders ===== */
+div[data-testid="stVerticalBlockBorderWrapper"] {
+    background: var(--cg-surface) !important;
+    border-radius: var(--cg-radius-xl) !important;
+    border: 1px solid rgba(226, 232, 240, 0.95) !important;
+    box-shadow: var(--cg-shadow-md) !important;
+    padding: var(--cg-space-5) var(--cg-space-6) !important;
+}
+[data-testid="stDialog"] [role="dialog"] {
+    border-radius: var(--cg-radius-xl) !important;
+    border: 1px solid var(--cg-border) !important;
+    box-shadow: var(--cg-shadow-lg) !important;
+    background: var(--cg-surface) !important;
+}
+[data-testid="stForm"] {
+    background: var(--cg-surface) !important;
+    border: 1px solid var(--cg-border) !important;
+    border-radius: var(--cg-radius-lg) !important;
+    padding: var(--cg-space-5) !important;
+    box-shadow: var(--cg-shadow-xs) !important;
+}
+[data-testid="stExpander"] {
+    background: var(--cg-surface) !important;
+    border: 1px solid var(--cg-border) !important;
+    border-radius: var(--cg-radius-lg) !important;
+    box-shadow: var(--cg-shadow-xs) !important;
+    overflow: hidden;
+}
+[data-testid="stExpander"] details summary {
+    padding: var(--cg-space-3) var(--cg-space-4) !important;
+    font-weight: 700 !important;
+    color: var(--cg-ink) !important;
+    transition: background-color 0.15s ease !important;
+}
+[data-testid="stExpander"] details summary:hover {
+    background: var(--cg-surface-subtle) !important;
+}
+[data-testid="stTabs"] [role="tablist"] {
+    gap: var(--cg-space-1) !important;
+    border-bottom: 1px solid var(--cg-border) !important;
+    padding-bottom: 0 !important;
+}
+[data-testid="stTab"] {
+    border-radius: var(--cg-radius-sm) var(--cg-radius-sm) 0 0 !important;
+    padding: var(--cg-space-2) var(--cg-space-3) !important;
+    font-weight: 700 !important;
+    color: var(--cg-ink-muted) !important;
+    transition: color 0.15s ease, background-color 0.15s ease !important;
+}
+[data-testid="stTab"]:hover {
+    color: var(--cg-ink) !important;
+    background: var(--cg-surface-subtle) !important;
+}
+[data-testid="stTab"][aria-selected="true"] {
+    color: var(--cg-primary) !important;
+    background: var(--cg-primary-soft) !important;
+}
+[data-testid="stPopoverBody"] {
+    background: var(--cg-surface) !important;
+    border: 1px solid var(--cg-border) !important;
+    border-radius: var(--cg-radius-lg) !important;
+    box-shadow: var(--cg-shadow-lg) !important;
+    padding: var(--cg-space-3) !important;
+}
+
+/* ===== Unified Button System (Button / Download / FormSubmit / Popover / Upload) ===== */
+.stButton > button,
+.stDownloadButton > button,
+[data-testid="stFormSubmitButton"] > button,
+[data-testid="stPopoverButton"],
+[data-testid="stFileUploaderDropzone"] button {
+    border-radius: var(--cg-radius-md) !important;
+    font-size: var(--cg-text-base) !important;
+    font-weight: 700 !important;
+    padding: var(--cg-space-2) var(--cg-space-4) !important;
+    border: 1px solid var(--cg-control-border) !important;
+    background: var(--cg-surface) !important;
+    color: var(--cg-ink-strong) !important;
+    box-shadow: var(--cg-shadow-xs) !important;
+    transition: transform 0.12s ease, box-shadow 0.16s ease, background-color 0.15s ease, border-color 0.15s ease !important;
+}
+.stButton > button:hover:not(:disabled),
+.stDownloadButton > button:hover:not(:disabled),
+[data-testid="stFormSubmitButton"] > button:hover:not(:disabled),
+[data-testid="stPopoverButton"]:hover:not(:disabled) {
+    background: var(--cg-surface-subtle) !important;
+    border-color: var(--cg-control-border-hover) !important;
+    color: var(--cg-ink) !important;
+    transform: translateY(-1px);
+    box-shadow: var(--cg-shadow-sm) !important;
+}
+.stButton > button:active:not(:disabled),
+.stDownloadButton > button:active:not(:disabled),
+[data-testid="stFormSubmitButton"] > button:active:not(:disabled),
+[data-testid="stPopoverButton"]:active:not(:disabled) {
+    transform: translateY(0);
+    box-shadow: var(--cg-shadow-xs) !important;
+}
+.stButton > button[kind="primary"],
+.stButton > button[data-testid="stBaseButton-primary"],
+.stDownloadButton > button[kind="primary"],
+.stDownloadButton > button[data-testid="stBaseButton-primary"],
+[data-testid="stFormSubmitButton"] > button[kind="primary"],
+[data-testid="stFormSubmitButton"] > button[data-testid="stBaseButton-primaryFormSubmit"] {
+    background: linear-gradient(180deg, var(--cg-primary-light) 0%, var(--cg-primary) 100%) !important;
+    border-color: var(--cg-primary) !important;
+    color: var(--cg-surface) !important;
+    box-shadow: var(--cg-shadow-primary) !important;
+}
+.stButton > button[kind="primary"]:hover:not(:disabled),
+.stButton > button[data-testid="stBaseButton-primary"]:hover:not(:disabled),
+.stDownloadButton > button[kind="primary"]:hover:not(:disabled),
+.stDownloadButton > button[data-testid="stBaseButton-primary"]:hover:not(:disabled),
+[data-testid="stFormSubmitButton"] > button[kind="primary"]:hover:not(:disabled),
+[data-testid="stFormSubmitButton"] > button[data-testid="stBaseButton-primaryFormSubmit"]:hover:not(:disabled) {
+    background: linear-gradient(180deg, var(--cg-primary) 0%, var(--cg-primary-hover) 100%) !important;
+    border-color: var(--cg-primary-hover) !important;
+    color: var(--cg-surface) !important;
+    box-shadow: var(--cg-shadow-primary-hover) !important;
+}
+.stButton > button:disabled,
+.stDownloadButton > button:disabled,
+[data-testid="stFormSubmitButton"] > button:disabled,
+[data-testid="stPopoverButton"]:disabled {
+    background: var(--cg-border) !important;
+    border-color: var(--cg-control-border) !important;
+    color: var(--cg-ink-subtle) !important;
+    box-shadow: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+}
+/* ボタン内部の Markdown <p> は親ボタンの文字サイズ・色（白文字含む）を厳密継承する */
+button [data-testid="stMarkdownContainer"] p,
+.stButton > button p,
+.stDownloadButton > button p,
+[data-testid="stFormSubmitButton"] > button p,
+[data-testid="stPopoverButton"] p,
+[data-testid="stFileUploaderDropzone"] button p {
+    font-size: inherit !important;
+    color: inherit !important;
+    line-height: 1.35 !important;
+    margin: 0 !important;
+}
+/* トップバー 2 段目は 1366px〜1920px 全幅で 1 行固定・全 5 ボタンサイズ均一を維持 */
+[data-testid="stHorizontalBlock"]:has(.cg-userbar-wrap) button {
+    font-size: var(--cg-text-topbar) !important;
+    padding: var(--cg-space-2) var(--cg-space-3) !important;
+    min-height: 44px !important;
+    white-space: nowrap !important;
+}
+[data-testid="stHorizontalBlock"]:has(.cg-userbar-wrap) .cg-user-pill {
+    font-size: var(--cg-text-topbar);
+}
+
+/* ===== Unified Inputs & Native Spin Buttons for Time Adjustment ===== */
+[data-testid="stTextInput"] [data-baseweb="input"],
+[data-testid="stDateInput"] [data-baseweb="input"],
+[data-testid="stNumberInputContainer"],
+[data-testid="stSelectbox"] [data-baseweb="select"] > div,
+[data-testid="stMultiSelect"] [data-baseweb="select"] > div {
+    background-color: var(--cg-surface) !important;
+    border: 1px solid var(--cg-control-border) !important;
+    border-radius: var(--cg-radius-md) !important;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+}
+[data-testid="stTextInput"] [data-baseweb="input"]:focus-within,
+[data-testid="stDateInput"] [data-baseweb="input"]:focus-within,
+[data-testid="stNumberInputContainer"]:focus-within,
+[data-testid="stSelectbox"] [data-baseweb="select"] > div:focus-within,
+[data-testid="stMultiSelect"] [data-baseweb="select"] > div:focus-within {
+    border-color: var(--cg-primary) !important;
+    box-shadow: 0 0 0 3px var(--cg-primary-ring) !important;
+}
+[data-testid="stMultiSelect"] [data-baseweb="select"] {
+    cursor: pointer;
+}
+iframe[height="0"],
+iframe[title="要確認箇所ジャンプ連動"] {
+    display: block;
+    width: 0 !important;
+    height: 0 !important;
+    border: 0 !important;
+    pointer-events: none;
+}
+[data-testid="stElementContainer"]:has(iframe[title="要確認箇所ジャンプ連動"]) {
+    height: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+}
+textarea {
+    font-size: var(--cg-text-md) !important;
+    line-height: 1.85 !important;
+    font-feature-settings: "palt" 0 !important;
+    border-radius: var(--cg-radius-md) !important;
+    background-color: var(--cg-surface) !important;
+    color: var(--cg-ink) !important;
+}
+[data-testid="stTextArea"] [data-baseweb="textarea"] {
+    border: 1px solid var(--cg-control-border) !important;
+    border-radius: var(--cg-radius-md) !important;
+    background-color: var(--cg-surface) !important;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+}
+[data-testid="stTextArea"] [data-baseweb="textarea"]:focus-within {
+    border-color: var(--cg-primary) !important;
+    box-shadow: 0 0 0 3px var(--cg-primary-ring) !important;
+}
+/* 時刻調整（時・分・秒）数値入力欄のネイティブ HTML5 スピンボタン（▲/▼）を有効化 */
+[data-testid="stNumberInput"] input[data-testid="stNumberInputField"],
+[data-testid="stNumberInput"] input[type="number"] {
+    -moz-appearance: auto !important;
+    -webkit-appearance: auto !important;
+    appearance: auto !important;
+    padding-left: var(--cg-space-3) !important;
+    padding-right: var(--cg-space-1) !important;
+    font-variant-numeric: tabular-nums;
+}
+[data-testid="stNumberInput"] input[data-testid="stNumberInputField"]::-webkit-inner-spin-button,
+[data-testid="stNumberInput"] input[data-testid="stNumberInputField"]::-webkit-outer-spin-button,
+[data-testid="stNumberInput"] input[type="number"]::-webkit-inner-spin-button,
+[data-testid="stNumberInput"] input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: inner-spin-button !important;
+    opacity: 1 !important;
+    cursor: pointer;
+}
+[data-testid="stNumberInputStepDown"],
+[data-testid="stNumberInputStepUp"] {
+    display: none !important;
+}
+/* データテーブル枠の角丸統一 */
+[data-testid="stDataFrame"] {
+    border-radius: var(--cg-radius-md);
+    overflow: hidden;
+    border: 1px solid var(--cg-border);
+}

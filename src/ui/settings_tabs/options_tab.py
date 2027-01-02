@@ -6,20 +6,22 @@ import streamlit as st
 
 from src.audit_log import AuditLogger, ClockAnomalyError
 from src.auth import AppSettings, AuthStore, AuthUser, has_permission
+from src.auth_service import update_app_settings_with_audit
 from src.config import (
     IDLE_TIMEOUT_DEFAULT_MINUTES,
     IDLE_TIMEOUT_MAX_MINUTES,
     IDLE_TIMEOUT_MIN_MINUTES,
-    find_usb_mounts,
+    USB_ERROR_DIRNAME,
 )
 from src.pipeline import clear_error_files, export_quarantined_to_usb_root, list_error_files
+from src.ui.common_flows import render_confirm_action_box
 from src.ui.helpers import (
     DETECTION_PRESETS,
     NARROW_FIELD_COLUMNS,
     container_align_kwargs,
-    operator_kwargs,
     preset_key_to_threshold,
     render_chips,
+    select_target_usb,
     threshold_to_preset_key,
 )
 from src.ui.session import render_flash, set_flash
@@ -82,26 +84,17 @@ def render_admin_options_tab(
             ):
                 final_threshold = preset_key_to_threshold(picked_preset)
                 try:
-                    logger.assert_clock_safe(**operator_kwargs(current_user))
-                    saved = auth_store.update_settings(
+                    update_app_settings_with_audit(
+                        auth_store,
+                        logger,
                         idle_timeout_minutes=int(idle_min),
                         score_threshold=final_threshold,
                         delete_usb_source=bool(del_src),
-                        actor_id=current_user.operator_id,
-                    )
-                    logger.log_event(
-                        action="SETTINGS_UPDATE",
-                        status="INFO",
-                        note=(
-                            f"idle_timeout_minutes={saved.idle_timeout_minutes}; "
-                            f"score_threshold={saved.score_threshold:.2f}; "
-                            f"delete_usb_source={int(saved.delete_usb_source)}"
-                        ),
-                        **operator_kwargs(current_user),
+                        actor=current_user,
                     )
                     set_flash("options_tab", "success", "設定を保存しました。")
                     st.rerun()
-                except (ValueError, ClockAnomalyError) as exc:
+                except (ValueError, PermissionError, ClockAnomalyError) as exc:
                     st.error(str(exc))
 
     st.divider()
@@ -109,36 +102,40 @@ def render_admin_options_tab(
     st.markdown(f"**隔離ファイル（現在 {len(err_files)} 件）**")
     if err_files:
         render_chips([ef.name for ef in err_files], icon="📄", css_class="cg-warn-chip")
-        usb_mounts = find_usb_mounts()
+        target_usb = select_target_usb(
+            USB_ERROR_DIRNAME,
+            key="options_err_usb_select",
+            show_single_caption=False,
+        )
         if st.session_state.get("confirm_clear_errors", False):
-            st.markdown(
-                '<div class="cg-confirm-box">'
-                f"<strong>⚠️ 隔離ファイル {len(err_files)} 件をこのパソコンから完全に消去しますか？</strong><br>"
-                "消去すると元に戻せません。必要な場合は先に「USB へ書き出す」を実行してください。"
-                "</div>",
-                unsafe_allow_html=True,
+            decision = render_confirm_action_box(
+                f"隔離ファイル {len(err_files)} 件をこのパソコンから完全に消去しますか？",
+                "消去すると元に戻せません。必要な場合は先に「USB へ書き出す」を実行してください。",
+                confirm_label="はい、完全に消去する",
+                cancel_key="cancel_clear_err_btn",
+                confirm_key="exec_clear_err_btn",
             )
-            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
-                if st.button("やめる", type="primary", key="cancel_clear_err_btn"):
-                    st.session_state["confirm_clear_errors"] = False
-                    st.rerun()
-                if st.button("はい、完全に消去する", key="exec_clear_err_btn"):
-                    clear_error_files()
-                    st.session_state["confirm_clear_errors"] = False
-                    set_flash("options_tab", "success", "隔離ファイルを消去しました。")
-                    st.rerun()
+            if decision == "cancel":
+                st.session_state["confirm_clear_errors"] = False
+                st.rerun()
+            elif decision == "confirm":
+                clear_error_files()
+                st.session_state["confirm_clear_errors"] = False
+                set_flash("options_tab", "success", "隔離ファイルを消去しました。")
+                st.rerun()
         else:
             with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
                 if st.button(
                     "USB へ書き出す",
-                    disabled=not bool(usb_mounts),
+                    disabled=(target_usb is None),
                     key="settings_export_err",
                 ):
-                    try:
-                        cnt, dest = export_quarantined_to_usb_root(usb_mounts[0])
-                        st.success(f"{cnt} 件を {dest.name} へ書き出しました。")
-                    except OSError as exc:
-                        st.error(f"書き出しに失敗しました: {exc}")
+                    if target_usb is not None:
+                        try:
+                            cnt, dest = export_quarantined_to_usb_root(target_usb)
+                            st.success(f"{cnt} 件を {dest.name} へ書き出しました。")
+                        except OSError as exc:
+                            st.error(f"書き出しに失敗しました: {exc}")
                 if st.button("端末内を消去", key="settings_clear_err"):
                     st.session_state["confirm_clear_errors"] = True
                     st.rerun()

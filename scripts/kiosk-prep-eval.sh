@@ -146,6 +146,8 @@ exit 0
 EOF
     chmod 0755 /usr/sbin/policy-rc.d
     CREATED_POLICY_RC_D=1
+  else
+    echo "[WARN] 既存の /usr/sbin/policy-rc.d が存在するため上書きをスキップします（usbguard 自動起動抑止は既存ポリシーに従います）。" >&2
   fi
 }
 
@@ -877,7 +879,13 @@ main() {
   local real_user user_home app_dir airgap_cmd bootkey_script
   real_user="$(resolve_real_user)"
   user_home="$(resolve_user_home "$real_user")"
-  app_dir="${CLEANGATE_APP_DIR:-$user_home/ai-cleangate}"
+  if [ -n "${CLEANGATE_APP_DIR:-}" ]; then
+    app_dir="$CLEANGATE_APP_DIR"
+  elif [ -f /opt/ai-cleangate/app.py ]; then
+    app_dir="/opt/ai-cleangate"
+  else
+    app_dir="$user_home/ai-cleangate"
+  fi
   airgap_cmd="$(resolve_airgap_cmd "$app_dir")"
   bootkey_script="$(resolve_bootkey_script "$app_dir")"
 

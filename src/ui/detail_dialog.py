@@ -285,6 +285,34 @@ def render_detail_pane(
             key=f"confirm_warn_ok_{item_id}",
         )
 
+    _render_detail_footer_actions(
+        item=item,
+        item_id=item_id,
+        ordered_items=ordered_items,
+        edited_text=edited_text,
+        warn_ack_ok=warn_ack_ok,
+        next_unreviewed_id=next_unreviewed_id,
+        next_warn_id=next_warn_id,
+        anonymizer=anonymizer,
+        logger=logger,
+        current_user=current_user,
+    )
+
+
+def _render_detail_footer_actions(
+    *,
+    item: dict[str, Any],
+    item_id: str,
+    ordered_items: Sequence[dict[str, Any]],
+    edited_text: str,
+    warn_ack_ok: bool,
+    next_unreviewed_id: str | None,
+    next_warn_id: str | None,
+    anonymizer: JapaneseAnonymizer,
+    logger: AuditLogger,
+    current_user: AuthUser,
+) -> None:
+    """右ペイン下部の隔離 2 段階確認および確認 OK 確定・次遷移アクション群を描画する."""
     confirm_q_key = f"confirm_quarantine_{item_id}"
     confirm_discard_open = bool(st.session_state.get("confirm_discard_all", False))
     show_add_uploader = bool(st.session_state.get("show_add_uploader", False))
@@ -325,64 +353,65 @@ def render_detail_pane(
                 st.session_state["_pending_detail_id"] = next_after_remove or ""
                 st.session_state["active_detail_id"] = next_after_remove
                 st.rerun()
+        return
+
+    unreviewed_label = (
+        "✓ 確認OK → 次の未確認へ" if next_unreviewed_id is not None else "✓ 確認OK（確定）"
+    )
+    has_unsaved_edit = edited_text != item["anonymized_text"]
+    needs_review_action = (
+        (not bool(item.get("reviewed", False)))
+        or (next_unreviewed_id is not None)
+        or has_unsaved_edit
+    )
+    if confirm_discard_open or show_add_uploader:
+        unreviewed_type = "secondary"
+        warn_type = "secondary"
+    elif next_warn_id is not None:
+        unreviewed_type = "secondary"
+        warn_type = "primary"
+    elif needs_review_action:
+        unreviewed_type = "primary"
+        warn_type = "secondary"
     else:
-        unreviewed_label = (
-            "✓ 確認OK → 次の未確認へ" if next_unreviewed_id is not None else "✓ 確認OK（確定）"
-        )
-        has_unsaved_edit = edited_text != item["anonymized_text"]
-        needs_review_action = (
-            (not bool(item.get("reviewed", False)))
-            or (next_unreviewed_id is not None)
-            or has_unsaved_edit
-        )
-        if confirm_discard_open or show_add_uploader:
-            unreviewed_type = "secondary"
-            warn_type = "secondary"
-        elif next_warn_id is not None:
-            unreviewed_type = "secondary"
-            warn_type = "primary"
-        elif needs_review_action:
-            unreviewed_type = "primary"
-            warn_type = "secondary"
-        else:
-            unreviewed_type = "secondary"
-            warn_type = "secondary"
+        unreviewed_type = "secondary"
+        warn_type = "secondary"
 
-        with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
-            if st.button("⚠️ 問題あり（隔離）", key=f"ng_{item_id}"):
-                st.session_state[confirm_q_key] = True
-                st.session_state["confirm_discard_all"] = False
-                st.session_state["show_add_uploader"] = False
-                st.rerun()
+    with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
+        if st.button("⚠️ 問題あり（隔離）", key=f"ng_{item_id}"):
+            st.session_state[confirm_q_key] = True
+            st.session_state["confirm_discard_all"] = False
+            st.session_state["show_add_uploader"] = False
+            st.rerun()
 
-            if st.button(
-                unreviewed_label,
-                type=unreviewed_type,
-                disabled=not warn_ack_ok,
-                key=f"ok_next_unreviewed_{item_id}",
-            ):
-                save_item_review(item_id, edited_text, local_dict_source=anonymizer.dictionary)
-                _schedule_item_widget_reset(item_id)
-                if next_unreviewed_id is not None:
-                    st.session_state["_pending_detail_id"] = next_unreviewed_id
-                else:
-                    st.session_state["_pending_detail_id"] = item_id
-                    st.session_state["review_flash_notice"] = (
-                        f"✓ 「{item['filename']}」を確認済にしました。すべてのファイルが確認済です。"
-                    )
-                st.rerun()
+        if st.button(
+            unreviewed_label,
+            type=unreviewed_type,
+            disabled=not warn_ack_ok,
+            key=f"ok_next_unreviewed_{item_id}",
+        ):
+            save_item_review(item_id, edited_text, local_dict_source=anonymizer.dictionary)
+            _schedule_item_widget_reset(item_id)
+            if next_unreviewed_id is not None:
+                st.session_state["_pending_detail_id"] = next_unreviewed_id
+            else:
+                st.session_state["_pending_detail_id"] = item_id
+                st.session_state["review_flash_notice"] = (
+                    f"✓ 「{item['filename']}」を確認済にしました。すべてのファイルが確認済です。"
+                )
+            st.rerun()
 
-            if st.button(
-                "✓ 確認OK → 次の⚠️要確認へ",
-                type=warn_type,
-                disabled=(not warn_ack_ok) or (next_warn_id is None),
-                help="ほかに要確認ファイルはありません" if next_warn_id is None else None,
-                key=f"ok_next_warn_{item_id}",
-            ):
-                save_item_review(item_id, edited_text, local_dict_source=anonymizer.dictionary)
-                _schedule_item_widget_reset(item_id)
-                st.session_state["_pending_detail_id"] = next_warn_id
-                st.rerun()
+        if st.button(
+            "✓ 確認OK → 次の⚠️要確認へ",
+            type=warn_type,
+            disabled=(not warn_ack_ok) or (next_warn_id is None),
+            help="ほかに要確認ファイルはありません" if next_warn_id is None else None,
+            key=f"ok_next_warn_{item_id}",
+        ):
+            save_item_review(item_id, edited_text, local_dict_source=anonymizer.dictionary)
+            _schedule_item_widget_reset(item_id)
+            st.session_state["_pending_detail_id"] = next_warn_id
+            st.rerun()
 
 
 @st.dialog("ファイル詳細", **dialog_kwargs(close_detail_dialog))

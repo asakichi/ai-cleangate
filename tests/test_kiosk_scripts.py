@@ -6,9 +6,15 @@ import ast
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
+
+from tests._script_test_helpers import (
+    extract_all_python_heredocs as _extract_all_python_heredocs,
+    extract_all_python_inline_snippets as _extract_all_python_inline_snippets,
+    extract_python_heredoc as _extract_python_heredoc,
+    find_usable_bash as _find_usable_bash,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 KIOSK_DIR = PROJECT_ROOT / "scripts" / "kiosk"
@@ -44,47 +50,6 @@ KIOSK_PY_FILES = [
 ]
 
 
-def _find_usable_bash() -> str | None:
-    candidates: list[str] = []
-    if sys.platform == "win32":
-        for p in (
-            Path(r"C:\Program Files\Git\bin\bash.exe"),
-            Path(r"C:\Program Files\Git\usr\bin\bash.exe"),
-            Path(r"C:\Program Files (x86)\Git\bin\bash.exe"),
-        ):
-            if p.is_file():
-                candidates.append(str(p))
-    found = shutil.which("bash")
-    if found and "system32" not in found.lower():
-        candidates.append(found)
-    for exe in candidates:
-        try:
-            probe = subprocess.run([exe, "-c", "exit 0"], capture_output=True, timeout=10)
-            if probe.returncode == 0:
-                return exe
-        except OSError:
-            continue
-    return None
-
-
-def _extract_python_heredoc(sh_text: str, func_name: str) -> str:
-    m_func = re.search(rf"^{re.escape(func_name)}\(\)\s*\{{", sh_text, flags=re.MULTILINE)
-    assert m_func is not None, f"Function not found: {func_name}"
-    tail = sh_text[m_func.end() :]
-    m_py = re.search(r"<<\s*'PYEOF'\n(.*?)\nPYEOF\b", tail, flags=re.DOTALL)
-    assert m_py is not None, f"PYEOF heredoc not found in {func_name}"
-    return m_py.group(1)
-
-
-def _extract_all_python_heredocs(sh_text: str) -> list[str]:
-    """シェルスクリプト内のすべての 'PYEOF' / 'PY' ヒアドキュメントを抽出する."""
-    blocks: list[str] = []
-    for tag in ("PYEOF", "PY"):
-        for m in re.finditer(rf"<<\s*'{tag}'\n(.*?)\n{tag}\b", sh_text, flags=re.DOTALL):
-            blocks.append(m.group(1))
-    return blocks
-
-
 def test_kiosk_scripts_encoding_lf_syntax_embedded_python_ast_and_bundle_whitelist() -> None:
     """全キオスク関連ファイルが UTF-8(BOMなし)・LF・bash -n・全埋込 Python ast.parse・配布リストに整合すること."""
     for path in KIOSK_SHELL_SCRIPTS + KIOSK_UNIT_FILES + KIOSK_PY_FILES:
@@ -94,13 +59,18 @@ def test_kiosk_scripts_encoding_lf_syntax_embedded_python_ast_and_bundle_whiteli
         assert b"\r\n" not in raw, f"CRLF detected: {path}"
 
     total_embedded_py = 0
+    total_inline_py = 0
     for sh_path in KIOSK_SHELL_SCRIPTS:
         text = sh_path.read_text(encoding="utf-8")
         assert text.startswith("#!/usr/bin/env bash\n"), f"Missing bash shebang: {sh_path}"
         for idx, py_block in enumerate(_extract_all_python_heredocs(text), start=1):
             ast.parse(py_block, filename=f"{sh_path.name}#heredoc{idx}")
             total_embedded_py += 1
+        for idx, py_inline in enumerate(_extract_all_python_inline_snippets(text), start=1):
+            ast.parse(py_inline, filename=f"{sh_path.name}#inline{idx}")
+            total_inline_py += 1
     assert total_embedded_py >= 15
+    assert total_inline_py >= 4
 
     for py_path in KIOSK_PY_FILES:
         ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
@@ -906,6 +876,44 @@ def test_cleangate_usb_snapshot_and_reblock_safety(tmp_path: Path) -> None:
     assert "remove_temp_allow_entry" in usb_cli_text
     assert "before_unmounted_json" in usb_cli_text
     assert 'ID_SERIAL_SHORT=' in usb_cli_text
+
+    # 3. cmd_mount の inline python3 -c スニペット群が serial="" でもフィールドずれしないこと＆構文正常であること
+    inline_snippets = _extract_all_python_inline_snippets(usb_cli_text)
+    action_snippet = next(s for s in inline_snippets if '"allow_usbguard"' in s)
+    sample_action = json.dumps(
+        {
+            "status": "allow_usbguard",
+            "item": {
+                "id": "14",
+                "vid_pid": "0951:1666",
+                "serial": "",
+                "name": "SanDisk Ultra",
+                "via_port": "1-2",
+            },
+        },
+        ensure_ascii=False,
+    )
+    p_act = subprocess.run(
+        [sys.executable, "-c", action_snippet],
+        input=sample_action,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    act_lines = p_act.stdout.splitlines()
+    assert act_lines == ["allow_usbguard", "14", "0951:1666", "", "SanDisk Ultra", "1-2"]
+
+    before_snippet = next(s for s in inline_snippets if 'unmounted_partitions' in s and 'before = set' not in s)
+    p_bef = subprocess.run(
+        [sys.executable, "-c", before_snippet],
+        input=json.dumps({"mounted_usb": [{"target": "/run/cleangate-usb/A"}], "unmounted_partitions": [{"kname": "sdb1"}]}),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert p_bef.stdout.splitlines() == ["1", '["sdb1"]']
 
 
 def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:

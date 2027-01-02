@@ -127,6 +127,11 @@ function Invoke-BundleMain {
     } else {
         $targetLetter = ""
         if ($Drive) {
+            if ($Drive -notmatch '^[A-Za-z](:[/\\]?)?$') {
+                Write-Host "[ERROR] ドライブ文字の形式が不正です（例: E または E:）: $Drive" -ForegroundColor Red
+                $script:ExitCode = 1
+                return
+            }
             $targetLetter = ($Drive -replace '[:\\/]+$', '').ToUpper()
             while (-not (Test-Path "${targetLetter}:\")) {
                 if ($NoWait) {
@@ -228,6 +233,8 @@ function Invoke-BundleMain {
         "scripts/setup-clock-helper.sh",
         "scripts/setup-firefox-policy.sh",
         "tests/conftest.py",
+        "tests/_script_test_helpers.py",
+        "tests/_ui_smoke_driver.py",
         "tests/test_mvp.py",
         "tests/test_dictionary_db.py",
         "tests/test_auth.py",
@@ -247,6 +254,8 @@ function Invoke-BundleMain {
         "tests/test_kiosk_scripts.py",
         "tests/test_phase1_hardening.py",
         "tests/test_phase2_foundation.py",
+        "tests/test_phase3_architecture.py",
+        "tests/test_packaging_and_hygiene.py",
         "tests/test_ui_session.py",
         "tests/test_crypto_archive.py",
         "tests/sample_data/sample_01_consultation.txt",
@@ -290,83 +299,104 @@ function Invoke-BundleMain {
         return
     }
 
-    # 4. git archive によるクリーンな配布アーカイブ作成
+    # 4. git archive によるクリーンな配布アーカイブ作成（一時ファイル経由の原子置換で途中破損を防止）
     $archiveName = "cleangate-release.tar.gz"
     $archivePath = Join-Path $updateDir $archiveName
     $shaPath = Join-Path $updateDir "$archiveName.sha256"
     $installerPath = Join-Path $updateDir "cleangate-install.sh"
     $infoPath = Join-Path $updateDir "RELEASE_INFO.txt"
+    $stageSuffix = ".tmp.$PID"
+    $archiveTmp = "$archivePath$stageSuffix"
+    $shaTmp = "$shaPath$stageSuffix"
+    $infoTmp = "$infoPath$stageSuffix"
+    $stageExtractDir = Join-Path $updateDir ".stage_extract_$PID"
 
     Write-Host ""
     Write-Host "配布アーカイブを作成しています ($packageMode): $archivePath"
-    $gitArgs = @("-C", $RepoRoot, "archive", "--format=tar.gz", "-o", $archivePath, "HEAD", "--") + $releasePaths
-    & git @gitArgs
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "[ERROR] git archive の作成に失敗しました。" -ForegroundColor Red
-        $script:ExitCode = $LASTEXITCODE
-        return
-    }
+    try {
+        $gitArgs = @("-C", $RepoRoot, "archive", "--format=tar.gz", "-o", $archiveTmp, "HEAD", "--") + $releasePaths
+        & git @gitArgs
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[ERROR] git archive の作成に失敗しました。" -ForegroundColor Red
+            $script:ExitCode = $LASTEXITCODE
+            return
+        }
 
-    # 5. SHA-256 チェックサム・インストーラ本体・リリース情報を UTF-8(BOMなし)/LF で出力
-    $item = Get-Item -LiteralPath $archivePath
-    $hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $sizeKB = [math]::Round($item.Length / 1KB, 1)
-    $headShort = [string]((& git -C $RepoRoot -c i18n.logOutputEncoding=utf-8 log -1 --oneline) -join " ").Trim()
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "[ERROR] git log の取得に失敗しました。" -ForegroundColor Red
-        $script:ExitCode = $LASTEXITCODE
-        return
-    }
-    $headFull = [string]((& git -C $RepoRoot rev-parse HEAD) -join "").Trim()
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "[ERROR] git rev-parse の取得に失敗しました。" -ForegroundColor Red
-        $script:ExitCode = $LASTEXITCODE
-        return
-    }
-    $builtAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss zzz", [System.Globalization.CultureInfo]::InvariantCulture)
-    $configHeadText = (& git -C $RepoRoot show "HEAD:src/config.py") -join "`n"
-    if ($LASTEXITCODE -ne 0) {
-        $configHeadText = ""
-    }
-    $appVersion = if ($configHeadText -match 'APP_VERSION\s*=\s*"([^"]+)"') { $Matches[1] } else { "unknown" }
-    $appBuildNumber = if ($configHeadText -match 'APP_BUILD_NUMBER\s*=\s*"([^"]+)"') { $Matches[1] } else { "unknown" }
+        # 5. SHA-256 チェックサム・インストーラ本体・リリース情報を UTF-8(BOMなし)/LF で出力
+        $item = Get-Item -LiteralPath $archiveTmp
+        $hash = (Get-FileHash -LiteralPath $archiveTmp -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sizeKB = [math]::Round($item.Length / 1KB, 1)
+        $headShort = [string]((& git -C $RepoRoot -c i18n.logOutputEncoding=utf-8 log -1 --oneline) -join " ").Trim()
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[ERROR] git log の取得に失敗しました。" -ForegroundColor Red
+            $script:ExitCode = $LASTEXITCODE
+            return
+        }
+        $headFull = [string]((& git -C $RepoRoot rev-parse HEAD) -join "").Trim()
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[ERROR] git rev-parse の取得に失敗しました。" -ForegroundColor Red
+            $script:ExitCode = $LASTEXITCODE
+            return
+        }
+        $builtAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss zzz", [System.Globalization.CultureInfo]::InvariantCulture)
+        $configHeadText = (& git -C $RepoRoot show "HEAD:src/config.py") -join "`n"
+        if ($LASTEXITCODE -ne 0) {
+            $configHeadText = ""
+        }
+        $appVersion = if ($configHeadText -match 'APP_VERSION\s*=\s*"([^"]+)"') { $Matches[1] } else { "unknown" }
+        $appBuildNumber = if ($configHeadText -match 'APP_BUILD_NUMBER\s*=\s*"([^"]+)"') { $Matches[1] } else { "unknown" }
 
-    # sha256sum -c 互換形式（スペース2つ + LF）
-    [System.IO.File]::WriteAllText($shaPath, "$hash  $archiveName`n", $utf8NoBom)
+        # sha256sum -c 互換形式（スペース2つ + LF）
+        [System.IO.File]::WriteAllText($shaTmp, "$hash  $archiveName`n", $utf8NoBom)
 
-    # 初回導入／旧方式からの移行用にアーカイブ内の cleangate-install.sh をバイナリ無変換で UPDATE 直下へ同梱
-    & tar -xzf $archivePath -C $updateDir cleangate-install.sh
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installerPath)) {
-        Write-Host "[ERROR] アーカイブからの cleangate-install.sh 抽出に失敗しました。" -ForegroundColor Red
-        $script:ExitCode = 1
-        return
+        # 初回導入／旧方式からの移行用にアーカイブ内の cleangate-install.sh をバイナリ無変換で抽出
+        $null = New-Item -ItemType Directory -Force -Path $stageExtractDir
+        & tar -xzf $archiveTmp -C $stageExtractDir cleangate-install.sh
+        $installerTmp = Join-Path $stageExtractDir "cleangate-install.sh"
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installerTmp)) {
+            Write-Host "[ERROR] アーカイブからの cleangate-install.sh 抽出に失敗しました。" -ForegroundColor Red
+            $script:ExitCode = 1
+            return
+        }
+
+        # アーカイブ同梱ファイル一覧を tar -tzf で取得
+        $archiveEntries = @(& tar -tzf $archiveTmp | Where-Object { $_ -and -not $_.EndsWith("/") })
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[ERROR] アーカイブ一覧の取得（tar -tzf）に失敗しました。" -ForegroundColor Red
+            $script:ExitCode = $LASTEXITCODE
+            return
+        }
+        $fileCount = $archiveEntries.Count
+
+        $infoLines = @(
+            "AI CleanGate Release Archive Info",
+            "==================================",
+            "Version  : $appVersion",
+            "Build No : $appBuildNumber",
+            "Built At : $builtAt",
+            "Mode     : $packageMode",
+            "HEAD     : $headFull",
+            "Summary  : $headShort",
+            "Archive  : $archiveName ($sizeKB KB / $($item.Length) bytes)",
+            "SHA-256  : $hash",
+            "Files    : $fileCount",
+            "",
+            "--- Included Files ---"
+        ) + $archiveEntries
+        [System.IO.File]::WriteAllText($infoTmp, (($infoLines -join "`n") + "`n"), $utf8NoBom)
+
+        # 全生成物の検証完了後に本パスへ原子置換
+        Move-Item -LiteralPath $archiveTmp -Destination $archivePath -Force
+        Move-Item -LiteralPath $shaTmp -Destination $shaPath -Force
+        Move-Item -LiteralPath $installerTmp -Destination $installerPath -Force
+        Move-Item -LiteralPath $infoTmp -Destination $infoPath -Force
+    } finally {
+        foreach ($tmpItem in @($archiveTmp, $shaTmp, $infoTmp, $stageExtractDir)) {
+            if (Test-Path -LiteralPath $tmpItem) {
+                Remove-Item -LiteralPath $tmpItem -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
-
-    # アーカイブ同梱ファイル一覧を tar -tzf で取得
-    $archiveEntries = @(& tar -tzf $archivePath | Where-Object { $_ -and -not $_.EndsWith("/") })
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "[ERROR] アーカイブ一覧の取得（tar -tzf）に失敗しました。" -ForegroundColor Red
-        $script:ExitCode = $LASTEXITCODE
-        return
-    }
-    $fileCount = $archiveEntries.Count
-
-    $infoLines = @(
-        "AI CleanGate Release Archive Info",
-        "==================================",
-        "Version  : $appVersion",
-        "Build No : $appBuildNumber",
-        "Built At : $builtAt",
-        "Mode     : $packageMode",
-        "HEAD     : $headFull",
-        "Summary  : $headShort",
-        "Archive  : $archiveName ($sizeKB KB / $($item.Length) bytes)",
-        "SHA-256  : $hash",
-        "Files    : $fileCount",
-        "",
-        "--- Included Files ---"
-    ) + $archiveEntries
-    [System.IO.File]::WriteAllText($infoPath, (($infoLines -join "`n") + "`n"), $utf8NoBom)
 
     Write-Host ""
     Write-Host "[完了] USB 配布アーカイブを作成しました！" -ForegroundColor Green

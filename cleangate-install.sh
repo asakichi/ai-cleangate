@@ -130,6 +130,19 @@ if [ -z "$APP_DIR" ]; then
     APP_DIR="$HOME/ai-cleangate"
   fi
 fi
+# 危険なルート／システム直下パスへの誤展開・rm -rf 防止（正規化後に検査）
+if command -v realpath >/dev/null 2>&1; then
+  APP_DIR="$(realpath -m "$APP_DIR" 2>/dev/null || echo "$APP_DIR")"
+fi
+while [[ "$APP_DIR" == */ && "$APP_DIR" != "/" ]]; do
+  APP_DIR="${APP_DIR%/}"
+done
+case "$APP_DIR" in
+  ""|"/"|"/bin"|"/boot"|"/dev"|"/etc"|"/home"|"/lib"|"/lib64"|"/opt"|"/proc"|"/root"|"/run"|"/sbin"|"/sys"|"/tmp"|"/usr"|"/var")
+    echo "[ERROR] 安全のため不正な --app-dir は指定できません: ${APP_DIR:-/}" >&2
+    exit 1
+    ;;
+esac
 if [ "$APP_DIR" = "/opt/ai-cleangate" ] || [ -f /etc/systemd/system/cleangate-app.service ]; then
   if [ "$(id -u)" -eq 0 ] && [ "$APP_DIR" = "/opt/ai-cleangate" ]; then
     KIOSK_MODE=1
@@ -374,7 +387,19 @@ fi
 echo "[4/5] 起動中の AI CleanGate (Streamlit) を安全に停止しています..."
 if [ "$KIOSK_MODE" -eq 1 ] && systemctl list-unit-files cleangate-app.service --no-legend 2>/dev/null | grep -q .; then
   systemctl stop cleangate-app.service 2>/dev/null || true
-  # キオスク関連システムコマンド・特権ヘルパーを最新へ同期
+  # キオスク関連システムコマンド・特権ヘルパー・systemd ユニット定義を最新へ同期
+  local_units_updated=0
+  if [ -f "$APP_DIR/scripts/kiosk/cleangate-app.service" ] && [ -f /etc/systemd/system/cleangate-app.service ]; then
+    install -o root -g root -m 0644 "$APP_DIR/scripts/kiosk/cleangate-app.service" /etc/systemd/system/cleangate-app.service
+    local_units_updated=1
+  fi
+  if [ -f "$APP_DIR/scripts/kiosk/cleangate-privd.service" ] && [ -f /etc/systemd/system/cleangate-privd.service ]; then
+    install -o root -g root -m 0644 "$APP_DIR/scripts/kiosk/cleangate-privd.service" /etc/systemd/system/cleangate-privd.service
+    local_units_updated=1
+  fi
+  if [ "$local_units_updated" -eq 1 ]; then
+    systemctl daemon-reload
+  fi
   if [ -f "$APP_DIR/scripts/kiosk/cleangate-privd.py" ] && [ -d /usr/local/libexec/cleangate-privd ]; then
     install -o root -g root -m 0755 "$APP_DIR/scripts/kiosk/cleangate-privd.py" /usr/local/libexec/cleangate-privd/cleangate-privd.py
     systemctl restart cleangate-privd.service 2>/dev/null || true
@@ -462,11 +487,27 @@ PY
   fi
   if [ "$KIOSK_MODE" -eq 1 ]; then
     TMP_TEST_DATA="$(mktemp -d)"
-    (cd "$APP_DIR" && CLEANGATE_DATA_DIR="$TMP_TEST_DATA" .venv/bin/python -m pytest -v)
+    if ! (cd "$APP_DIR" && CLEANGATE_DATA_DIR="$TMP_TEST_DATA" .venv/bin/python -m pytest -v); then
+      rm -rf "$TMP_TEST_DATA"
+      echo "[ERROR] ユニットテストに失敗したため cleangate-app.service は安全のため停止のまま中断します。" >&2
+      exit 1
+    fi
     rm -rf "$TMP_TEST_DATA"
     if systemctl list-unit-files cleangate-app.service --no-legend 2>/dev/null | grep -q .; then
       echo "      cleangate-app.service を再起動しています..."
       systemctl start cleangate-app.service
+      app_ready=0
+      for _ in $(seq 1 10); do
+        if systemctl is-active --quiet cleangate-app.service; then
+          app_ready=1
+          break
+        fi
+        sleep 1
+      done
+      if [ "$app_ready" -ne 1 ]; then
+        echo "[ERROR] cleangate-app.service の起動確認に失敗しました。journalctl -u cleangate-app.service -n 50 で確認してください。" >&2
+        exit 1
+      fi
     fi
   else
     (cd "$APP_DIR" && .venv/bin/python -m pytest -v)

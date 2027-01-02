@@ -169,6 +169,15 @@ def _preview_box_open_tag(pane: str = "", pane_item_id: str = "") -> str:
     return f"<div {' '.join(attrs)}>"
 
 
+_SAFE_CSS_HEX_RE = re.compile(r"^#[0-9A-Fa-f]{3,8}$")
+
+
+def _safe_css_color(raw: str, fallback: str) -> str:
+    """CSS インライン配色へ安全に埋め込める #HEX 色値のみ許可し、異常値はフォールバックする."""
+    cleaned = str(raw or "").strip()
+    return cleaned if _SAFE_CSS_HEX_RE.fullmatch(cleaned) else fallback
+
+
 def render_highlighted_original(
     text: str,
     matches: list[dict[str, Any]],
@@ -220,6 +229,8 @@ def render_highlighted_original(
             if start > cursor:
                 chunks.append(_escape_preview_text(text[cursor:start]))
             snippet = _escape_preview_text(text[start:end])
+            bg = _safe_css_color(bg, "#E2E8F0")
+            fg = _safe_css_color(fg, "#1E293B")
             chunks.append(
                 f'<mark class="cg-hl" style="background:{bg};color:{fg};">'
                 f'{snippet}<span class="cg-hl-tag">{html.escape(label)}</span></mark>'
@@ -265,6 +276,8 @@ def render_highlighted_original(
 
         if active_match is not None:
             _, m_end, bg, fg, label = active_match
+            bg = _safe_css_color(bg, "#E2E8F0")
+            fg = _safe_css_color(fg, "#1E293B")
             tag_html = f'<span class="cg-hl-tag">{html.escape(label)}</span>' if seg_e == m_end else ""
             if hit_target_indices:
                 primary_idx = hit_target_indices[0]
@@ -385,6 +398,8 @@ def render_legend_chips(
         if style is None and extra_entity_styles:
             style = extra_entity_styles.get(ent)
         bg, fg, label = style if style is not None else ("#E2E8F0", "#1E293B", ent)
+        bg = _safe_css_color(bg, "#E2E8F0")
+        fg = _safe_css_color(fg, "#1E293B")
         chips.append(
             f'<span class="cg-legend-chip" style="background:{bg};color:{fg};">'
             f"{html.escape(label)} × {cnt}</span>"
@@ -450,12 +465,37 @@ def resolve_page_icon(icon_path: Path | None = None) -> Path | str:
 # 極限シンプル UI スタイル・コンポーネント (v0.5+)
 # ==============================================================================
 MINIMAL_CSS_PATH = Path(__file__).resolve().parent / "ui" / "minimal.css"
+MINIMAL_CSS_STYLES_DIR = Path(__file__).resolve().parent / "ui" / "styles"
+_CSS_IMPORT_RE = re.compile(r'^\s*@import\s+url\(\s*["\']([^"\']+)["\']\s*\)\s*;\s*$')
+
+
+def _read_inlined_css(entry_path: Path) -> str:
+    """CSS マニフェスト内のローカル @import を展開して単一のオフライン CSS テキストへ結合する."""
+    base_dir = entry_path.parent.resolve()
+    chunks: list[str] = []
+    for line in entry_path.read_text(encoding="utf-8").splitlines(keepends=True):
+        m = _CSS_IMPORT_RE.match(line)
+        if not m:
+            chunks.append(line)
+            continue
+        rel_ref = m.group(1).strip()
+        target = (entry_path.parent / rel_ref).resolve()
+        try:
+            target.relative_to(base_dir)
+        except ValueError as exc:
+            raise ValueError(f"Disallowed CSS import path outside UI directory: {rel_ref}") from exc
+        if not target.is_file():
+            raise FileNotFoundError(f"Missing CSS module imported by {entry_path.name}: {rel_ref}")
+        chunks.append(target.read_text(encoding="utf-8"))
+        if not chunks[-1].endswith("\n"):
+            chunks.append("\n")
+    return "".join(chunks)
 
 
 @lru_cache(maxsize=1)
 def load_minimal_css() -> str:
-    """外出しスタイルシート（src/ui/minimal.css）を読み込み <style> ブロックとして返す."""
-    css_body = MINIMAL_CSS_PATH.read_text(encoding="utf-8")
+    """外出しスタイルシート（src/ui/minimal.css ＆ src/ui/styles/*.css）をインライン結合して <style> ブロックとして返す."""
+    css_body = _read_inlined_css(MINIMAL_CSS_PATH)
     return f"\n<style>\n{css_body}</style>\n"
 
 

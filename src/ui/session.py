@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 import inspect
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import streamlit as st
 
@@ -28,6 +28,38 @@ IDLE_WATCH_INTERVAL_SECONDS = 15
 IDLE_WARNING_THRESHOLD_SECONDS = 60
 
 _FLASH_KEY_PREFIX = "_cg_flash_"
+
+
+class SessionKeys:
+    """st.session_state の主要セッションキー定数（SSOT）."""
+
+    AUTH_USER = "auth_user"
+    LAST_ACTIVITY_TS = "last_activity_ts"
+    ACTIVE_DETAIL_ID = "active_detail_id"
+    LIST_FILTER_MODE = "list_filter_mode"
+    SHOW_DICT_DIALOG = "show_dict_dialog"
+    SHOW_ADMIN_DIALOG = "show_admin_dialog"
+    SHOW_HELP = "show_help"
+    SETTINGS_FOCUS_CLOCK = "settings_focus_clock"
+    SETTINGS_FOCUS_BCP = "settings_focus_bcp"
+    SHOW_ADD_UPLOADER = "show_add_uploader"
+    UPLOADER_NONCE = "uploader_nonce"
+    CONFIRM_DISCARD_ALL = "confirm_discard_all"
+    DOWNLOAD_CLICKED = "download_clicked"
+    PRESELECTED_LOGIN_USER_ID = "preselected_login_user_id"
+    LOGIN_ERROR_MSG = "login_error_msg"
+    INITIAL_SETUP_ERROR_MSG = "initial_setup_error_msg"
+    BOOTKEY_REMINDER_DISMISSED = "bootkey_reminder_dismissed"
+    BOOTKEY_STILL_INSERTED_WARN = "bootkey_still_inserted_warn"
+    BOOTKEY_REMOVED_FLASH = "bootkey_removed_flash"
+
+
+# 排他表示モーダル群（同時に 1 つだけ開く不変条件）
+_EXCLUSIVE_MODAL_KEYS: dict[str, str] = {
+    "dict": SessionKeys.SHOW_DICT_DIALOG,
+    "admin": SessionKeys.SHOW_ADMIN_DIALOG,
+    "help": SessionKeys.SHOW_HELP,
+}
 
 # 管理・保守モーダル閉鎖時およびログアウト時に必ず破棄する機密・一時キー
 _ADMIN_DIALOG_SECRET_KEYS: tuple[str, ...] = (
@@ -373,14 +405,39 @@ def close_bootkey_reminder_dialog() -> None:
     st.session_state["bootkey_still_inserted_warn"] = False
 
 
+def close_all_modals() -> None:
+    """排他モーダル（辞書・管理・ヘルプ）を一括で閉じ、管理モーダル機密キーも安全破棄する."""
+    st.session_state[SessionKeys.SHOW_DICT_DIALOG] = False
+    st.session_state[SessionKeys.SHOW_ADMIN_DIALOG] = False
+    st.session_state[SessionKeys.SHOW_HELP] = False
+    st.session_state[SessionKeys.SETTINGS_FOCUS_CLOCK] = False
+    st.session_state[SessionKeys.SETTINGS_FOCUS_BCP] = False
+    clear_admin_dialog_secrets()
+
+
+def open_exclusive_modal(
+    target: Literal["dict", "admin", "help"],
+    *,
+    focus_clock: bool = False,
+    focus_bcp: bool = False,
+) -> None:
+    """指定モーダルのみを開き、他の排他モーダルと管理モーダル機密状態を確実にリセットする."""
+    close_all_modals()
+    target_key = _EXCLUSIVE_MODAL_KEYS[target]
+    st.session_state[target_key] = True
+    if target == "admin":
+        st.session_state[SessionKeys.SETTINGS_FOCUS_CLOCK] = bool(focus_clock)
+        st.session_state[SessionKeys.SETTINGS_FOCUS_BCP] = bool(focus_bcp)
+
+
 def close_dict_dialog() -> None:
-    st.session_state["show_dict_dialog"] = False
+    st.session_state[SessionKeys.SHOW_DICT_DIALOG] = False
 
 
 def close_admin_dialog() -> None:
-    st.session_state["show_admin_dialog"] = False
-    st.session_state["settings_focus_clock"] = False
-    st.session_state["settings_focus_bcp"] = False
+    st.session_state[SessionKeys.SHOW_ADMIN_DIALOG] = False
+    st.session_state[SessionKeys.SETTINGS_FOCUS_CLOCK] = False
+    st.session_state[SessionKeys.SETTINGS_FOCUS_BCP] = False
     clear_admin_dialog_secrets()
     for clock_key in ("clock_adj_date", "clock_adj_hour", "clock_adj_min", "clock_adj_sec"):
         st.session_state.pop(clock_key, None)

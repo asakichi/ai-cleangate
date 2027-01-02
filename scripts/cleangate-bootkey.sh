@@ -416,6 +416,7 @@ update_crypttab_for_backend() {
   local target_name="$1"
   local backend="$2"
   python3 - "$CRYPTTAB_PATH" "$target_name" "$backend" "$BOOTKEY_LABEL" "$BOOTKEY_FILENAME" "$BOOTKEY_TIMEOUT_SEC" "$INITRAMFS_KEYSCRIPT_PATH" << 'PYEOF'
+import os
 import sys
 
 crypttab_path, target_name, backend, label, filename, timeout_sec, keyscript_path = sys.argv[1:8]
@@ -461,8 +462,13 @@ if not updated:
     sys.stderr.write(f"[ERROR] {crypttab_path} 内の対象 '{target_name}' を更新できませんでした。\n")
     sys.exit(1)
 
-with open(crypttab_path, "w", encoding="utf-8", newline="\n") as fh:
+tmp_path = f"{crypttab_path}.tmp.{os.getpid()}"
+with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
     fh.writelines(out_lines)
+    fh.flush()
+    os.fsync(fh.fileno())
+os.chmod(tmp_path, 0o644)
+os.replace(tmp_path, crypttab_path)
 PYEOF
 }
 
@@ -756,8 +762,10 @@ if os.path.isfile(path):
             loaded = json.load(fh)
         if isinstance(loaded, dict):
             ledger.update(loaded)
-    except Exception:
-        pass
+        else:
+            sys.stderr.write(f"[WARN] 台帳ファイル形式が不正のため初期化します: {path}\n")
+    except Exception as exc:
+        sys.stderr.write(f"[WARN] 既存台帳 {path} の読込に失敗しました ({exc})。新規構造で上書きします。\n")
 
 slots = ledger.setdefault("slots", {})
 if action == "enroll":
@@ -781,10 +789,12 @@ elif action == "revoke":
 if luks_dev:
     ledger["luks_device"] = luks_dev
 
-tmp_path = path + ".tmp"
+tmp_path = f"{path}.tmp.{os.getpid()}"
 with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
     json.dump(ledger, fh, ensure_ascii=False, indent=2)
     fh.write("\n")
+    fh.flush()
+    os.fsync(fh.fileno())
 os.chmod(tmp_path, 0o600)
 os.replace(tmp_path, path)
 PYEOF
@@ -1245,6 +1255,7 @@ cmd_disable() {
     entry="$(resolve_crypttab_entry "$target_opt")"
     IFS=$'\t' read -r target source key opts <<< "$entry"
     python3 - "$CRYPTTAB_PATH" "$target" << 'PYEOF'
+import os
 import sys
 
 crypttab_path, target_name = sys.argv[1], sys.argv[2]
@@ -1272,8 +1283,13 @@ for raw in lines:
     else:
         out.append(raw)
 
-with open(crypttab_path, "w", encoding="utf-8", newline="\n") as fh:
+tmp_path = f"{crypttab_path}.tmp.{os.getpid()}"
+with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
     fh.writelines(out)
+    fh.flush()
+    os.fsync(fh.fileno())
+os.chmod(tmp_path, 0o644)
+os.replace(tmp_path, crypttab_path)
 PYEOF
     echo "[1/3] /etc/crypttab の自動復号オプションを解除しました。"
   fi

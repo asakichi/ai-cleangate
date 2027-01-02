@@ -1,0 +1,178 @@
+/* ===== USB Direct Picker & Footer ===== */
+.cg-usb-sel-summary {
+    text-align: right;
+    font-size: var(--cg-text-sm);
+    font-weight: 600;
+    color: var(--cg-ink-secondary);
+    margin: var(--cg-space-1) 0 var(--cg-space-3) 0;
+    font-variant-numeric: tabular-nums;
+}
+.cg-usb-sel-summary strong {
+    color: var(--cg-primary-hover);
+    font-weight: 800;
+}
+.cg-usb-sel-summary-left {
+    text-align: left;
+    margin: var(--cg-space-1) 0;
+}
+.cg-usb-empty-card {
+    background: var(--cg-surface-subtle);
+    border: 1.5px dashed var(--cg-border-strong);
+    border-radius: var(--cg-radius-lg);
+    padding: var(--cg-space-6) var(--cg-space-5);
+    text-align: center;
+    margin: var(--cg-space-2) 0 var(--cg-space-4) 0;
+}
+.cg-usb-empty-title {
+    font-size: var(--cg-text-md);
+    font-weight: 800;
+    color: var(--cg-ink);
+    margin-bottom: var(--cg-space-2);
+}
+.cg-usb-empty-sub {
+    font-size: var(--cg-text-sm);
+    font-weight: 600;
+    color: var(--cg-ink-muted);
+    line-height: 1.65;
+}
+.cg-usb-limit-warn {
+    background: var(--cg-warn-bg);
+    border: 1px solid var(--cg-warn-border);
+    border-left: 4px solid var(--cg-warn-accent);
+    color: var(--cg-warn-ink);
+    border-radius: var(--cg-radius-md);
+    padding: var(--cg-space-2) var(--cg-space-3);
+    font-size: var(--cg-text-sm);
+    font-weight: 700;
+    line-height: 1.55;
+    margin: 0 0 var(--cg-space-3) 0;
+}
+/* アプリ画面下部バージョン・ビルド番号フッター */
+.cg-app-footer {
+    margin-top: var(--cg-space-5);
+    padding: var(--cg-space-3) 0 var(--cg-space-1) 0;
+    border-top: 1px solid var(--cg-border);
+    text-align: center;
+    font-size: var(--cg-text-sm);
+    color: var(--cg-ink-muted);
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ===== Two-Pane Review Workspace ===== */
+.cg-review-workspace {
+    display: none;
+}
+.cg-pane-section-title {
+    font-size: var(--cg-text-sm);
+    font-weight: 800;
+    color: var(--cg-ink-secondary);
+    margin: 0 0 var(--cg-space-2) 0;
+    letter-spacing: 0.01em;
+}
+.cg-pane-list-scope {
+    display: none;
+}
+/* 左ペイン一覧コンテナ内のラジオ選択肢だけをカードリスト化（他画面のラジオには非影響） */
+div[data-testid="stVerticalBlock"]:has(> div [class*="cg-pane-list-scope"]),
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) {
+    gap: var(--cg-space-1) !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stElementContainer"]:has([data-testid="stRadio"]),
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"],
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] > div[role="radiogroup"],
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] > div {
+    width: 100% !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] > div[role="radiogroup"] {
+    gap: var(--cg-space-2) !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label[data-testid="stRadioOption"],
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label {
+    display: flex !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+    padding: var(--cg-space-2) var(--cg-space-3) !important;
+    margin: 0 !important;
+    border-radius: var(--cg-radius-sm) !important;
+    border: 1px solid var(--cg-border) !important;
+    border-left: 3.5px solid transparent !important;
+    background: var(--cg-surface-subtle) !important;
+    transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease !important;
+    cursor: pointer !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label[data-testid="stRadioOption"]:hover,
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label:hover {
+    background: var(--cg-surface-muted) !important;
+    border-color: var(--cg-border-strong) !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label[data-selected="true"],
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {
+    background: var(--cg-primary-soft) !important;
+    border-color: var(--cg-primary-border) !important;
+    border-left: 3.5px solid var(--cg-primary) !important;
+    box-shadow: var(--cg-shadow-xs) !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label:has(input:focus-visible) {
+    outline: 3px solid var(--cg-primary) !important;
+    outline-offset: 1px !important;
+}
+/* 現行 Streamlit (React Aria) のラジオ丸要素のみ非表示にし、旧 DOM も後方互換で非表示にする */
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label[data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]),
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label:not([data-testid="stRadioOption"]) > div:first-child {
+    display: none !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label[data-testid="stRadioOption"] > div {
+    width: 100% !important;
+    gap: 0 !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label[data-testid="stRadioOption"] [data-testid="stMarkdownContainer"] {
+    width: 100% !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label p {
+    font-size: var(--cg-text-base) !important;
+    font-weight: 600 !important;
+    line-height: 1.42 !important;
+    color: var(--cg-ink) !important;
+    word-break: break-all !important;
+    margin: 0 !important;
+}
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label[data-selected="true"] p,
+div[data-testid="stVerticalBlock"]:has(.cg-pane-list-scope) [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) p {
+    color: var(--cg-primary-active) !important;
+    font-weight: 800 !important;
+}
+.cg-pane-detail-header {
+    margin-bottom: var(--cg-space-2);
+}
+.cg-pane-detail-filename {
+    font-size: var(--cg-text-lg);
+    font-weight: 800;
+    color: var(--cg-ink);
+    word-break: break-all;
+}
+.cg-pane-pos-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: var(--cg-space-1) var(--cg-space-3);
+    border-radius: var(--cg-radius-full);
+    background: var(--cg-surface-muted);
+    border: 1px solid var(--cg-border-strong);
+    color: var(--cg-ink-secondary);
+    font-size: var(--cg-text-xs);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.cg-pane-empty-filter {
+    background: var(--cg-surface-subtle);
+    border: 1px dashed var(--cg-border-strong);
+    border-radius: var(--cg-radius-lg);
+    padding: var(--cg-space-6) var(--cg-space-5);
+    text-align: center;
+    color: var(--cg-ink-muted);
+    font-size: var(--cg-text-base);
+    font-weight: 600;
+    line-height: 1.65;
+    margin: var(--cg-space-3) 0;
+}

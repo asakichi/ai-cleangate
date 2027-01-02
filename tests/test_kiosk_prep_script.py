@@ -5,48 +5,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
+
+from tests._script_test_helpers import (
+    extract_python_heredoc as _extract_python_heredoc,
+    find_usable_bash as _find_usable_bash,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PREP_SH = PROJECT_ROOT / "scripts" / "kiosk-prep-eval.sh"
 BUNDLE_PS1 = PROJECT_ROOT / "scripts" / "cleangate-bundle.ps1"
-
-
-def _extract_python_heredoc(sh_text: str, func_name: str) -> str:
-    """シェルスクリプト内の指定関数に含まれる python3 ヒアドキュメント (PYEOF) を抽出する."""
-    m_func = re.search(rf"^{re.escape(func_name)}\(\)\s*\{{", sh_text, flags=re.MULTILINE)
-    assert m_func is not None, f"Function not found: {func_name}"
-    tail = sh_text[m_func.end() :]
-    m_py = re.search(r"<<\s*'PYEOF'\n(.*?)\nPYEOF\b", tail, flags=re.DOTALL)
-    assert m_py is not None, f"PYEOF heredoc not found in {func_name}"
-    return m_py.group(1)
-
-
-def _find_usable_bash() -> str | None:
-    """WSL スタブを避けて bash -n 実行可能な bash を返す."""
-    candidates: list[str] = []
-    if sys.platform == "win32":
-        for p in (
-            Path(r"C:\Program Files\Git\bin\bash.exe"),
-            Path(r"C:\Program Files\Git\usr\bin\bash.exe"),
-            Path(r"C:\Program Files (x86)\Git\bin\bash.exe"),
-        ):
-            if p.is_file():
-                candidates.append(str(p))
-    found = shutil.which("bash")
-    if found and "system32" not in found.lower():
-        candidates.append(found)
-
-    for exe in candidates:
-        try:
-            probe = subprocess.run([exe, "-c", "exit 0"], capture_output=True, timeout=10)
-            if probe.returncode == 0:
-                return exe
-        except OSError:
-            continue
-    return None
 
 
 def test_kiosk_prep_script_encoding_lf_bundle_and_bash_syntax() -> None:

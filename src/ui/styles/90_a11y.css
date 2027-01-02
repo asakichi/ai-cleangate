@@ -1,0 +1,104 @@
+/* ===== Responsive Breakpoints (1366x768 / 125% Scaling / Narrow Windows) ===== */
+@media (max-width: 1180px) {
+    .block-container:has(.cg-review-workspace) {
+        padding-left: var(--cg-space-4) !important;
+        padding-right: var(--cg-space-4) !important;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        padding: var(--cg-space-4) !important;
+    }
+    .cg-preview-box {
+        padding: var(--cg-space-3);
+    }
+    .cg-jump-bar {
+        padding: var(--cg-space-2) var(--cg-space-3);
+        gap: var(--cg-space-2);
+    }
+    .stButton > button,
+    .stDownloadButton > button,
+    [data-testid="stFormSubmitButton"] > button,
+    [data-testid="stPopoverButton"] {
+        padding: var(--cg-space-2) var(--cg-space-3) !important;
+    }
+}
+
+@media (max-width: 900px) {
+    .cg-min-topbar {
+        gap: var(--cg-space-2);
+    }
+    .cg-jump-bar {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+    .cg-jump-bar-actions {
+        width: 100%;
+        justify-content: flex-end;
+    }
+    .cg-preview-box {
+        height: 260px;
+    }
+}
+
+/* ===== Accessibility: Focus-Visible, Target Size >= 24px & OS Preferences (WCAG 2.2 AA) ===== */
+[data-testid="stTextInput"] button[aria-label*="password" i],
+[data-testid="stTextInput"] button[aria-pressed] {
+    min-width: 32px !important;
+    min-height: 32px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+}
+[role="dialog"] button[aria-label="Close"],
+[role="dialog"] button[aria-label="閉じる"],
+[data-testid="stDialog"] button[aria-label="Close"] {
+    min-width: 36px !important;
+    min-height: 36px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    border-radius: var(--cg-radius-sm) !important;
+}
+.stButton > button:focus-visible,
+.stDownloadButton > button:focus-visible,
+[data-testid="stFormSubmitButton"] > button:focus-visible,
+[data-testid="stPopoverButton"]:focus-visible,
+[data-testid="stTab"]:focus-visible,
+[data-testid="stExpander"] details summary:focus-visible,
+[role="dialog"] button[aria-label="Close"]:focus-visible,
+[role="dialog"] button[aria-label="閉じる"]:focus-visible,
+[data-testid="stTextInput"] button[aria-label*="password" i]:focus-visible,
+[data-testid="stTextInput"] button[aria-pressed]:focus-visible,
+.cg-jump-nav-btn:focus-visible,
+.cg-warn-chip-btn:focus-visible {
+    outline: 3px solid var(--cg-primary) !important;
+    outline-offset: 2px !important;
+    box-shadow: 0 0 0 5px var(--cg-primary-ring) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+    .stButton > button:hover:not(:disabled),
+    .stDownloadButton > button:hover:not(:disabled),
+    [data-testid="stFormSubmitButton"] > button:hover:not(:disabled),
+    [data-testid="stPopoverButton"]:hover:not(:disabled),
+    .cg-jump-nav-btn:hover,
+    .cg-warn-chip-btn:hover {
+        transform: none !important;
+    }
+}
+
+@media (prefers-contrast: more) {
+    :root {
+        --cg-ink-muted: var(--cg-ink-strong);
+        --cg-ink-subtle: var(--cg-ink-strong);
+        --cg-border: var(--cg-surface-hover-border);
+        --cg-border-strong: var(--cg-slate-500);
+        --cg-control-border: var(--cg-ink-secondary);
+        --cg-control-border-hover: var(--cg-ink);
+    }
+}

@@ -40,6 +40,11 @@ JP_PREFECTURE_PATTERN = (
 )
 
 
+def format_anonymized_tag(entity_type: str, counter: int) -> str:
+    """匿名化エンジンと要確認ジャンプ位置計算で共有する決定論的タグ形式（SSOT）."""
+    return f"[{entity_type}_{int(counter):03d}]"
+
+
 @dataclass(frozen=True)
 class OperatorContext:
     """監査ログおよび各サービス呼び出しで共有する操作者情報."""

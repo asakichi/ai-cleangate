@@ -747,25 +747,30 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
 
     root = Path(__file__).resolve().parent.parent
     ws_src = (root / "src" / "ui" / "workspace_views.py").read_text(encoding="utf-8")
-    reload_pos = ws_src.index("_usb_reload_btn")
-    select_vis_pos = ws_src.index("_usb_select_visible_btn")
-    clear_vis_pos = ws_src.index("_usb_clear_visible_btn")
-    table_pos = ws_src.index("st.data_editor(")
-    import_pos = ws_src.index("_usb_import_btn")
+    usb_picker_src = (root / "src" / "ui" / "usb_picker_view.py").read_text(encoding="utf-8")
+    review_ws_src = (root / "src" / "ui" / "review_workspace.py").read_text(encoding="utf-8")
+    complete_ws_src = (root / "src" / "ui" / "complete_view.py").read_text(encoding="utf-8")
+    combined_ws_src = "\n".join((ws_src, usb_picker_src, review_ws_src, complete_ws_src))
+
+    reload_pos = usb_picker_src.index("_usb_reload_btn")
+    select_vis_pos = usb_picker_src.index("_usb_select_visible_btn")
+    clear_vis_pos = usb_picker_src.index("_usb_clear_visible_btn")
+    table_pos = usb_picker_src.index("st.data_editor(")
+    import_pos = usb_picker_src.index("_usb_import_btn")
     assert reload_pos < select_vis_pos < clear_vis_pos < table_pos < import_pos
-    assert "_usb_range_select_btn" in ws_src
+    assert "_usb_range_select_btn" in usb_picker_src
     # UI 総点検 #1/#5: PC ダウンロード画面と PC ファイルアップロードタブが廃止され USB 専用であること
-    assert "render_download_ready_screen" not in ws_src
-    assert "fallback_download_btn" not in ws_src
-    assert "st.file_uploader(" not in ws_src
-    assert 'st.tabs(["💾 USB メモリから選ぶ"' not in ws_src
-    assert "render_detail_pane(" in ws_src
-    assert "中身を見る" not in ws_src
+    assert "render_download_ready_screen" not in combined_ws_src
+    assert "fallback_download_btn" not in combined_ws_src
+    assert "st.file_uploader(" not in combined_ws_src
+    assert 'st.tabs(["💾 USB メモリから選ぶ"' not in combined_ws_src
+    assert "render_detail_pane(" in review_ws_src
+    assert "中身を見る" not in combined_ws_src
     # 確認画面下部アクション（保存・追加・最初からやり直す）が1行左右分離カラムへ統合されていること
-    act_row_pos = ws_src.index("act_left, act_right = st.columns(")
-    save_pos = ws_src.index('key="save_to_usb_btn"')
-    add_more_pos = ws_src.index('key="toggle_add_more"')
-    discard_pos = ws_src.index('key="discard_all_btn"')
+    act_row_pos = review_ws_src.index("act_left, act_right = st.columns(")
+    save_pos = review_ws_src.index('key="save_to_usb_btn"')
+    add_more_pos = review_ws_src.index('key="toggle_add_more"')
+    discard_pos = review_ws_src.index('key="discard_all_btn"')
     assert act_row_pos < save_pos < add_more_pos < discard_pos
 
     # 10. 2 ペイン確認画面の選択・絞り込み・2系統（次の未確認／次の要確認）自動遷移ロジックを検証
@@ -1132,7 +1137,7 @@ def test_ui_accessibility_contrast_and_form_safety() -> None:
         assert "color:#DC2626" not in txt and "color: #DC2626" not in txt, f"Low-contrast #DC2626 text in {p}"
 
     # 2. エラー時入力保持が必要な設定フォームで clear_on_submit=True が残存していないこと
-    for tab_name in ("dictionary_tab.py", "clock_tab.py"):
+    for tab_name in ("dictionary_tab.py", "dictionary_admin_sections.py", "clock_tab.py"):
         tab_src = (root / "src" / "ui" / "settings_tabs" / tab_name).read_text(encoding="utf-8")
         assert "clear_on_submit=True" not in tab_src, f"Unexpected clear_on_submit=True in {tab_name}"
 
@@ -1177,7 +1182,9 @@ def test_ui_accessibility_contrast_and_form_safety() -> None:
     assert "expanded_default = bool(search_kw) and bool(filtered)" in dict_src
     assert "len(filtered) <= 15" not in dict_src
     auth_src = (root / "src" / "ui" / "auth_views.py").read_text(encoding="utf-8")
-    assert "バックアップ用パスワード（事前確認・必須）" in auth_src
+    common_flows_src = (root / "src" / "ui" / "common_flows.py").read_text(encoding="utf-8")
+    assert "render_bcp_restore_flow(" in auth_src
+    assert "バックアップ用パスワード（事前確認・必須）" in common_flows_src
     # 6. ログイン 1 パス認証コールバック・固定スロットおよび管理・保守モーダル分離の回帰検証
     assert "on_click=_handle_login_submit" in auth_src
     assert "on_click=_handle_initial_admin_submit" in auth_src
@@ -1220,8 +1227,11 @@ def test_ui_accessibility_contrast_and_form_safety() -> None:
     assert '[data-testid="stWidgetLabel"]' in MINIMAL_CSS
     assert 'button [data-testid="stMarkdownContainer"] p' in MINIMAL_CSS
     assert 'font-feature-settings: "palt" 0;' in MINIMAL_CSS
-    jump_src = (root / "src" / "ui" / "warning_jump.py").read_text(encoding="utf-8")
-    assert "__cgWarnJumpKeyListenerInstalled" in jump_src
-    assert "__cgWarnJumpClickHandler" in jump_src and "__cgWarnJumpKeyHandler" in jump_src
-    assert "removeEventListener" in jump_src
-    assert "ArrowDown" in jump_src and "ArrowUp" in jump_src
+    jump_js_path = root / "src" / "ui" / "assets" / "warning_jump.js"
+    assert jump_js_path.is_file()
+    jump_js = jump_js_path.read_text(encoding="utf-8")
+    assert "__cgWarnJumpKeyListenerInstalled" in jump_js
+    assert "__cgWarnJumpClickHandler" in jump_js and "__cgWarnJumpKeyHandler" in jump_js
+    assert "removeEventListener" in jump_js
+    assert "MutationObserver" in jump_js
+    assert "ArrowDown" in jump_js and "ArrowUp" in jump_js

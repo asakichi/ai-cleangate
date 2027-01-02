@@ -12,7 +12,6 @@ from typing import Any
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger, ClockAnomalyError, sanitize_audit_note_value
-from src.auth import AuthStore, assert_active_permission
 from src.common import (
     OperatorContext,
     compute_bytes_sha256,
@@ -27,14 +26,37 @@ from src.config import (
     LOCAL_DICT_PATH,
     SUPPORTED_EXTENSIONS,
     USB_ERROR_DIRNAME,
-    USB_EXCLUDED_SCAN_DIRS,
     USB_OUTPUT_DIRNAME,
     DataPaths,
-    load_custom_dict_categories_feature,
 )
-from src.dictionary import CustomDictionaryCategory, LocalDictionary, validate_recheck_exclusion_term
+from src.dictionary import LocalDictionary
+from src.dictionary_service import (
+    _assert_custom_category_admin,
+    _assert_recheck_exclusion_admin,
+    _log_dict_audit_event,
+    _prepare_dict_audit_op,
+    add_dictionary_category_with_audit,
+    add_dictionary_term_with_audit,
+    add_recheck_exclusion_with_audit,
+    disable_dictionary_category_with_audit,
+    disable_dictionary_term_with_audit,
+    disable_recheck_exclusion_with_audit,
+    enable_dictionary_category_with_audit,
+    enable_dictionary_term_with_audit,
+    enable_recheck_exclusion_with_audit,
+    refresh_pending_recheck_warnings,
+    serialize_recheck_warnings,
+)
 from src.loaders import extract_text_with_info, write_utf8_lf
 from src.rechecker import RecheckWarning, recheck_anonymized_text
+from src.usb_source_cleanup import (
+    USB_SOURCE_DELETE_EXCLUDED_DIRS as _USB_SOURCE_DELETE_EXCLUDED_DIRS,
+    delete_matching_from_index as _delete_matching_from_index,
+    delete_matching_usb_sources,
+    delete_paths_from_index as _delete_paths_from_index,
+    find_matching_from_index as _find_matching_from_index,
+    index_usb_candidate_paths as _index_usb_candidate_paths,
+)
 
 
 @dataclass
@@ -412,14 +434,7 @@ def process_raw_file(
                 }
                 for m in result.matches
             ],
-            "recheck_warnings": [
-                {
-                    "rule_name": w.rule_name,
-                    "matched_text": w.matched_text,
-                    "message": w.message,
-                }
-                for w in warnings
-            ],
+            "recheck_warnings": serialize_recheck_warnings(warnings),
             "initial_warn": bool(warnings),
             "reviewed": False,
         }
@@ -701,14 +716,7 @@ def save_item_review(
     initial_sha = str(meta.get("initial_anonymized_sha256", ""))
     edited_sha = compute_text_sha256(edited_text)
     meta["manual_edited"] = (edited_sha != initial_sha) if initial_sha else True
-    meta["recheck_warnings"] = [
-        {
-            "rule_name": w.rule_name,
-            "matched_text": w.matched_text,
-            "message": w.message,
-        }
-        for w in warnings
-    ]
+    meta["recheck_warnings"] = serialize_recheck_warnings(warnings)
     meta["reviewed"] = True
     write_utf8_lf(meta_file, json.dumps(meta, ensure_ascii=False, indent=2))
     _draft_path(item_id, paths).unlink(missing_ok=True)
@@ -719,115 +727,6 @@ def _unique_dest_path(dest_dir: Path, orig_filename: str) -> Path:
     """出力先に同名ファイルがある場合は連番を付与し、上書き事故を防ぐ."""
     stem = Path(orig_filename).stem or "document"
     return unique_path(dest_dir, f"{stem}_安全化", ".txt")
-
-
-_USB_SOURCE_DELETE_EXCLUDED_DIRS: frozenset[str] = USB_EXCLUDED_SCAN_DIRS
-
-
-def _index_usb_candidate_paths(
-    usb_mount: Path,
-    target_names: set[str],
-) -> dict[str, list[Path]]:
-    """USB 内を 1 回だけ走査し、除外フォルダ外の同名候補ファイル一覧をインデックス化する."""
-    indexed: dict[str, list[Path]] = {}
-    if not target_names or not usb_mount.is_dir():
-        return indexed
-
-    def _walk(directory: Path) -> None:
-        try:
-            entries = list(directory.iterdir())
-        except OSError:
-            return
-        for entry in entries:
-            if entry.name.startswith("."):
-                continue
-            if entry.is_dir():
-                if entry.name in _USB_SOURCE_DELETE_EXCLUDED_DIRS:
-                    continue
-                _walk(entry)
-            elif entry.is_file() and entry.name in target_names:
-                indexed.setdefault(entry.name, []).append(entry)
-
-    _walk(usb_mount)
-    return indexed
-
-
-def _find_matching_from_index(
-    indexed_paths: dict[str, list[Path]],
-    filename: str,
-    expected_hashes: set[str],
-) -> list[Path]:
-    """事前インデックス済みの候補パスから SHA-256 完全一致ファイル一覧を非破壊で特定する."""
-    candidates = indexed_paths.get(filename)
-    if not candidates or not expected_hashes:
-        return []
-    matched: list[Path] = []
-    for candidate in candidates:
-        if not candidate.is_file():
-            continue
-        try:
-            if compute_sha256(candidate) in expected_hashes:
-                matched.append(candidate)
-        except OSError:
-            continue
-    return matched
-
-
-def _delete_paths_from_index(
-    indexed_paths: dict[str, list[Path]],
-    filename: str,
-    targets: list[Path],
-) -> int:
-    """特定済みの一致パス群を実削除し、インデックスから除外する."""
-    if not targets:
-        return 0
-    target_set = set(targets)
-    deleted = 0
-    failed: set[Path] = set()
-    for target in targets:
-        try:
-            if target.is_file():
-                target.unlink(missing_ok=True)
-                deleted += 1
-        except OSError:
-            failed.add(target)
-    if filename in indexed_paths:
-        indexed_paths[filename] = [
-            p for p in indexed_paths[filename] if (p not in target_set) or (p in failed)
-        ]
-    return deleted
-
-
-def _delete_matching_from_index(
-    indexed_paths: dict[str, list[Path]],
-    filename: str,
-    expected_hashes: set[str],
-) -> int:
-    """事前インデックス済みの候補パスから SHA-256 完全一致ファイルのみを安全削除する."""
-    matched = _find_matching_from_index(indexed_paths, filename, expected_hashes)
-    return _delete_paths_from_index(indexed_paths, filename, matched)
-
-
-def delete_matching_usb_sources(
-    usb_mount: Path,
-    targets: list[tuple[str, str]],
-) -> int:
-    """USB 内から (ファイル名, SHA-256) が完全一致する元ファイルのみを安全に削除する."""
-    if not targets or not usb_mount.is_dir():
-        return 0
-
-    target_map: dict[str, set[str]] = {}
-    for fname, sha in targets:
-        if fname and sha:
-            target_map.setdefault(fname, set()).add(sha)
-    if not target_map:
-        return 0
-
-    indexed = _index_usb_candidate_paths(usb_mount, set(target_map.keys()))
-    deleted = 0
-    for fname, hashes in target_map.items():
-        deleted += _delete_matching_from_index(indexed, fname, hashes)
-    return deleted
 
 
 def _evaluate_pending_item(
@@ -1140,449 +1039,3 @@ def discard_pending_items(
             operator=op,
         )
     return count
-
-
-def _prepare_dict_audit_op(
-    logger: AuditLogger,
-    *,
-    operator: OperatorContext | None = None,
-    operator_id: str = "SYSTEM",
-    operator_name: str = "システム",
-    operator_role: str = "system",
-    assert_clock: bool = True,
-) -> OperatorContext:
-    """辞書・カテゴリ・誤検出除外 CRUD の操作者解決と時刻防衛チェックを共通化する."""
-    op = resolve_operator(
-        operator,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
-    )
-    if assert_clock:
-        logger.assert_clock_safe(operator=op)
-    return op
-
-
-def _log_dict_audit_event(
-    logger: AuditLogger,
-    dictionary: LocalDictionary,
-    *,
-    action: str,
-    note: str,
-    operator: OperatorContext,
-) -> None:
-    """語句本文を平文保存しない辞書・カテゴリ・誤検出除外の共通監査記録ヘルパー."""
-    logger.log_event(
-        action=action,
-        status="INFO",
-        dictionary_sha256=dictionary.dictionary_sha256,
-        note=note,
-        operator=operator,
-    )
-
-
-def add_dictionary_term_with_audit(
-    dictionary: LocalDictionary,
-    category: str,
-    term: str,
-    logger: AuditLogger,
-    *,
-    operator: OperatorContext | None = None,
-    operator_id: str = "SYSTEM",
-    operator_name: str = "システム",
-    operator_role: str = "system",
-) -> bool:
-    """辞書へ語句を追加し、語句本文を平文保存せずに DICT_ADD 監査ログを記録する."""
-    op = _prepare_dict_audit_op(
-        logger,
-        operator=operator,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
-    )
-    added = dictionary.add_term(category, term, added_by=op.operator_id)
-    if added:
-        _log_dict_audit_event(
-            logger,
-            dictionary,
-            action="DICT_ADD",
-            note=f"category={category}; count=1; dictionary_sha256={dictionary.dictionary_sha256}",
-            operator=op,
-        )
-    return added
-
-
-def disable_dictionary_term_with_audit(
-    dictionary: LocalDictionary,
-    category: str,
-    term: str,
-    logger: AuditLogger,
-    *,
-    operator: OperatorContext | None = None,
-    operator_id: str = "SYSTEM",
-    operator_name: str = "システム",
-    operator_role: str = "system",
-) -> bool:
-    """辞書から語句を論理無効化し、語句本文を平文保存せずに DICT_DELETE 監査ログを記録する."""
-    op = _prepare_dict_audit_op(
-        logger,
-        operator=operator,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
-    )
-    disabled = dictionary.disable_term(category, term, operator_id=op.operator_id)
-    if disabled:
-        _log_dict_audit_event(
-            logger,
-            dictionary,
-            action="DICT_DELETE",
-            note=f"category={category}; count=1; dictionary_sha256={dictionary.dictionary_sha256}",
-            operator=op,
-        )
-    return disabled
-
-
-def enable_dictionary_term_with_audit(
-    dictionary: LocalDictionary,
-    category: str,
-    term: str,
-    logger: AuditLogger,
-    *,
-    operator: OperatorContext | None = None,
-    operator_id: str = "SYSTEM",
-    operator_name: str = "システム",
-    operator_role: str = "system",
-) -> bool:
-    """論理無効化済みの語句を再有効化し、語句本文を平文保存せずに DICT_ADD 監査ログを記録する."""
-    op = _prepare_dict_audit_op(
-        logger,
-        operator=operator,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
-    )
-    enabled = dictionary.enable_term(category, term, operator_id=op.operator_id)
-    if enabled:
-        _log_dict_audit_event(
-            logger,
-            dictionary,
-            action="DICT_ADD",
-            note=f"category={category}; count=1; reactivated=1; dictionary_sha256={dictionary.dictionary_sha256}",
-            operator=op,
-        )
-    return enabled
-
-
-def _assert_custom_category_admin(
-    op: OperatorContext,
-    *,
-    auth_store: AuthStore | None = None,
-    flag_path: Path | None = None,
-) -> int:
-    """隠しフラグ（ファイル存在＋JSON フラグ true）と管理者権限を二重検証し上限数を返す."""
-    enabled, max_categories = load_custom_dict_categories_feature(flag_path)
-    if not enabled:
-        raise PermissionError("この端末では辞書の種類追加機能は有効化されていません。")
-    assert_active_permission(
-        op.operator_id,
-        op.operator_role,
-        "manage_settings",
-        auth_store=auth_store,
-        role_error_message="辞書の種類管理は管理者のみ実行できます。",
-        active_error_message="辞書の種類管理は有効な管理者アカウントのみ実行できます。",
-    )
-    return max_categories
-
-
-def add_dictionary_category_with_audit(
-    dictionary: LocalDictionary,
-    display_label: str,
-    logger: AuditLogger,
-    *,
-    category_key: str = "",
-    short_label: str = "",
-    auth_store: AuthStore | None = None,
-    flag_path: Path | None = None,
-    operator: OperatorContext | None = None,
-    operator_id: str = "SYSTEM",
-    operator_name: str = "システム",
-    operator_role: str = "system",
-) -> CustomDictionaryCategory:
-    """隠し設定有効時かつ管理者のみ、カスタム辞書カテゴリを追加し DICT_CATEGORY_ADD を記録する."""
-    op = resolve_operator(
-        operator,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
-    )
-    max_categories = _assert_custom_category_admin(op, auth_store=auth_store, flag_path=flag_path)
-    logger.assert_clock_safe(operator=op)
-    created = dictionary.add_custom_category(
-        display_label,
-        category_key=category_key,
-        short_label=short_label,
-        created_by=op.operator_id,
-        max_categories=max_categories,
-    )
-    logger.log_event(
-        action="DICT_CATEGORY_ADD",
-        status="INFO",
-        dictionary_sha256=dictionary.dictionary_sha256,
-        note=f"category_key={created.category_key}",
-        operator=op,
-    )
-    return created
-
-
-def disable_dictionary_category_with_audit(
-    dictionary: LocalDictionary,
-    category_key: str,
-    logger: AuditLogger,
-    *,
-    auth_store: AuthStore | None = None,
-    flag_path: Path | None = None,
-    operator: OperatorContext | None = None,
-    operator_id: str = "SYSTEM",
-    operator_name: str = "システム",
-    operator_role: str = "system",
-) -> bool:
-    """隠し設定有効時かつ管理者のみ、カスタム辞書カテゴリを論理無効化し DICT_CATEGORY_DISABLE を記録する."""
-    op = resolve_operator(
-        operator,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
-    )
-    _assert_custom_category_admin(op, auth_store=auth_store, flag_path=flag_path)
-    logger.assert_clock_safe(operator=op)
-    disabled = dictionary.disable_custom_category(category_key)
-    if disabled:
-        logger.log_event(
-            action="DICT_CATEGORY_DISABLE",
-            status="INFO",
-            dictionary_sha256=dictionary.dictionary_sha256,
-            note=f"category_key={str(category_key).strip().upper()}",
-            operator=op,
-        )
-    return disabled
-
-
-def enable_dictionary_category_with_audit(
-    dictionary: LocalDictionary,
-    category_key: str,
-    logger: AuditLogger,
-    *,
-    auth_store: AuthStore | None = None,
-    flag_path: Path | None = None,
-    operator: OperatorContext | None = None,
-    operator_id: str = "SYSTEM",
-    operator_name: str = "システム",
-    operator_role: str = "system",
-) -> bool:
-    """隠し設定有効時かつ管理者のみ、無効化済みカスタム辞書カテゴリを再有効化し監査ログを記録する."""
-    op = resolve_operator(
-        operator,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
-    )
-    max_categories = _assert_custom_category_admin(op, auth_store=auth_store, flag_path=flag_path)
-    logger.assert_clock_safe(operator=op)
-    enabled = dictionary.enable_custom_category(category_key, max_categories=max_categories)
-    if enabled:
-        logger.log_event(
-            action="DICT_CATEGORY_ADD",
-            status="INFO",
-            dictionary_sha256=dictionary.dictionary_sha256,
-            note=f"category_key={str(category_key).strip().upper()}; reactivated=1",
-            operator=op,
-        )
-    return enabled
-
-
-def _assert_recheck_exclusion_admin(
-    op: OperatorContext,
-    *,
-    auth_store: AuthStore | None = None,
-) -> None:
-    """誤検出除外リスト管理の管理者権限および DB 上の有効管理者を二重検証する."""
-    assert_active_permission(
-        op.operator_id,
-        op.operator_role,
-        "manage_settings",
-        auth_store=auth_store,
-        role_error_message="誤検出の除外リスト管理は管理者のみ実行できます。",
-        active_error_message="誤検出の除外リスト管理は有効な管理者アカウントのみ実行できます。",
-    )
-
-
-def refresh_pending_recheck_warnings(
-    local_dict_source: Path | LocalDictionary,
-    *,
-    paths: DataPaths = DEFAULT_PATHS,
-) -> int:
-    """保留中ファイルの再検査警告一覧を最新の辞書・誤検出除外リストで再同期する."""
-    if not paths.processing.is_dir():
-        return 0
-    dictionary = (
-        local_dict_source
-        if isinstance(local_dict_source, LocalDictionary)
-        else LocalDictionary(local_dict_source)
-    )
-    updated = 0
-    for meta_file in sorted(paths.processing.glob("*.meta.json")):
-        try:
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(meta, dict):
-            continue
-        item_id = str(meta.get("item_id", "")).strip()
-        if not item_id:
-            continue
-        anon_file = _anonymized_path(item_id, paths)
-        if not anon_file.is_file():
-            continue
-        try:
-            anon_text = anon_file.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        warnings = recheck_anonymized_text(anon_text, dictionary)
-        new_serialized = [
-            {
-                "rule_name": w.rule_name,
-                "matched_text": w.matched_text,
-                "message": w.message,
-            }
-            for w in warnings
-        ]
-        if meta.get("recheck_warnings") != new_serialized:
-            meta["recheck_warnings"] = new_serialized
-            write_utf8_lf(meta_file, json.dumps(meta, ensure_ascii=False, indent=2))
-            updated += 1
-    return updated
-
-
-def add_recheck_exclusion_with_audit(
-    dictionary: LocalDictionary,
-    term: str,
-    logger: AuditLogger,
-    *,
-    note: str = "",
-    auth_store: AuthStore | None = None,
-    paths: DataPaths | None = None,
-    operator: OperatorContext | None = None,
-    operator_id: str = "SYSTEM",
-    operator_name: str = "システム",
-    operator_role: str = "system",
-) -> bool:
-    """管理者のみ敬称チェックの誤検出除外語句を追加し、語句本文を平文保存せずに監査ログへ記録する."""
-    op = resolve_operator(
-        operator,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
-    )
-    _assert_recheck_exclusion_admin(op, auth_store=auth_store)
-    logger.assert_clock_safe(operator=op)
-    cleaned = validate_recheck_exclusion_term(term)
-    was_inactive = any(
-        str(r["term"]) == cleaned and int(r.get("is_active", 1)) == 0
-        for r in dictionary.list_recheck_exclusions(include_inactive=True)
-    )
-    added = dictionary.add_recheck_exclusion(cleaned, added_by=op.operator_id, note=note)
-    if added:
-        note_parts = [
-            "rule=REMAINING_HONORIFIC_NAME",
-            "count=1",
-            f"exclusions_sha256={dictionary.recheck_exclusions_sha256}",
-        ]
-        if was_inactive:
-            note_parts.append("reactivated=1")
-        logger.log_event(
-            action="RECHECK_EXCL_ADD",
-            status="INFO",
-            dictionary_sha256=dictionary.dictionary_sha256,
-            note="; ".join(note_parts),
-            operator=op,
-        )
-        if paths is not None:
-            refresh_pending_recheck_warnings(dictionary, paths=paths)
-    return added
-
-
-def disable_recheck_exclusion_with_audit(
-    dictionary: LocalDictionary,
-    term: str,
-    logger: AuditLogger,
-    *,
-    auth_store: AuthStore | None = None,
-    paths: DataPaths | None = None,
-    operator: OperatorContext | None = None,
-    operator_id: str = "SYSTEM",
-    operator_name: str = "システム",
-    operator_role: str = "system",
-) -> bool:
-    """管理者のみ敬称チェックの誤検出除外語句を論理無効化し、語句本文を平文保存せずに監査ログへ記録する."""
-    op = resolve_operator(
-        operator,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
-    )
-    _assert_recheck_exclusion_admin(op, auth_store=auth_store)
-    logger.assert_clock_safe(operator=op)
-    disabled = dictionary.disable_recheck_exclusion(term, operator_id=op.operator_id)
-    if disabled:
-        logger.log_event(
-            action="RECHECK_EXCL_DELETE",
-            status="INFO",
-            dictionary_sha256=dictionary.dictionary_sha256,
-            note=(
-                "rule=REMAINING_HONORIFIC_NAME; count=1; "
-                f"exclusions_sha256={dictionary.recheck_exclusions_sha256}"
-            ),
-            operator=op,
-        )
-        if paths is not None:
-            refresh_pending_recheck_warnings(dictionary, paths=paths)
-    return disabled
-
-
-def enable_recheck_exclusion_with_audit(
-    dictionary: LocalDictionary,
-    term: str,
-    logger: AuditLogger,
-    *,
-    auth_store: AuthStore | None = None,
-    paths: DataPaths | None = None,
-    operator: OperatorContext | None = None,
-    operator_id: str = "SYSTEM",
-    operator_name: str = "システム",
-    operator_role: str = "system",
-) -> bool:
-    """管理者のみ論理無効化済みの誤検出除外語句を再有効化し、語句本文を平文保存せずに監査ログへ記録する."""
-    op = resolve_operator(
-        operator,
-        operator_id=operator_id,
-        operator_name=operator_name,
-        operator_role=operator_role,
-    )
-    _assert_recheck_exclusion_admin(op, auth_store=auth_store)
-    logger.assert_clock_safe(operator=op)
-    enabled = dictionary.enable_recheck_exclusion(term, operator_id=op.operator_id)
-    if enabled:
-        logger.log_event(
-            action="RECHECK_EXCL_ADD",
-            status="INFO",
-            dictionary_sha256=dictionary.dictionary_sha256,
-            note=(
-                "rule=REMAINING_HONORIFIC_NAME; count=1; reactivated=1; "
-                f"exclusions_sha256={dictionary.recheck_exclusions_sha256}"
-            ),
-            operator=op,
-        )
-        if paths is not None:
-            refresh_pending_recheck_warnings(dictionary, paths=paths)
-    return enabled

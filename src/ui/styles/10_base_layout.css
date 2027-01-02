@@ -1,0 +1,94 @@
+/* ===== Base Layout & Chrome Hiding ===== */
+.stApp {
+    background: linear-gradient(180deg, var(--cg-bg-top) 0%, var(--cg-bg-bottom) 100%);
+    color: var(--cg-ink);
+}
+[data-testid="stHeader"],
+[data-testid="stToolbar"],
+[data-testid="stDeployButton"],
+[data-testid="collapsedControl"],
+footer {
+    display: none !important;
+}
+.block-container {
+    padding-top: var(--cg-space-4) !important;
+    padding-bottom: 36px !important;
+    padding-left: var(--cg-space-6) !important;
+    padding-right: var(--cg-space-6) !important;
+    max-width: 1040px !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+}
+/* 確認画面（2ペイン構成）表示時はウィンドウ全幅を活用し、他画面は中央1040px幅で整列 */
+.block-container:has(.cg-review-workspace) {
+    padding-top: var(--cg-space-3) !important;
+    max-width: 100% !important;
+}
+.block-container:has(.cg-review-workspace) div[data-testid="stVerticalBlockBorderWrapper"] {
+    padding: var(--cg-space-4) var(--cg-space-5) !important;
+}
+html, body, [class*="css"] {
+    font-family: "Noto Sans CJK JP", "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", "Ubuntu", sans-serif;
+    font-size: 18px;
+    color: var(--cg-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "palt" 1;
+}
+
+/* ===== Global Streamlit Typography & Readability (14-16 inch Monitor Scale) ===== */
+[data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li {
+    font-size: var(--cg-text-base);
+    line-height: 1.65;
+}
+[data-testid="stCaptionContainer"],
+[data-testid="stCaptionContainer"] p,
+.stCaption {
+    font-size: var(--cg-text-sm) !important;
+    line-height: 1.6 !important;
+    color: var(--cg-ink-muted) !important;
+    opacity: 1 !important;
+}
+[data-testid="stWidgetLabel"],
+[data-testid="stWidgetLabel"] p,
+[data-testid="stWidgetLabel"] label {
+    font-size: var(--cg-text-base) !important;
+    font-weight: 700 !important;
+    line-height: 1.45 !important;
+    color: var(--cg-ink-strong) !important;
+}
+[data-testid="stTextInput"] input,
+[data-testid="stDateInput"] input,
+[data-testid="stNumberInput"] input,
+[data-testid="stSelectbox"] [data-baseweb="select"] > div,
+[data-testid="stSelectbox"] [data-baseweb="select"] input,
+[data-testid="stMultiSelect"] [data-baseweb="select"] > div,
+[data-testid="stMultiSelect"] [data-baseweb="select"] input,
+[data-baseweb="popover"] [role="listbox"] [role="option"] {
+    font-size: var(--cg-text-base) !important;
+    color: var(--cg-ink) !important;
+}
+[data-testid="stCheckbox"] label p,
+[data-testid="stToggle"] label p,
+[data-testid="stRadio"] [role="radiogroup"] label p {
+    font-size: var(--cg-text-base) !important;
+    line-height: 1.5 !important;
+    color: var(--cg-ink) !important;
+}
+[data-testid="stAlert"],
+[data-testid="stAlert"] p,
+[data-testid="stAlert"] li {
+    font-size: var(--cg-text-base) !important;
+    line-height: 1.6 !important;
+}
+[data-testid="stExpander"] details summary,
+[data-testid="stExpander"] details summary p {
+    font-size: var(--cg-text-base) !important;
+}
+[data-testid="stTab"],
+[data-testid="stTab"] p,
+[data-testid="stTab"] button {
+    font-size: var(--cg-text-sm) !important;
+    color: inherit !important;
+}

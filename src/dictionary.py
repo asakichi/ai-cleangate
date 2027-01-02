@@ -3,255 +3,47 @@
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import dataclass
 from datetime import datetime
-import hashlib
 import hmac
 import json
 from pathlib import Path
 import re
 import sqlite3
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
 from src.common import (
     JST,
-    RECHECK_HONORIFIC_TERM_PATTERN,
     compute_bytes_sha256 as _sha256_bytes,
     connect_sqlite,
     now_jst_iso as _now_jst_iso,
-    parse_sha256_sidecar_text,
+    sqlite_immediate_tx,
     write_utf8_lf,
 )
 from src.config import CUSTOM_DICT_CATEGORIES_DEFAULT_MAX, LOCAL_DICT_PATH
-
-SQLITE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
-VALID_SOURCES = ("vendor_master", "option_pack", "user_custom")
-VALID_PACK_TYPES = ("vendor_master", "option_pack", "custom_import")
-
-# 標準辞書カテゴリ定義（SSOT：UI 表示ラベルおよび予約キー保護の基準）
-STANDARD_DICTIONARY_CATEGORY_LABELS: dict[str, str] = {
-    "LOCAL_FACILITY": "施設名（病院・役所・駅など）",
-    "LOCAL_ORG": "団体・企業名",
-    "LOCAL_AREA": "地域名（市区町村・町名など）",
-    "PERSON": "人名（氏名・通称・職員名など）",
-    "LOCAL_PRODUCT": "商品名・サービス名",
-    "LOCAL_PROJECT": "プロジェクト・案件名",
-    "LOCAL_DEPT": "部署・チーム名",
-    "LOCAL_OTHER": "その他（社内用語・固有語句）",
-}
-STANDARD_DICTIONARY_CATEGORY_KEYS: tuple[str, ...] = tuple(STANDARD_DICTIONARY_CATEGORY_LABELS.keys())
-RESERVED_ENTITY_KEYS: frozenset[str] = frozenset(
-    {
-        *STANDARD_DICTIONARY_CATEGORY_KEYS,
-        "JP_PHONE",
-        "EMAIL_ADDRESS",
-        "JP_POSTAL_CODE",
-        "JP_ADDRESS",
-        "JP_MY_NUMBER",
-        "JP_DATE",
-        "DATE_TIME",
-        "LOCATION",
-        "ORG",
-        "ORGANIZATION",
-        "PII",
-        "ALL",
-    }
+from src.dictionary_trie import (
+    CUSTOM_CATEGORY_COLOR_PALETTE,
+    CUSTOM_CATEGORY_KEY_RE,
+    HEX_COLOR_RE as _HEX_COLOR_RE,
+    RECHECK_EXCLUSION_MAX_LEN,
+    RECHECK_EXCLUSION_MIN_LEN,
+    RECHECK_HONORIFIC_TERM_RE,
+    RESERVED_ENTITY_KEYS,
+    SQLITE_SUFFIXES,
+    STANDARD_DICTIONARY_CATEGORY_KEYS,
+    STANDARD_DICTIONARY_CATEGORY_LABELS,
+    VALID_PACK_TYPES,
+    VALID_SOURCES,
+    CustomDictionaryCategory,
+    PackImportResult,
+    build_flat_regex,
+    build_trie_regex,
+    compute_normalized_dictionary_sha256,
+    compute_normalized_recheck_exclusions_sha256,
+    is_sqlite_path as _is_sqlite_path,
+    parse_sidecar_sha256 as _parse_sidecar_sha256,
+    rows_to_csv_rows,
+    validate_recheck_exclusion_term,
 )
-CUSTOM_CATEGORY_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,23}$")
-_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
-# 敬称チェック（src/common.py SSOT を再エクスポート）
-RECHECK_HONORIFIC_TERM_RE = re.compile(RECHECK_HONORIFIC_TERM_PATTERN)
-RECHECK_EXCLUSION_MIN_LEN = 2
-RECHECK_EXCLUSION_MAX_LEN = 30
-_NUMERIC_SYMBOL_ONLY_RE = re.compile(r"^[\d０-９\-ー−\s〒・.,/+()（）]+$")
-# WCAG AA コントラスト比を満たすカスタム種類用パステルパレット (背景色, 文字色)
-CUSTOM_CATEGORY_COLOR_PALETTE: tuple[tuple[str, str], ...] = (
-    ("#FFE4E6", "#9F1239"),
-    ("#FEF3C7", "#92400E"),
-    ("#E0F2FE", "#075985"),
-    ("#F3E8FF", "#6B21A8"),
-    ("#D1FAE5", "#065F46"),
-    ("#FFEDD5", "#9A3412"),
-    ("#FAE8FF", "#86198F"),
-    ("#ECFEFF", "#155E75"),
-)
-
-
-@dataclass(frozen=True)
-class CustomDictionaryCategory:
-    """管理者が隠し機能で追加したカスタム辞書カテゴリ定義."""
-
-    category_key: str
-    display_label: str
-    short_label: str
-    bg_color: str
-    fg_color: str
-    is_active: bool
-    created_by: str
-    created_at: str
-    updated_at: str
-
-    def to_metadata_dict(self) -> dict[str, Any]:
-        return {
-            "category_key": self.category_key,
-            "display_label": self.display_label,
-            "short_label": self.short_label,
-            "bg_color": self.bg_color,
-            "fg_color": self.fg_color,
-            "is_active": 1 if self.is_active else 0,
-        }
-
-_CHARCLASS_ESCAPE = str.maketrans(
-    {
-        "\\": r"\\",
-        "-": r"\-",
-        "]": r"\]",
-        "[": r"\[",
-        "^": r"\^",
-    }
-)
-
-
-@dataclass(frozen=True)
-class PackImportResult:
-    """更新辞書パック／カスタム辞書マージ取込の実行結果."""
-
-    pack_id: str
-    pack_name: str
-    pack_type: str
-    version: str
-    file_sha256: str
-    added_count: int
-    updated_count: int
-    skipped_count: int
-    dictionary_sha256: str
-
-
-def _is_sqlite_path(path: Path) -> bool:
-    return path.suffix.lower() in SQLITE_SUFFIXES
-
-
-def compute_normalized_dictionary_sha256(pairs: Iterable[tuple[str, str]]) -> str:
-    """有効な (category, term) 集合から決定論的な正規化 SHA-256 を算出する（audit_and_auth_spec.md §8.3）."""
-    ordered = sorted({(str(cat), str(term)) for cat, term in pairs if str(cat) and str(term)})
-    canonical = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def compute_normalized_recheck_exclusions_sha256(terms: Iterable[str]) -> str:
-    """有効な誤検出除外語句集合から決定論的な正規化 SHA-256 を算出する."""
-    ordered = sorted({str(t).strip() for t in terms if str(t).strip()})
-    canonical = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def validate_recheck_exclusion_term(term: str) -> str:
-    """敬称チェック誤検出の除外語句を検証して正規化済み文字列を返す."""
-    raw = str(term or "")
-    cleaned = raw.strip()
-    if not cleaned or len(cleaned) < RECHECK_EXCLUSION_MIN_LEN or len(cleaned) > RECHECK_EXCLUSION_MAX_LEN:
-        raise ValueError(
-            f"誤検出の除外語句は {RECHECK_EXCLUSION_MIN_LEN}〜{RECHECK_EXCLUSION_MAX_LEN} 文字で入力してください。"
-        )
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
-        raise ValueError("誤検出の除外語句に改行や制御文字は含められません。")
-    if "@" in cleaned:
-        raise ValueError("メールアドレス形式の語句は安全のため除外リストへ登録できません。")
-    if _NUMERIC_SYMBOL_ONLY_RE.fullmatch(cleaned):
-        raise ValueError("数字・記号のみの語句は安全のため除外リストへ登録できません。")
-    if RECHECK_HONORIFIC_TERM_RE.fullmatch(cleaned) is None:
-        sub_match = RECHECK_HONORIFIC_TERM_RE.search(cleaned)
-        if sub_match is not None:
-            raise ValueError(
-                f"「{cleaned}」のうち敬称チェックで赤枠になる部分は「{sub_match.group(0)}」です。"
-                f"確認画面の赤枠に表示された「{sub_match.group(0)}」を登録してください。"
-            )
-        raise ValueError(
-            "敬称チェック（〜様・〜さん・〜氏・〜くん・〜ちゃん）で検出される形式の語句を入力してください"
-            "（例：同様 / 仕様 / 模様）。"
-        )
-    return cleaned
-
-
-def build_flat_regex(terms: Iterable[str]) -> re.Pattern[str]:
-    """従来方式：長い語句優先で単純連結した正規表現をコンパイルする（ベンチマーク比較用）."""
-    unique_terms = list(dict.fromkeys(str(t).strip() for t in terms if str(t).strip()))
-    if not unique_terms:
-        raise ValueError("terms must not be empty")
-    ordered = sorted(unique_terms, key=len, reverse=True)
-    return re.compile("|".join(re.escape(t) for t in ordered))
-
-
-def _trie_node_to_regex(node: dict[str, Any]) -> str:
-    """文字 Trie ノードを最長一致優先のコンパクトな正規表現文字列へ変換する."""
-    # 単一子ノードが連続し途中に終端がない場合は反復的に圧縮して再帰深さを抑える
-    prefix_chars: list[str] = []
-    cur = node
-    while len(cur) == 1 and "" not in cur:
-        ch, nxt = next(iter(cur.items()))
-        prefix_chars.append(re.escape(ch))
-        cur = nxt
-
-    prefix = "".join(prefix_chars)
-    is_end = "" in cur
-    children = [(ch, child) for ch, child in cur.items() if ch != ""]
-
-    if not children:
-        return prefix
-
-    # 終端のみの単一文字子ノードは文字クラス [...] に集約して高速化
-    single_char_leaves: list[str] = []
-    complex_branches: list[str] = []
-    for ch, child in sorted(children, key=lambda kv: kv[0]):
-        if len(child) == 1 and "" in child:
-            single_char_leaves.append(ch)
-        else:
-            complex_branches.append(re.escape(ch) + _trie_node_to_regex(child))
-
-    parts: list[str] = list(complex_branches)
-    if len(single_char_leaves) == 1:
-        parts.append(re.escape(single_char_leaves[0]))
-    elif len(single_char_leaves) > 1:
-        escaped_chars = "".join(ch.translate(_CHARCLASS_ESCAPE) for ch in single_char_leaves)
-        parts.append(f"[{escaped_chars}]")
-
-    if len(parts) == 1:
-        body = parts[0]
-        if is_end:
-            # 貪欲 ? により長い子枝を先に試行し、一致しなければ prefix で確定する
-            if len(body) == 1 or (body.startswith("[") and body.endswith("]")) or (
-                body.startswith("\\") and len(body) == 2
-            ):
-                return f"{prefix}{body}?"
-            return f"{prefix}(?:{body})?"
-        return f"{prefix}{body}"
-
-    joined = "|".join(parts)
-    if is_end:
-        return f"{prefix}(?:{joined})?"
-    return f"{prefix}(?:{joined})"
-
-
-def build_trie_regex(terms: Iterable[str]) -> re.Pattern[str]:
-    """純 Python Trie 最適化正規表現をコンパイルする（数千語規模でも高速・re.Pattern 完全互換）."""
-    unique_terms = list(dict.fromkeys(str(t).strip() for t in terms if str(t).strip()))
-    if not unique_terms:
-        raise ValueError("terms must not be empty")
-
-    root: dict[str, Any] = {}
-    for term in unique_terms:
-        node = root
-        for ch in term:
-            node = node.setdefault(ch, {})
-        node[""] = True  # 終端マーカー
-
-    pattern_str = _trie_node_to_regex(root)
-    return re.compile(pattern_str)
-
-
-def _parse_sidecar_sha256(sha_path: Path) -> str:
-    content = sha_path.read_text(encoding="utf-8")
-    return parse_sha256_sidecar_text(content, source_name=str(sha_path))
 
 
 class LocalDictionary:
@@ -278,8 +70,8 @@ class LocalDictionary:
             self._init_sqlite()
         self.reload()
 
-    def _connect(self) -> sqlite3.Connection:
-        return connect_sqlite(self.path, timeout=5.0)
+    def _connect(self, *, manual_tx: bool = False) -> sqlite3.Connection:
+        return connect_sqlite(self.path, timeout=5.0, manual_tx=manual_tx)
 
     def _init_sqlite(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -406,6 +198,56 @@ class LocalDictionary:
         self._compiled = compiled
         self._dictionary_sha256 = compute_normalized_dictionary_sha256(pairs)
 
+    def _reload_categories_from_conn(self, conn: sqlite3.Connection) -> None:
+        cat_rows = conn.execute(
+            """
+            SELECT category_key, display_label, short_label, bg_color, fg_color,
+                   is_active, created_by, created_at, updated_at
+            FROM dictionary_categories
+            ORDER BY created_at ASC, category_key ASC
+            """
+        ).fetchall()
+        self.custom_categories = {
+            str(r["category_key"]): CustomDictionaryCategory(
+                category_key=str(r["category_key"]),
+                display_label=str(r["display_label"]),
+                short_label=str(r["short_label"]),
+                bg_color=str(r["bg_color"]),
+                fg_color=str(r["fg_color"]),
+                is_active=bool(int(r["is_active"])),
+                created_by=str(r["created_by"]),
+                created_at=str(r["created_at"]),
+                updated_at=str(r["updated_at"]),
+            )
+            for r in cat_rows
+        }
+
+    def _reload_exclusions_from_conn(self, conn: sqlite3.Connection) -> None:
+        excl_rows = conn.execute(
+            """
+            SELECT term
+            FROM recheck_exclusions
+            WHERE is_active = 1
+            ORDER BY id ASC
+            """
+        ).fetchall()
+        self._recheck_exclusions = frozenset(str(r["term"]) for r in excl_rows if str(r["term"]).strip())
+        self._recheck_exclusions_sha256 = compute_normalized_recheck_exclusions_sha256(self._recheck_exclusions)
+
+    def _reload_custom_categories(self) -> None:
+        """カスタム種類テーブルのみを再読込する（Trie 正規表現の再コンパイルを回避）."""
+        if not self.is_sqlite:
+            return
+        with closing(self._connect()) as conn:
+            self._reload_categories_from_conn(conn)
+
+    def _reload_exclusions(self) -> None:
+        """誤検出除外テーブルのみを再読込する（Trie 正規表現の再コンパイルを回避）."""
+        if not self.is_sqlite:
+            return
+        with closing(self._connect()) as conn:
+            self._reload_exclusions_from_conn(conn)
+
     def reload(self) -> None:
         """有効辞書を読み込み、カテゴリ別 Trie 正規表現と正規化 SHA-256 をメモリへ事前構築する."""
         if self.is_sqlite:
@@ -418,42 +260,12 @@ class LocalDictionary:
                     ORDER BY category ASC, id ASC
                     """
                 ).fetchall()
-                cat_rows = conn.execute(
-                    """
-                    SELECT category_key, display_label, short_label, bg_color, fg_color,
-                           is_active, created_by, created_at, updated_at
-                    FROM dictionary_categories
-                    ORDER BY created_at ASC, category_key ASC
-                    """
-                ).fetchall()
-                excl_rows = conn.execute(
-                    """
-                    SELECT term
-                    FROM recheck_exclusions
-                    WHERE is_active = 1
-                    ORDER BY id ASC
-                    """
-                ).fetchall()
+                self._reload_categories_from_conn(conn)
+                self._reload_exclusions_from_conn(conn)
 
             cleaned: dict[str, list[str]] = {}
             for row in rows:
                 cleaned.setdefault(str(row["category"]), []).append(str(row["term"]))
-            self.custom_categories = {
-                str(r["category_key"]): CustomDictionaryCategory(
-                    category_key=str(r["category_key"]),
-                    display_label=str(r["display_label"]),
-                    short_label=str(r["short_label"]),
-                    bg_color=str(r["bg_color"]),
-                    fg_color=str(r["fg_color"]),
-                    is_active=bool(int(r["is_active"])),
-                    created_by=str(r["created_by"]),
-                    created_at=str(r["created_at"]),
-                    updated_at=str(r["updated_at"]),
-                )
-                for r in cat_rows
-            }
-            self._recheck_exclusions = frozenset(str(r["term"]) for r in excl_rows if str(r["term"]).strip())
-            self._recheck_exclusions_sha256 = compute_normalized_recheck_exclusions_sha256(self._recheck_exclusions)
             if not self.description:
                 self.description = "AI CleanGate 地元固有表現・要注意語句辞書（SQLite）"
             self._compile_categories(cleaned)
@@ -515,37 +327,37 @@ class LocalDictionary:
 
         cleaned = validate_recheck_exclusion_term(term)
         now = _now_jst_iso()
-        with closing(self._connect()) as conn:
-            existing = conn.execute(
-                "SELECT id, is_active FROM recheck_exclusions WHERE term = ?",
-                (cleaned,),
-            ).fetchone()
-            if existing is not None:
-                if int(existing["is_active"]) == 1:
-                    return False
-                conn.execute(
-                    """
-                    UPDATE recheck_exclusions
-                    SET is_active = 1,
-                        added_by = ?,
-                        note = CASE WHEN ? != '' THEN ? ELSE note END,
-                        updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (added_by, note, note, now, int(existing["id"])),
-                )
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO recheck_exclusions (
-                        term, is_active, added_by, note, created_at, updated_at
-                    ) VALUES (?, 1, ?, ?, ?, ?)
-                    """,
-                    (cleaned, added_by, note, now, now),
-                )
-            conn.commit()
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                existing = conn.execute(
+                    "SELECT id, is_active FROM recheck_exclusions WHERE term = ?",
+                    (cleaned,),
+                ).fetchone()
+                if existing is not None:
+                    if int(existing["is_active"]) == 1:
+                        return False
+                    conn.execute(
+                        """
+                        UPDATE recheck_exclusions
+                        SET is_active = 1,
+                            added_by = ?,
+                            note = CASE WHEN ? != '' THEN ? ELSE note END,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (added_by, note, note, now, int(existing["id"])),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO recheck_exclusions (
+                            term, is_active, added_by, note, created_at, updated_at
+                        ) VALUES (?, 1, ?, ?, ?, ?)
+                        """,
+                        (cleaned, added_by, note, now, now),
+                    )
 
-        self.reload()
+        self._reload_exclusions()
         return True
 
     def disable_recheck_exclusion(self, term: str, *, operator_id: str = "SYSTEM") -> bool:
@@ -558,20 +370,20 @@ class LocalDictionary:
             return False
 
         now = _now_jst_iso()
-        with closing(self._connect()) as conn:
-            cur = conn.execute(
-                """
-                UPDATE recheck_exclusions
-                SET is_active = 0, updated_at = ?
-                WHERE term = ? AND is_active = 1
-                """,
-                (now, cleaned),
-            )
-            changed = cur.rowcount > 0
-            conn.commit()
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                cur = conn.execute(
+                    """
+                    UPDATE recheck_exclusions
+                    SET is_active = 0, updated_at = ?
+                    WHERE term = ? AND is_active = 1
+                    """,
+                    (now, cleaned),
+                )
+                changed = cur.rowcount > 0
 
         if changed:
-            self.reload()
+            self._reload_exclusions()
         return changed
 
     def enable_recheck_exclusion(self, term: str, *, operator_id: str = "SYSTEM") -> bool:
@@ -584,20 +396,20 @@ class LocalDictionary:
             return False
 
         now = _now_jst_iso()
-        with closing(self._connect()) as conn:
-            cur = conn.execute(
-                """
-                UPDATE recheck_exclusions
-                SET is_active = 1, updated_at = ?
-                WHERE term = ? AND is_active = 0
-                """,
-                (now, cleaned),
-            )
-            changed = cur.rowcount > 0
-            conn.commit()
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                cur = conn.execute(
+                    """
+                    UPDATE recheck_exclusions
+                    SET is_active = 1, updated_at = ?
+                    WHERE term = ? AND is_active = 0
+                    """,
+                    (now, cleaned),
+                )
+                changed = cur.rowcount > 0
 
         if changed:
-            self.reload()
+            self._reload_exclusions()
         return changed
 
     def list_recheck_exclusions(self, *, include_inactive: bool = False) -> list[dict[str, Any]]:
@@ -692,18 +504,18 @@ class LocalDictionary:
             len(self.custom_categories) % len(CUSTOM_CATEGORY_COLOR_PALETTE)
         ]
         now = _now_jst_iso()
-        with closing(self._connect()) as conn:
-            conn.execute(
-                """
-                INSERT INTO dictionary_categories (
-                    category_key, display_label, short_label, bg_color, fg_color,
-                    is_active, created_by, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
-                """,
-                (key_clean, label_clean, short_clean, bg_color, fg_color, created_by, now, now),
-            )
-            conn.commit()
-        self.reload()
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                conn.execute(
+                    """
+                    INSERT INTO dictionary_categories (
+                        category_key, display_label, short_label, bg_color, fg_color,
+                        is_active, created_by, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+                    """,
+                    (key_clean, label_clean, short_clean, bg_color, fg_color, created_by, now, now),
+                )
+        self._reload_custom_categories()
         return self.custom_categories[key_clean]
 
     def disable_custom_category(self, category_key: str) -> bool:
@@ -714,19 +526,19 @@ class LocalDictionary:
         if key_clean in RESERVED_ENTITY_KEYS:
             raise ValueError("標準の種類は無効化できません。")
         now = _now_jst_iso()
-        with closing(self._connect()) as conn:
-            cur = conn.execute(
-                """
-                UPDATE dictionary_categories
-                SET is_active = 0, updated_at = ?
-                WHERE category_key = ? AND is_active = 1
-                """,
-                (now, key_clean),
-            )
-            changed = cur.rowcount > 0
-            conn.commit()
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                cur = conn.execute(
+                    """
+                    UPDATE dictionary_categories
+                    SET is_active = 0, updated_at = ?
+                    WHERE category_key = ? AND is_active = 1
+                    """,
+                    (now, key_clean),
+                )
+                changed = cur.rowcount > 0
         if changed:
-            self.reload()
+            self._reload_custom_categories()
         return changed
 
     def enable_custom_category(
@@ -746,19 +558,19 @@ class LocalDictionary:
         if active_count >= max(1, int(max_categories)):
             raise ValueError(f"有効なカスタム種類の上限（{max_categories}種類）に達しています。")
         now = _now_jst_iso()
-        with closing(self._connect()) as conn:
-            cur = conn.execute(
-                """
-                UPDATE dictionary_categories
-                SET is_active = 1, updated_at = ?
-                WHERE category_key = ? AND is_active = 0
-                """,
-                (now, key_clean),
-            )
-            changed = cur.rowcount > 0
-            conn.commit()
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                cur = conn.execute(
+                    """
+                    UPDATE dictionary_categories
+                    SET is_active = 1, updated_at = ?
+                    WHERE category_key = ? AND is_active = 0
+                    """,
+                    (now, key_clean),
+                )
+                changed = cur.rowcount > 0
         if changed:
-            self.reload()
+            self._reload_custom_categories()
         return changed
 
     def import_custom_category_metadata(
@@ -777,44 +589,44 @@ class LocalDictionary:
         }
         palette_offset = len(self.custom_categories)
 
-        with closing(self._connect()) as conn:
-            for row in metadata_rows:
-                if not isinstance(row, dict):
-                    continue
-                key_clean = str(row.get("category_key", "")).strip().upper()
-                label_clean = str(row.get("display_label", "")).strip()
-                if (
-                    not key_clean
-                    or not CUSTOM_CATEGORY_KEY_RE.match(key_clean)
-                    or key_clean in RESERVED_ENTITY_KEYS
-                    or key_clean in self.custom_categories
-                    or not label_clean
-                    or len(label_clean) > 30
-                    or label_clean in existing_labels
-                ):
-                    continue
-                short_clean = str(row.get("short_label", "")).strip()[:6] or label_clean[:4]
-                bg_raw = str(row.get("bg_color", "")).strip()
-                fg_raw = str(row.get("fg_color", "")).strip()
-                if not (_HEX_COLOR_RE.match(bg_raw) and _HEX_COLOR_RE.match(fg_raw)):
-                    bg_raw, fg_raw = CUSTOM_CATEGORY_COLOR_PALETTE[
-                        (palette_offset + added) % len(CUSTOM_CATEGORY_COLOR_PALETTE)
-                    ]
-                cur = conn.execute(
-                    """
-                    INSERT OR IGNORE INTO dictionary_categories (
-                        category_key, display_label, short_label, bg_color, fg_color,
-                        is_active, created_by, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
-                    """,
-                    (key_clean, label_clean, short_clean, bg_raw, fg_raw, imported_by, now, now),
-                )
-                if cur.rowcount > 0:
-                    added += 1
-                    existing_labels.add(label_clean)
-            conn.commit()
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                for row in metadata_rows:
+                    if not isinstance(row, dict):
+                        continue
+                    key_clean = str(row.get("category_key", "")).strip().upper()
+                    label_clean = str(row.get("display_label", "")).strip()
+                    if (
+                        not key_clean
+                        or not CUSTOM_CATEGORY_KEY_RE.match(key_clean)
+                        or key_clean in RESERVED_ENTITY_KEYS
+                        or key_clean in self.custom_categories
+                        or not label_clean
+                        or len(label_clean) > 30
+                        or label_clean in existing_labels
+                    ):
+                        continue
+                    short_clean = str(row.get("short_label", "")).strip()[:6] or label_clean[:4]
+                    bg_raw = str(row.get("bg_color", "")).strip()
+                    fg_raw = str(row.get("fg_color", "")).strip()
+                    if not (_HEX_COLOR_RE.match(bg_raw) and _HEX_COLOR_RE.match(fg_raw)):
+                        bg_raw, fg_raw = CUSTOM_CATEGORY_COLOR_PALETTE[
+                            (palette_offset + added) % len(CUSTOM_CATEGORY_COLOR_PALETTE)
+                        ]
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO dictionary_categories (
+                            category_key, display_label, short_label, bg_color, fg_color,
+                            is_active, created_by, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+                        """,
+                        (key_clean, label_clean, short_clean, bg_raw, fg_raw, imported_by, now, now),
+                    )
+                    if cur.rowcount > 0:
+                        added += 1
+                        existing_labels.add(label_clean)
         if added > 0:
-            self.reload()
+            self._reload_custom_categories()
         return added
 
     def add_term(
@@ -845,33 +657,33 @@ class LocalDictionary:
             return True
 
         now = _now_jst_iso()
-        with closing(self._connect()) as conn:
-            existing = conn.execute(
-                "SELECT id, is_active FROM dictionary_terms WHERE category = ? AND term = ?",
-                (cat_clean, cleaned),
-            ).fetchone()
-            if existing is not None:
-                if int(existing["is_active"]) == 1:
-                    return False
-                # 無効化済み語句の再有効化：元の source / pack_id を保持して復帰させる
-                conn.execute(
-                    """
-                    UPDATE dictionary_terms
-                    SET is_active = 1, added_by = ?, note = CASE WHEN ? != '' THEN ? ELSE note END, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (added_by, note, note, now, int(existing["id"])),
-                )
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO dictionary_terms (
-                        category, term, source, pack_id, is_active, added_by, note, created_at, updated_at
-                    ) VALUES (?, ?, 'user_custom', '', 1, ?, ?, ?, ?)
-                    """,
-                    (cat_clean, cleaned, added_by, note, now, now),
-                )
-            conn.commit()
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                existing = conn.execute(
+                    "SELECT id, is_active FROM dictionary_terms WHERE category = ? AND term = ?",
+                    (cat_clean, cleaned),
+                ).fetchone()
+                if existing is not None:
+                    if int(existing["is_active"]) == 1:
+                        return False
+                    # 無効化済み語句の再有効化：元の source / pack_id を保持して復帰させる
+                    conn.execute(
+                        """
+                        UPDATE dictionary_terms
+                        SET is_active = 1, added_by = ?, note = CASE WHEN ? != '' THEN ? ELSE note END, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (added_by, note, note, now, int(existing["id"])),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO dictionary_terms (
+                            category, term, source, pack_id, is_active, added_by, note, created_at, updated_at
+                        ) VALUES (?, ?, 'user_custom', '', 1, ?, ?, ?, ?)
+                        """,
+                        (cat_clean, cleaned, added_by, note, now, now),
+                    )
 
         self.reload()
         return True
@@ -897,17 +709,17 @@ class LocalDictionary:
             return True
 
         now = _now_jst_iso()
-        with closing(self._connect()) as conn:
-            cur = conn.execute(
-                """
-                UPDATE dictionary_terms
-                SET is_active = 0, updated_at = ?
-                WHERE category = ? AND term = ? AND is_active = 1
-                """,
-                (now, cat_clean, cleaned),
-            )
-            changed = cur.rowcount > 0
-            conn.commit()
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                cur = conn.execute(
+                    """
+                    UPDATE dictionary_terms
+                    SET is_active = 0, updated_at = ?
+                    WHERE category = ? AND term = ? AND is_active = 1
+                    """,
+                    (now, cat_clean, cleaned),
+                )
+                changed = cur.rowcount > 0
 
         if changed:
             self.reload()
@@ -923,17 +735,17 @@ class LocalDictionary:
             return self.add_term(cat_clean, cleaned, added_by=operator_id)
 
         now = _now_jst_iso()
-        with closing(self._connect()) as conn:
-            cur = conn.execute(
-                """
-                UPDATE dictionary_terms
-                SET is_active = 1, updated_at = ?
-                WHERE category = ? AND term = ? AND is_active = 0
-                """,
-                (now, cat_clean, cleaned),
-            )
-            changed = cur.rowcount > 0
-            conn.commit()
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                cur = conn.execute(
+                    """
+                    UPDATE dictionary_terms
+                    SET is_active = 1, updated_at = ?
+                    WHERE category = ? AND term = ? AND is_active = 0
+                    """,
+                    (now, cat_clean, cleaned),
+                )
+                changed = cur.rowcount > 0
 
         if changed:
             self.reload()
@@ -1022,48 +834,44 @@ class LocalDictionary:
         skipped = 0
         seen: set[tuple[str, str]] = set()
 
-        with closing(self._connect()) as conn:
-            for cat, terms in raw_categories.items():
-                cat_clean = str(cat).strip()
-                if not cat_clean or not isinstance(terms, list):
-                    continue
-                for raw_term in terms:
-                    term_clean = str(raw_term).strip()
-                    if not term_clean:
+        with closing(self._connect(manual_tx=True)) as conn:
+            with sqlite_immediate_tx(conn):
+                for cat, terms in raw_categories.items():
+                    cat_clean = str(cat).strip()
+                    if not cat_clean or not isinstance(terms, list):
                         continue
-                    pair = (cat_clean, term_clean)
-                    if pair in seen:
-                        continue
-                    seen.add(pair)
+                    for raw_term in terms:
+                        term_clean = str(raw_term).strip()
+                        if not term_clean:
+                            continue
+                        pair = (cat_clean, term_clean)
+                        if pair in seen:
+                            continue
+                        seen.add(pair)
 
-                    existing = conn.execute(
-                        "SELECT id FROM dictionary_terms WHERE category = ? AND term = ?",
-                        (cat_clean, term_clean),
-                    ).fetchone()
-                    if existing is None:
-                        conn.execute(
+                        # INSERT OR IGNORE により N+1 SELECT を廃し、既存語句・無効化設定を 100% 非破壊保護
+                        cur = conn.execute(
                             """
-                            INSERT INTO dictionary_terms (
+                            INSERT OR IGNORE INTO dictionary_terms (
                                 category, term, source, pack_id, is_active, added_by, note, created_at, updated_at
                             ) VALUES (?, ?, ?, ?, 1, ?, '', ?, ?)
                             """,
                             (cat_clean, term_clean, term_source, term_pack_id, imported_by, now, now),
                         )
-                        added += 1
-                    else:
-                        # 顧客育成語句 (user_custom)・論理無効化済み (is_active=0)・既存登録語句はいずれも非破壊スキップ
-                        skipped += 1
+                        if cur.rowcount > 0:
+                            added += 1
+                        else:
+                            skipped += 1
 
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO dictionary_packs (
-                    pack_id, pack_name, pack_type, version, file_sha256,
-                    imported_by, imported_at, added_count, updated_count, skipped_count
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (pack_id, pack_name, pack_type, version, file_sha256, imported_by, now, added, updated, skipped),
-            )
-            conn.commit()
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO dictionary_packs (
+                        pack_id, pack_name, pack_type, version, file_sha256,
+                        imported_by, imported_at, added_count, updated_count, skipped_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (pack_id, pack_name, pack_type, version, file_sha256, imported_by, now, added, updated, skipped),
+                )
 
         self.reload()
         return PackImportResult(
@@ -1205,20 +1013,15 @@ class LocalDictionary:
             "category_metadata": category_metadata,
         }
 
-    def export_terms_csv_rows(self, *, scope: str = "all_active") -> list[dict[str, Any]]:
-        """棚卸し確認用 CSV 行一覧を構築する（audit_and_auth_spec.md §8.4）."""
-        payload = self.export_terms_payload(scope=scope)
-        return [
-            {
-                "category": r["category"],
-                "term": r["term"],
-                "source": r["source"],
-                "is_active": r["is_active"],
-                "added_by": r["added_by"],
-                "updated_at": r["updated_at"],
-            }
-            for r in payload["terms"]
-        ]
+    def export_terms_csv_rows(
+        self,
+        *,
+        scope: str = "all_active",
+        payload: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """棚卸し確認用 CSV 行一覧を構築する（payload 指定時は二重 DB クエリを回避）."""
+        resolved = payload if payload is not None else self.export_terms_payload(scope=scope)
+        return rows_to_csv_rows(resolved["terms"])
 
 
 def load_local_dictionary(dict_path: Path) -> dict[str, list[str]]:

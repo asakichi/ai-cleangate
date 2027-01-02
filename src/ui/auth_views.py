@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import html
-import sqlite3
 import time
 from typing import Any
 
@@ -11,22 +9,15 @@ import streamlit as st
 
 from src.audit_log import AuditLogger, ClockAnomalyError
 from src.auth import AuthStore, AuthUser
-from src.bcp_backup import (
-    BcpInspectResult,
-    discover_usb_bcp_backups,
-    inspect_bcp_backup,
-    restore_bcp_backup,
-)
-from src.config import USB_BACKUP_EXPORT_DIRNAME
 from src.pipeline import discard_pending_items
+from src.ui.common_flows import render_bcp_restore_flow, render_confirm_action_box
 from src.ui.helpers import (
     container_align_kwargs,
     normalize_id_input,
     normalize_pin_input,
     operator_kwargs,
-    render_bcp_inspect_preview,
 )
-from src.ui.session import logout_and_lock, rerun_app, reset_runtime_after_bcp_restore, set_flash
+from src.ui.session import logout_and_lock, set_flash
 from src.ui_components import render_auth_hero, render_pending_owner_guard_card
 
 
@@ -169,94 +160,7 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
             st.caption(
                 "バックアップ用パスワードに加え、復元元バックアップ内に登録されている有効管理者の ID・PIN で本人確認を行います。"
             )
-            usb_backups = discover_usb_bcp_backups()
-            if not usb_backups:
-                st.info(f"USB メモリ（{USB_BACKUP_EXPORT_DIRNAME} フォルダ等）を接続してください。")
-                if st.button("USB を再検出", key="init_bcp_rescan_btn"):
-                    st.rerun()
-                return
-
-            picked_init_bcp = st.selectbox(
-                "復元するバックアップ（.cgbackup）",
-                options=usb_backups,
-                format_func=lambda p: f"{p.parent.name}/{p.name}",
-                key="init_bcp_select",
-            )
-            if st.session_state.get("_init_verified_bcp_path") != str(picked_init_bcp):
-                st.session_state.pop("_init_verified_bcp_passphrase", None)
-                st.session_state.pop("_init_verified_bcp_path", None)
-
-            with st.form("init_bcp_inspect_form", clear_on_submit=False):
-                insp_pass = st.text_input("バックアップ用パスワード（事前確認・必須）", type="password", autocomplete="off")
-                if st.form_submit_button("① バックアップの中身を確認する"):
-                    insp_res = inspect_bcp_backup(picked_init_bcp, insp_pass)
-                    st.session_state["init_bcp_inspect"] = insp_res
-                    if insp_res.ok:
-                        st.session_state["_init_verified_bcp_passphrase"] = insp_pass
-                        st.session_state["_init_verified_bcp_path"] = str(picked_init_bcp)
-                    else:
-                        st.session_state.pop("_init_verified_bcp_passphrase", None)
-                        st.session_state.pop("_init_verified_bcp_path", None)
-
-            init_insp: BcpInspectResult | None = st.session_state.get("init_bcp_inspect")
-            admin_options = render_bcp_inspect_preview(
-                init_insp,
-                picked_init_bcp,
-                compact_policy_notice=True,
-            )
-
-            verified_init_pw = (
-                st.session_state.get("_init_verified_bcp_passphrase", "")
-                if st.session_state.get("_init_verified_bcp_path") == str(picked_init_bcp)
-                else ""
-            )
-
-            with st.form("init_bcp_restore_form", clear_on_submit=False):
-                if verified_init_pw:
-                    st.caption("✓ ①で確認済みのパスワードを使用します。")
-                    rst_pass_input = ""
-                else:
-                    rst_pass_input = st.text_input("バックアップ用パスワード（必須）", type="password", autocomplete="off")
-                if admin_options:
-                    rst_admin_id = st.selectbox(
-                        "バックアップ内 管理者アカウント",
-                        options=[aid for aid, _ in admin_options],
-                        format_func=lambda aid: next(
-                            f"{aname}（{aid}）" for a, aname in admin_options if a == aid
-                        ),
-                    )
-                else:
-                    rst_admin_id = st.text_input("バックアップ内 管理者 ID（必須）", placeholder="例：admin01")
-                rst_admin_pin = st.text_input(
-                    "バックアップ内 管理者 PIN（4〜6桁数字・必須）",
-                    type="password",
-                    max_chars=6,
-                    autocomplete="off",
-                )
-                init_rst_sub = st.form_submit_button(
-                    "② バックアップから復元して開始する",
-                    type="primary",
-                )
-
-            if init_rst_sub:
-                effective_pw = rst_pass_input if rst_pass_input else verified_init_pw
-                try:
-                    res = restore_bcp_backup(
-                        picked_init_bcp,
-                        effective_pw,
-                        admin_operator_id=normalize_id_input(rst_admin_id),
-                        admin_pin=normalize_pin_input(rst_admin_pin),
-                        is_initial_setup=True,
-                    )
-                    if res.ok:
-                        reset_runtime_after_bcp_restore(
-                            notice=f"{res.message} 復元された管理者アカウントでログインしてください。"
-                        )
-                        rerun_app()
-                    else:
-                        st.error(res.message)
-                except (PermissionError, ClockAnomalyError, OSError, sqlite3.Error, ValueError) as exc:
-                    st.error(str(exc))
+            render_bcp_restore_flow(is_initial_setup=True)
 
 
 def render_login_screen(auth_store: AuthStore, logger: AuditLogger) -> None:
@@ -332,38 +236,31 @@ def render_other_pending_guard_screen(
             unsafe_allow_html=True,
         )
         if st.session_state.get("confirm_other_discard", False):
-            st.markdown(
-                '<div class="cg-confirm-box">'
-                f"<strong>⚠️ 本当に前ユーザー（{html.escape(prev_owner_name)}）の未保存作業 {len(pending_items)} 件を破棄しますか？</strong><br>"
-                "破棄すると元に戻せません。前ユーザーに引き継ぐ場合は「キャンセルしてログイン画面へ戻る」を選んでください。"
-                "</div>",
-                unsafe_allow_html=True,
+            decision = render_confirm_action_box(
+                f"本当に前ユーザー（{prev_owner_name}）の未保存作業 {len(pending_items)} 件を破棄しますか？",
+                "破棄すると元に戻せません。前ユーザーに引き継ぐ場合は「キャンセルしてログイン画面へ戻る」を選んでください。",
+                cancel_label="やめる（前の画面に戻る）",
+                confirm_label="はい、破棄して新しく始める",
+                cancel_key="guard_back_btn",
+                confirm_key="guard_discard_exec_btn",
             )
-            with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
-                if st.button(
-                    "やめる（前の画面に戻る）",
-                    type="primary",
-                    key="guard_back_btn",
-                ):
-                    st.session_state["confirm_other_discard"] = False
+            if decision == "cancel":
+                st.session_state["confirm_other_discard"] = False
+                st.rerun()
+            elif decision == "confirm":
+                try:
+                    discard_pending_items(
+                        logger=logger,
+                        reason=f"other_operator_discard:{prev_owner_id}",
+                        **operator_kwargs(current_user),
+                    )
+                except ClockAnomalyError as exc:
+                    set_flash("workspace", "error", str(exc))
                     st.rerun()
-                if st.button(
-                    "はい、破棄して新しく始める",
-                    key="guard_discard_exec_btn",
-                ):
-                    try:
-                        discard_pending_items(
-                            logger=logger,
-                            reason=f"other_operator_discard:{prev_owner_id}",
-                            **operator_kwargs(current_user),
-                        )
-                    except ClockAnomalyError as exc:
-                        set_flash("workspace", "error", str(exc))
-                        st.rerun()
-                        return
-                    st.session_state["confirm_other_discard"] = False
-                    st.session_state["show_add_uploader"] = False
-                    st.rerun()
+                    return
+                st.session_state["confirm_other_discard"] = False
+                st.session_state["show_add_uploader"] = False
+                st.rerun()
         else:
             with st.container(**container_align_kwargs(horizontal=True, horizontal_alignment="center")):
                 if st.button(

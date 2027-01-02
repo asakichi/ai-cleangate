@@ -96,6 +96,7 @@ update_gdm_autologin() {
   [ ! -f "$BACKUP_DIR/gdm3-custom.conf.orig" ] && cp -p "$GDM_CONF" "$BACKUP_DIR/gdm3-custom.conf.orig"
 
   python3 - "$GDM_CONF" "$mode" "$user" <<'PYEOF'
+import os
 from pathlib import Path
 import re
 import sys
@@ -121,11 +122,16 @@ in_daemon = False
 daemon_found = False
 wrote = False
 
+def append_emit():
+    if out and not out[-1].endswith("\n"):
+        out[-1] += "\n"
+    out.extend(emit())
+
 for raw in lines:
     st = raw.strip()
     if st.startswith("[") and st.endswith("]"):
         if in_daemon and not wrote:
-            out.extend(emit())
+            append_emit()
             wrote = True
         in_daemon = (st.lower() == "[daemon]")
         if in_daemon:
@@ -134,18 +140,26 @@ for raw in lines:
         continue
     if in_daemon and re.match(r"^\s*#?\s*(AutomaticLogin(Enable)?|WaylandEnable)\s*=", raw):
         if not wrote:
-            out.extend(emit())
+            append_emit()
             wrote = True
         continue
     out.append(raw)
 
 if in_daemon and not wrote:
-    out.extend(emit())
+    append_emit()
 if not daemon_found:
+    if out and not out[-1].endswith("\n"):
+        out[-1] += "\n"
     out.append("\n[daemon]\n")
     out.extend(emit())
 
-conf_path.write_text("".join(out), encoding="utf-8", newline="\n")
+tmp_path = Path(f"{conf_path}.tmp.{os.getpid()}")
+with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
+    fh.write("".join(out))
+    fh.flush()
+    os.fsync(fh.fileno())
+os.chmod(tmp_path, 0o644)
+os.replace(tmp_path, conf_path)
 PYEOF
 }
 
@@ -758,8 +772,9 @@ fi
 touch "${MAINT_MARKER}"
 chmod 0644 "${MAINT_MARKER}"
 
-# GDM3 自動ログインを確実に無効化（ファイル書換後に GDM3 を再起動して設定を再読込させる）
+# GDM3 自動ログインを確実に無効化（セクション認識 INI 書換後に GDM3 を再起動して設定を再読込させる）
 python3 - "${GDM_CONF}" <<'PYEOF'
+import os
 from pathlib import Path
 import re
 import sys
@@ -767,12 +782,49 @@ import sys
 p = Path(sys.argv[1])
 if not p.is_file():
     sys.exit(0)
-txt = p.read_text(encoding="utf-8", errors="replace")
-if re.search(r"^\s*AutomaticLoginEnable\s*=", txt, re.MULTILINE):
-    txt = re.sub(r"^\s*AutomaticLoginEnable\s*=.*$", "AutomaticLoginEnable=false", txt, flags=re.MULTILINE)
-else:
-    txt = txt.replace("[daemon]\n", "[daemon]\nAutomaticLoginEnable=false\n", 1)
-p.write_text(txt, encoding="utf-8", newline="\n")
+lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+emit = ["WaylandEnable=true\n", "AutomaticLoginEnable=false\n"]
+out = []
+in_daemon = False
+daemon_found = False
+wrote = False
+
+def append_emit():
+    if out and not out[-1].endswith("\n"):
+        out[-1] += "\n"
+    out.extend(emit)
+
+for raw in lines:
+    st = raw.strip()
+    if st.startswith("[") and st.endswith("]"):
+        if in_daemon and not wrote:
+            append_emit()
+            wrote = True
+        in_daemon = (st.lower() == "[daemon]")
+        if in_daemon:
+            daemon_found = True
+        out.append(raw)
+        continue
+    if in_daemon and re.match(r"^\s*#?\s*(AutomaticLogin(Enable)?|WaylandEnable)\s*=", raw):
+        if not wrote:
+            append_emit()
+            wrote = True
+        continue
+    out.append(raw)
+if in_daemon and not wrote:
+    append_emit()
+if not daemon_found:
+    if out and not out[-1].endswith("\n"):
+        out[-1] += "\n"
+    out.append("\n[daemon]\n")
+    out.extend(emit)
+tmp_path = Path(f"{p}.tmp.{os.getpid()}")
+with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
+    fh.write("".join(out))
+    fh.flush()
+    os.fsync(fh.fileno())
+os.chmod(tmp_path, 0o644)
+os.replace(tmp_path, p)
 PYEOF
 
 logger -t cleangate-maintenance "Entering maintenance mode (disabling GDM autologin and restarting display-manager)" 2>/dev/null || true
@@ -795,6 +847,7 @@ fi
 rm -f "${MAINT_MARKER}"
 
 python3 - "${GDM_CONF}" "${KIOSK_USER}" <<'PYEOF'
+import os
 from pathlib import Path
 import re
 import sys
@@ -803,14 +856,53 @@ p = Path(sys.argv[1])
 kiosk_user = sys.argv[2]
 if not p.is_file():
     sys.exit(1)
-txt = p.read_text(encoding="utf-8", errors="replace")
-if re.search(r"^\s*AutomaticLoginEnable\s*=", txt, re.MULTILINE):
-    txt = re.sub(r"^\s*AutomaticLoginEnable\s*=.*$", "AutomaticLoginEnable=true", txt, flags=re.MULTILINE)
-else:
-    txt = txt.replace("[daemon]\n", f"[daemon]\nAutomaticLoginEnable=true\nAutomaticLogin={kiosk_user}\n", 1)
-if not re.search(r"^\s*AutomaticLogin\s*=", txt, re.MULTILINE):
-    txt = txt.replace("AutomaticLoginEnable=true\n", f"AutomaticLoginEnable=true\nAutomaticLogin={kiosk_user}\n", 1)
-p.write_text(txt, encoding="utf-8", newline="\n")
+lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+emit = [
+    "WaylandEnable=true\n",
+    "AutomaticLoginEnable=true\n",
+    f"AutomaticLogin={kiosk_user}\n",
+]
+out = []
+in_daemon = False
+daemon_found = False
+wrote = False
+
+def append_emit():
+    if out and not out[-1].endswith("\n"):
+        out[-1] += "\n"
+    out.extend(emit)
+
+for raw in lines:
+    st = raw.strip()
+    if st.startswith("[") and st.endswith("]"):
+        if in_daemon and not wrote:
+            append_emit()
+            wrote = True
+        in_daemon = (st.lower() == "[daemon]")
+        if in_daemon:
+            daemon_found = True
+        out.append(raw)
+        continue
+    if in_daemon and re.match(r"^\s*#?\s*(AutomaticLogin(Enable)?|WaylandEnable)\s*=", raw):
+        if not wrote:
+            append_emit()
+            wrote = True
+        continue
+    out.append(raw)
+if in_daemon and not wrote:
+    append_emit()
+if not daemon_found:
+    if out and not out[-1].endswith("\n"):
+        out[-1] += "\n"
+    out.append("\n[daemon]\n")
+    out.extend(emit)
+tmp_path = Path(f"{p}.tmp.{os.getpid()}")
+with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
+    fh.write("".join(out))
+    fh.flush()
+    os.fsync(fh.fileno())
+os.chmod(tmp_path, 0o644)
+os.replace(tmp_path, p)
 PYEOF
 
 logger -t cleangate-maintenance "Exiting maintenance mode (restored GDM autologin for ${KIOSK_USER})" 2>/dev/null || true

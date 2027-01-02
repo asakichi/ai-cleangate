@@ -5,13 +5,29 @@
 # - I2C ランタイム省電力 (autosuspend) の無効化 (udev)
 # - サスペンド／ハイバネート復帰時の遅延自動リロードサービス有効化
 # - 起動時の自動リロードサービス有効化
-# Usage: sudo bash fix-touchpad-permanently.sh
+# Usage: sudo bash fix-touchpad-permanently.sh [--force]
 
-set -u
+set -euo pipefail
+
+FORCE_APPLY=0
+if [ "${1:-}" = "--force" ]; then
+  FORCE_APPLY=1
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "[ERROR] root 権限が必要です。sudo bash $0 で実行してください。" >&2
   exit 1
+fi
+
+# 対象ハードウェア (FTCS1000 / 2808:0102) 非搭載機への不要なドライバ再読込を防止
+has_ftcs1000_device() {
+  compgen -G "/sys/bus/i2c/devices/i2c-FTCS1000*" >/dev/null 2>&1 \
+    || compgen -G "/sys/bus/hid/devices/*2808:0102*" >/dev/null 2>&1
+}
+
+if [ "$FORCE_APPLY" -ne 1 ] && ! has_ftcs1000_device; then
+  echo "[SKIP] FTCS1000 (2808:0102) タッチパッドが検出されないため適用をスキップしました（強制適用は --force を指定）。"
+  exit 0
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -20,11 +36,17 @@ echo "[1/5] 共通リロードコマンド (/usr/local/sbin/reload-touchpad) を
 cat > /usr/local/sbin/reload-touchpad << 'EOF'
 #!/usr/bin/env bash
 # AI CleanGate: FTCS1000 タッチパッド 2本指スクロール完全リロード
-set -u
+set -euo pipefail
 
 DELAY="${1:-0}"
-if [ "$DELAY" -gt 0 ] 2>/dev/null; then
+if [[ "$DELAY" =~ ^[0-9]+$ ]] && [ "$DELAY" -gt 0 ]; then
   sleep "$DELAY"
+fi
+
+if ! compgen -G "/sys/bus/i2c/devices/i2c-FTCS1000*" >/dev/null 2>&1 \
+   && ! compgen -G "/sys/bus/hid/devices/*2808:0102*" >/dev/null 2>&1; then
+  logger -t reload-touchpad "FTCS1000 device not present; skipping reload"
+  exit 0
 fi
 
 logger -t reload-touchpad "Reloading i2c_hid_acpi / i2c_hid / hid_multitouch (delay=${DELAY}s)"

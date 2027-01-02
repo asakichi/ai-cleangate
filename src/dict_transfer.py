@@ -192,7 +192,7 @@ def export_dictionary_to_usb(
             return DictExportResult(ok=False, message=str(exc), scope=scope, encrypted=True)
 
     payload = dictionary.export_terms_payload(scope=scope)
-    csv_rows = dictionary.export_terms_csv_rows(scope=scope)
+    csv_rows = dictionary.export_terms_csv_rows(scope=scope, payload=payload)
     term_count = int(payload.get("term_count", 0))
     dict_sha256 = dictionary.dictionary_sha256
 

@@ -873,8 +873,37 @@ else:
 PYEOF
 )"
 
-  local act_status
-  act_status="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("status",""))' "$action_json")"
+  local act_fields=()
+  mapfile -t act_fields < <(
+    python3 -c 'import json,sys
+d = json.loads(sys.stdin.read())
+st = str(d.get("status") or "")
+def clean(v): return str(v or "").replace("\r", " ").replace("\n", " ")
+if st in ("none", "error"):
+    vals = [st, clean(d.get("message") or "不明なエラー")]
+elif st == "mount_part":
+    vals = [st, clean(d["item"]["kname"])]
+elif st == "allow_usbguard":
+    it = d["item"]
+    vals = [
+        st,
+        clean(it["id"]),
+        clean(it["vid_pid"]),
+        clean(it["serial"]),
+        clean(it["name"]),
+        clean(it.get("via_port", "")),
+    ]
+else:
+    vals = [st]
+for v in vals:
+    print(v)' <<< "$action_json"
+  )
+  local act_status="${act_fields[0]:-}"
+  local act_f1="${act_fields[1]:-}"
+  local act_f2="${act_fields[2]:-}"
+  local act_f3="${act_fields[3]:-}"
+  local act_f4="${act_fields[4]:-}"
+  local act_f5="${act_fields[5]:-}"
 
   case "$act_status" in
     already_mounted)
@@ -883,14 +912,11 @@ PYEOF
       return 0
       ;;
     none|error)
-      local err_msg
-      err_msg="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("message","不明なエラー"))' "$action_json")"
-      echo "[ERROR] $err_msg" >&2
+      echo "[ERROR] $act_f1" >&2
       exit 1
       ;;
     mount_part)
-      local part_kname
-      part_kname="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["item"]["kname"])' "$action_json")"
+      local part_kname="$act_f1"
       echo "[実行] 未マウント USB (/dev/$part_kname) をマウントしています..."
       mount_partition_safe "$part_kname"
       udevadm settle --timeout=5 2>/dev/null || true
@@ -899,16 +925,17 @@ PYEOF
       return 0
       ;;
     allow_usbguard)
-      local dev_id vid_pid serial dev_name via_port
-      dev_id="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["item"]["id"])' "$action_json")"
-      vid_pid="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["item"]["vid_pid"])' "$action_json")"
-      serial="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["item"]["serial"])' "$action_json")"
-      dev_name="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["item"]["name"])' "$action_json")"
-      via_port="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["item"].get("via_port",""))' "$action_json")"
+      local dev_id="$act_f1" vid_pid="$act_f2" serial="$act_f3" dev_name="$act_f4" via_port="$act_f5"
 
-      local before_mounted_count before_unmounted_json
-      before_mounted_count="$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1]).get("mounted_usb") or []))' "$snap_json")"
-      before_unmounted_json="$(python3 -c 'import json,sys; print(json.dumps([x["kname"] for x in (json.loads(sys.argv[1]).get("unmounted_partitions") or [])]))' "$snap_json")"
+      local before_fields=()
+      mapfile -t before_fields < <(
+        python3 -c 'import json,sys
+s = json.loads(sys.stdin.read())
+print(len(s.get("mounted_usb") or []))
+print(json.dumps([x["kname"] for x in (s.get("unmounted_partitions") or [])]))' <<< "$snap_json"
+      )
+      local before_mounted_count="${before_fields[0]:-0}"
+      local before_unmounted_json="${before_fields[1]:-[]}"
 
       echo "[1/2] システム USB (ID: $dev_id / $vid_pid / $dev_name) を一時許可しています..."
       usbguard allow-device "$dev_id"
@@ -916,21 +943,30 @@ PYEOF
 
       echo "[2/2] ブロックデバイス認識とマウント完了を待機しています..."
       local i after_snap mounted_now new_unmounted p_kname
+      local poll_fields=()
       after_snap="$snap_json"
       mounted_now="$before_mounted_count"
       for i in $(seq 1 16); do
         udevadm settle --timeout=2 2>/dev/null || true
         sleep 0.5
         after_snap="$(collect_usb_snapshot)"
-        mounted_now="$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1]).get("mounted_usb") or []))' "$after_snap")"
+        poll_fields=()
+        mapfile -t poll_fields < <(
+          python3 -c 'import json,sys
+before = set(json.loads(sys.argv[1]))
+s = json.loads(sys.stdin.read())
+cnt = len(s.get("mounted_usb") or [])
+after = [x["kname"] for x in (s.get("unmounted_partitions") or [])]
+diff = " ".join(k for k in after if k not in before)
+print(cnt)
+print(diff)' "$before_unmounted_json" <<< "$after_snap"
+        )
+        mounted_now="${poll_fields[0]:-0}"
+        new_unmounted="${poll_fields[1]:-}"
         if [ "$mounted_now" -gt "$before_mounted_count" ]; then
           break
         fi
         # allow-device 実行前から存在していた他 USB は触らず、新規出現パーティションのみ対象とする
-        new_unmounted="$(python3 -c 'import json,sys
-before = set(json.loads(sys.argv[1]))
-after = [x["kname"] for x in (json.loads(sys.argv[2]).get("unmounted_partitions") or [])]
-print(" ".join(k for k in after if k not in before))' "$before_unmounted_json" "$after_snap")"
         if [ -n "$new_unmounted" ] && [ "$i" -ge 6 ]; then
           # udev 経由 cleangate-usb-mount@%k.service が完了を待っても自動マウントされない場合のみフォールバック
           for p_kname in $new_unmounted; do
@@ -940,7 +976,7 @@ print(" ".join(k for k in after if k not in before))' "$before_unmounted_json" "
             mount_partition_safe "$p_kname" || true
           done
           after_snap="$(collect_usb_snapshot)"
-          mounted_now="$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1]).get("mounted_usb") or []))' "$after_snap")"
+          mounted_now="$(python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read()).get("mounted_usb") or []))' <<< "$after_snap")"
           if [ "$mounted_now" -gt "$before_mounted_count" ]; then
             break
           fi
@@ -1084,11 +1120,19 @@ else:
 PYEOF
 )"
 
-  local sel_status
-  sel_status="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("status",""))' "$targets_json")"
+  local parsed_umount sel_status err_msg pairs
+  parsed_umount="$(python3 -c 'import json,sys
+d = json.loads(sys.stdin.read())
+st = str(d.get("status") or "")
+print(st)
+if st == "error":
+    print(str(d.get("message") or "不明なエラー").replace("\r", " ").replace("\n", " "))
+elif st == "ok":
+    for t in d.get("targets") or []:
+        print(t["target"] + "\t" + t["source"])' <<< "$targets_json")"
+  sel_status="$(printf '%s\n' "$parsed_umount" | head -n 1)"
   if [ "$sel_status" = "error" ]; then
-    local err_msg
-    err_msg="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("message","不明なエラー"))' "$targets_json")"
+    err_msg="$(printf '%s\n' "$parsed_umount" | sed -n '2p')"
     echo "[ERROR] $err_msg" >&2
     exit 1
   fi
@@ -1100,10 +1144,7 @@ PYEOF
     return 0
   fi
 
-  local pairs
-  pairs="$(python3 -c 'import json,sys
-for t in json.loads(sys.argv[1]).get("targets", []):
-    print(t["target"] + "\t" + t["source"])' "$targets_json")"
+  pairs="$(printf '%s\n' "$parsed_umount" | tail -n +2)"
 
   local failed=0
   local parent_devs=()

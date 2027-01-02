@@ -13,10 +13,17 @@ import re
 import secrets
 import sqlite3
 import time
-from typing import Any
+from typing import Any, Protocol
 
+from src.auth_settings import (
+    DEFAULT_DELETE_USB_SOURCE,
+    DEFAULT_SCORE_THRESHOLD,
+    MAX_SCORE_THRESHOLD,
+    MIN_SCORE_THRESHOLD,
+    AppSettings,
+    AppSettingsStore,
+)
 from src.common import (
-    JST,
     OperatorContext,
     connect_sqlite,
     format_iso as _format_iso,
@@ -29,6 +36,12 @@ from src.config import (
     IDLE_TIMEOUT_MAX_MINUTES,
     IDLE_TIMEOUT_MIN_MINUTES,
 )
+
+
+class AuditLogWriter(Protocol):
+    """再認証失敗の監査記録を受け付ける最小プロトコル."""
+
+    def log_event(self, **kwargs: Any) -> int: ...
 
 VALID_ROLES = ("operator", "admin")
 MAX_FAILED_ATTEMPTS = 5
@@ -43,11 +56,6 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 32
 PBKDF2_ITERATIONS = 600_000
-
-DEFAULT_SCORE_THRESHOLD = 0.5
-MIN_SCORE_THRESHOLD = 0.10
-MAX_SCORE_THRESHOLD = 0.95
-DEFAULT_DELETE_USB_SOURCE = False
 
 # ロール別権限 SSOT（audit_and_auth_spec.md §3）
 # ※監査ログの手動削除・編集・初期化はいかなるロールにも一切付与しない
@@ -135,15 +143,6 @@ class AdminReauthResult:
     user: AuthUser | None = None
     error: str = ""
     auth_failed: bool = False
-
-
-@dataclass(frozen=True)
-class AppSettings:
-    """管理者が変更可能なアプリ詳細オプション."""
-
-    idle_timeout_minutes: int = IDLE_TIMEOUT_DEFAULT_MINUTES
-    score_threshold: float = DEFAULT_SCORE_THRESHOLD
-    delete_usb_source: bool = DEFAULT_DELETE_USB_SOURCE
 
 
 def has_permission(role: str, permission: str) -> bool:
@@ -302,6 +301,7 @@ class AuthStore:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
+        self._settings_store = AppSettingsStore(self.db_path)
 
     def _connect(self, *, manual_tx: bool = False) -> sqlite3.Connection:
         return connect_sqlite(self.db_path, timeout=5.0, manual_tx=manual_tx)
@@ -405,7 +405,8 @@ class AuthStore:
                     "SELECT * FROM users WHERE operator_id = ?",
                     (clean_id,),
                 ).fetchone()
-        assert row is not None
+        if row is None:
+            raise RuntimeError(f"初期管理者の登録後取得に失敗しました: {clean_id}")
         return _row_to_user(row)
 
     def add_user(
@@ -450,7 +451,8 @@ class AuthStore:
                     "SELECT * FROM users WHERE operator_id = ?",
                     (clean_id,),
                 ).fetchone()
-        assert row is not None
+        if row is None:
+            raise RuntimeError(f"ユーザーの登録後取得に失敗しました: {clean_id}")
         return _row_to_user(row)
 
     def disable_user(
@@ -496,7 +498,8 @@ class AuthStore:
                     "SELECT * FROM users WHERE operator_id = ?",
                     (clean_id,),
                 ).fetchone()
-        assert updated is not None
+        if updated is None:
+            raise RuntimeError(f"ユーザー更新後の取得に失敗しました: {clean_id}")
         return _row_to_user(updated)
 
     def reset_pin(
@@ -536,7 +539,8 @@ class AuthStore:
                     "SELECT * FROM users WHERE operator_id = ?",
                     (clean_id,),
                 ).fetchone()
-        assert updated is not None
+        if updated is None:
+            raise RuntimeError(f"ユーザー更新後の取得に失敗しました: {clean_id}")
         return _row_to_user(updated)
 
     def get_user(self, operator_id: str) -> AuthUser | None:
@@ -580,6 +584,96 @@ class AuthStore:
         active, rem = _is_lockout_active(until, now_dt)
         return rem if active else 0
 
+    def _preflight_lockout_and_hash(
+        self,
+        clean_id: str,
+        now_dt: datetime,
+    ) -> tuple[AuthResult | None, str, str]:
+        """フェーズ 1: 短期読み取りで既存ロック状態および検証用ソルト・ハッシュを取得する."""
+        with closing(self._connect()) as conn:
+            term_row = conn.execute(
+                "SELECT locked_until FROM auth_terminal_state WHERE id = 1"
+            ).fetchone()
+            term_until = _parse_iso(term_row["locked_until"]) if term_row else None
+            term_locked, term_rem = _is_lockout_active(term_until, now_dt)
+            if term_locked:
+                return (
+                    AuthResult(
+                        ok=False,
+                        error=f"認証に連続して失敗したため、一時的にロックされています（残り {term_rem} 秒）。",
+                        locked_remaining_seconds=term_rem,
+                        lockout_triggered=False,
+                    ),
+                    "",
+                    "",
+                )
+
+            pre_user_row = conn.execute(
+                "SELECT is_active, locked_until, pin_salt, pin_hash FROM users WHERE operator_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if pre_user_row is not None and bool(pre_user_row["is_active"]):
+                user_until = _parse_iso(pre_user_row["locked_until"])
+                user_locked, user_rem = _is_lockout_active(user_until, now_dt)
+                if user_locked:
+                    return (
+                        AuthResult(
+                            ok=False,
+                            error=f"認証に連続して失敗したため、一時的にロックされています（残り {user_rem} 秒）。",
+                            locked_remaining_seconds=user_rem,
+                            lockout_triggered=False,
+                        ),
+                        "",
+                        "",
+                    )
+                return None, str(pre_user_row["pin_salt"]), str(pre_user_row["pin_hash"])
+        return None, "", ""
+
+    @staticmethod
+    def _record_auth_failure_in_tx(
+        conn: sqlite3.Connection,
+        *,
+        clean_id: str,
+        user_row: sqlite3.Row | None,
+        term_failed: int,
+        user_failed: int,
+        now_dt: datetime,
+        now_iso: str,
+    ) -> bool:
+        """フェーズ 3b: DB 上の最新カウンタへ原子的に +1 し、ロックアウト発動有無を返す."""
+        new_term_failed = term_failed + 1
+        new_term_until: str | None = None
+        lockout_triggered = False
+
+        if new_term_failed >= MAX_FAILED_ATTEMPTS:
+            new_term_until = _format_iso(now_dt + timedelta(seconds=LOCKOUT_SECONDS))
+            lockout_triggered = True
+
+        conn.execute(
+            """
+            UPDATE auth_terminal_state
+            SET failed_attempts = ?, locked_until = ?, updated_at = ?
+            WHERE id = 1
+            """,
+            (new_term_failed, new_term_until, now_iso),
+        )
+
+        if user_row is not None and bool(user_row["is_active"]):
+            new_user_failed = user_failed + 1
+            new_user_until: str | None = None
+            if new_user_failed >= MAX_FAILED_ATTEMPTS:
+                new_user_until = _format_iso(now_dt + timedelta(seconds=LOCKOUT_SECONDS))
+                lockout_triggered = True
+            conn.execute(
+                """
+                UPDATE users
+                SET failed_attempts = ?, locked_until = ?, updated_at = ?
+                WHERE operator_id = ?
+                """,
+                (new_user_failed, new_user_until, now_iso, clean_id),
+            )
+        return lockout_triggered
+
     def authenticate(
         self,
         operator_id: str,
@@ -593,38 +687,11 @@ class AuthStore:
         now_iso = _format_iso(now_dt)
 
         # フェーズ 1: 短期読み取りで既存ロック状態および検証用ハッシュを取得（scrypt 中に DB 書込ロックを持たない）
-        with closing(self._connect()) as conn:
-            term_row = conn.execute(
-                "SELECT locked_until FROM auth_terminal_state WHERE id = 1"
-            ).fetchone()
-            term_until = _parse_iso(term_row["locked_until"]) if term_row else None
-            term_locked, term_rem = _is_lockout_active(term_until, now_dt)
-            if term_locked:
-                return AuthResult(
-                    ok=False,
-                    error=f"認証に連続して失敗したため、一時的にロックされています（残り {term_rem} 秒）。",
-                    locked_remaining_seconds=term_rem,
-                    lockout_triggered=False,
-                )
-
-            pre_user_row = conn.execute(
-                "SELECT is_active, locked_until, pin_salt, pin_hash FROM users WHERE operator_id = ?",
-                (clean_id,),
-            ).fetchone()
-            if pre_user_row is not None and bool(pre_user_row["is_active"]):
-                user_until = _parse_iso(pre_user_row["locked_until"])
-                user_locked, user_rem = _is_lockout_active(user_until, now_dt)
-                if user_locked:
-                    return AuthResult(
-                        ok=False,
-                        error=f"認証に連続して失敗したため、一時的にロックされています（残り {user_rem} 秒）。",
-                        locked_remaining_seconds=user_rem,
-                        lockout_triggered=False,
-                    )
+        locked_result, candidate_salt, candidate_hash = self._preflight_lockout_and_hash(clean_id, now_dt)
+        if locked_result is not None:
+            return locked_result
 
         # フェーズ 2: トランザクション外で CPU 負荷の高い PIN ハッシュ検証を実行
-        candidate_salt = str(pre_user_row["pin_salt"]) if (pre_user_row and bool(pre_user_row["is_active"])) else ""
-        candidate_hash = str(pre_user_row["pin_hash"]) if (pre_user_row and bool(pre_user_row["is_active"])) else ""
         verified_candidate = bool(candidate_salt and candidate_hash) and verify_pin_hash(
             pin, candidate_salt, candidate_hash
         )
@@ -699,41 +766,19 @@ class AuthStore:
                         "SELECT * FROM users WHERE operator_id = ?",
                         (clean_id,),
                     ).fetchone()
-                    assert refreshed is not None
+                    if refreshed is None:
+                        raise RuntimeError(f"認証直後のユーザー取得に失敗しました: {clean_id}")
                     return AuthResult(ok=True, user=_row_to_user(refreshed))
 
-                # 失敗時は DB 上の最新カウンタへ原子的に +1
-                new_term_failed = term_failed + 1
-                new_term_until: str | None = None
-                lockout_triggered = False
-
-                if new_term_failed >= MAX_FAILED_ATTEMPTS:
-                    new_term_until = _format_iso(now_dt + timedelta(seconds=LOCKOUT_SECONDS))
-                    lockout_triggered = True
-
-                conn.execute(
-                    """
-                    UPDATE auth_terminal_state
-                    SET failed_attempts = ?, locked_until = ?, updated_at = ?
-                    WHERE id = 1
-                    """,
-                    (new_term_failed, new_term_until, now_iso),
+                lockout_triggered = self._record_auth_failure_in_tx(
+                    conn,
+                    clean_id=clean_id,
+                    user_row=user_row,
+                    term_failed=term_failed,
+                    user_failed=user_failed,
+                    now_dt=now_dt,
+                    now_iso=now_iso,
                 )
-
-                if user_row is not None and bool(user_row["is_active"]):
-                    new_user_failed = user_failed + 1
-                    new_user_until: str | None = None
-                    if new_user_failed >= MAX_FAILED_ATTEMPTS:
-                        new_user_until = _format_iso(now_dt + timedelta(seconds=LOCKOUT_SECONDS))
-                        lockout_triggered = True
-                    conn.execute(
-                        """
-                        UPDATE users
-                        SET failed_attempts = ?, locked_until = ?, updated_at = ?
-                        WHERE operator_id = ?
-                        """,
-                        (new_user_failed, new_user_until, now_iso, clean_id),
-                    )
 
         if lockout_triggered:
             return AuthResult(
@@ -758,31 +803,8 @@ class AuthStore:
         return self.authenticate(operator_id, pin, now=now)
 
     def get_settings(self) -> AppSettings:
-        """永続化されている管理者設定を読み込む（未設定項目は既定値）."""
-        with closing(self._connect()) as conn:
-            rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
-        raw = {str(r["key"]): str(r["value"]) for r in rows}
-
-        try:
-            idle_min = int(raw.get("idle_timeout_minutes", IDLE_TIMEOUT_DEFAULT_MINUTES))
-        except ValueError:
-            idle_min = IDLE_TIMEOUT_DEFAULT_MINUTES
-        idle_min = max(IDLE_TIMEOUT_MIN_MINUTES, min(IDLE_TIMEOUT_MAX_MINUTES, idle_min))
-
-        try:
-            threshold = float(raw.get("score_threshold", DEFAULT_SCORE_THRESHOLD))
-        except ValueError:
-            threshold = DEFAULT_SCORE_THRESHOLD
-        threshold = max(MIN_SCORE_THRESHOLD, min(MAX_SCORE_THRESHOLD, threshold))
-
-        delete_src_str = raw.get("delete_usb_source", "0").strip().lower()
-        delete_src = delete_src_str in {"1", "true", "yes", "on"}
-
-        return AppSettings(
-            idle_timeout_minutes=idle_min,
-            score_threshold=threshold,
-            delete_usb_source=delete_src,
-        )
+        """永続化されている管理者設定を読み込む（AppSettingsStore 委譲）."""
+        return self._settings_store.get_settings()
 
     def update_settings(
         self,
@@ -793,47 +815,14 @@ class AuthStore:
         actor_id: str = "SYSTEM",
         now: datetime | None = None,
     ) -> AppSettings:
-        """管理者詳細オプションを検証して永続化する."""
-        updates: dict[str, str] = {}
-        if idle_timeout_minutes is not None:
-            if not isinstance(idle_timeout_minutes, int) or isinstance(idle_timeout_minutes, bool):
-                raise ValueError("無操作自動ロック時間は整数（分）で指定してください。")
-            if not (IDLE_TIMEOUT_MIN_MINUTES <= idle_timeout_minutes <= IDLE_TIMEOUT_MAX_MINUTES):
-                raise ValueError(
-                    f"無操作自動ロック時間は {IDLE_TIMEOUT_MIN_MINUTES}〜{IDLE_TIMEOUT_MAX_MINUTES} 分の範囲で指定してください。"
-                )
-            updates["idle_timeout_minutes"] = str(idle_timeout_minutes)
-
-        if score_threshold is not None:
-            val = float(score_threshold)
-            if not (MIN_SCORE_THRESHOLD <= val <= MAX_SCORE_THRESHOLD):
-                raise ValueError(
-                    f"AI 検出感度は {MIN_SCORE_THRESHOLD:.2f}〜{MAX_SCORE_THRESHOLD:.2f} の範囲で指定してください。"
-                )
-            updates["score_threshold"] = f"{val:.2f}"
-
-        if delete_usb_source is not None:
-            updates["delete_usb_source"] = "1" if bool(delete_usb_source) else "0"
-
-        if updates:
-            now_iso = _format_iso(_now_jst(now))
-            clean_actor = (actor_id or "SYSTEM").strip() or "SYSTEM"
-            with closing(self._connect(manual_tx=True)) as conn:
-                with sqlite_immediate_tx(conn):
-                    for key, val in updates.items():
-                        conn.execute(
-                            """
-                            INSERT INTO app_settings (key, value, updated_at, updated_by)
-                            VALUES (?, ?, ?, ?)
-                            ON CONFLICT(key) DO UPDATE SET
-                                value = excluded.value,
-                                updated_at = excluded.updated_at,
-                                updated_by = excluded.updated_by
-                            """,
-                            (key, val, now_iso, clean_actor),
-                        )
-
-        return self.get_settings()
+        """管理者詳細オプションを検証して永続化する（AppSettingsStore 委譲）."""
+        return self._settings_store.update_settings(
+            idle_timeout_minutes=idle_timeout_minutes,
+            score_threshold=score_threshold,
+            delete_usb_source=delete_usb_source,
+            actor_id=actor_id,
+            now=now,
+        )
 
 
 def assert_active_permission(
@@ -858,7 +847,7 @@ def assert_active_permission(
 
 def verify_admin_reauth(
     auth_store: AuthStore,
-    logger: Any,
+    logger: AuditLogWriter,
     *,
     operator_id: str,
     admin_pin: str,
@@ -868,6 +857,7 @@ def verify_admin_reauth(
     operator_role: str = "",
     now: datetime | None = None,
     permission_error_message: str = "この操作は有効な管理者アカウントのみ実行できます。",
+    raise_on_permission_error: bool = True,
 ) -> AdminReauthResult:
     """管理者 PIN 再認証・失敗時 LOGIN_FAIL 監査記録・DB 上の実ロール権限検証を一元実行する."""
     now_dt = _now_jst(now)
@@ -900,6 +890,12 @@ def verify_admin_reauth(
         or not auth_res.user.is_active
         or not has_permission(auth_res.user.role, required_permission)
     ):
-        raise PermissionError(permission_error_message)
+        if raise_on_permission_error:
+            raise PermissionError(permission_error_message)
+        return AdminReauthResult(
+            ok=False,
+            error=permission_error_message,
+            auth_failed=True,
+        )
 
     return AdminReauthResult(ok=True, user=auth_res.user)

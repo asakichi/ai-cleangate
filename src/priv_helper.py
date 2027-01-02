@@ -329,6 +329,7 @@ def execute_enter_maintenance(
         operator_name=current_user.display_name,
         operator_role=current_user.role,
         permission_error_message="保守モードへの切替は有効な管理者アカウントのみ実行できます。",
+        raise_on_permission_error=False,
     )
     if not reauth.ok or reauth.user is None:
         return PrivResponse(ok=False, message=reauth.error)

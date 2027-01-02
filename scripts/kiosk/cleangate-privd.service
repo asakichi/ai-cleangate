@@ -15,6 +15,9 @@ RestartSec=2
 # ホストの Mount Namespace を共有する必要があるため ProtectHome / PrivateTmp は設定しない
 # （MS_SLAVE 隔離下では eject_usb の umount がホスト側へ伝播しないため）
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+LockPersonality=yes
+RestrictRealtime=yes
 NoNewPrivileges=no
 
 [Install]
