@@ -494,11 +494,9 @@ collect_environment_report() {
     'timedatectl status 2>/dev/null || date; echo "--- memory ---"; free -h; echo "--- cpu ---"; lscpu 2>/dev/null | grep -E "^(Model name|CPU\(s\):)" || true'
 
   append_report "$report_file" \
-    "## 11. 既設キオスク自動ログイン設定 ＆ GRUB 保護状態" ""
-  if [ -f "$app_dir/scripts/setup-kiosk-autologin.sh" ]; then
-    record_probe "$report_file" "11.1 setup-kiosk-autologin.sh status" \
-      "bash $(printf '%q' "$app_dir/scripts/setup-kiosk-autologin.sh") status $(printf '%q' "$real_user")"
-  fi
+    "## 11. GDM3 自動ログイン設定 ＆ GRUB 保護状態" ""
+  record_probe "$report_file" "11.1 GDM3 自動ログイン設定 ＆ キオスクセッション定義有無" \
+    'grep -E "^[[:space:]]*(\[daemon\]|AutomaticLogin|WaylandEnable)" /etc/gdm3/custom.conf 2>/dev/null || echo "(GDM3 未設定)"; ls -la /usr/share/wayland-sessions/cleangate-kiosk.desktop /usr/local/libexec/cleangate-kiosk/session.sh 2>/dev/null || true'
   record_probe "$report_file" "11.2 GRUB カスタム設定有無（ハッシュ値は非出力）" \
     'ls -la /etc/grub.d/40_custom /etc/default/grub /etc/sysctl.d/ 2>/dev/null || true; echo "--- kernel.sysrq ---"; sysctl kernel.sysrq 2>/dev/null || true'
 

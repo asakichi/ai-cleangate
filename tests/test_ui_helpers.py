@@ -396,7 +396,7 @@ def test_no_stretched_buttons_across_all_ui_screens() -> None:
 
 
 def test_official_brand_logo_assets_and_rendering(tmp_path: Path) -> None:
-    """トップバー・認証ヒーロー・favicon・Ubuntuデスクトップ定義が公式 AI CleanGate ロゴを使用していること."""
+    """トップバー・認証ヒーロー・favicon が公式 AI CleanGate ロゴを使用していること."""
     assert BRAND_MARK_SVG_PATH.is_file()
     assert BRAND_APP_ICON_SVG_PATH.is_file()
     assert BRAND_FAVICON_PNG_PATH.is_file()
@@ -421,12 +421,6 @@ def test_official_brand_logo_assets_and_rendering(tmp_path: Path) -> None:
     hero_no_sub = render_auth_hero("ユーザーログイン")
     assert app_icon_svg in hero_no_sub
     assert "cg-auth-sub" not in hero_no_sub
-
-    root = Path(__file__).resolve().parent.parent
-    desktop_raw = (root / "scripts" / "desktop" / "cleangate-ui.desktop").read_bytes()
-    assert b"\r\n" not in desktop_raw
-    desktop_text = desktop_raw.decode("utf-8")
-    assert "Icon=/home/$USER/ai-cleangate/assets/brand/cleangate-app-icon-green-256.png" in desktop_text
 
 
 def test_app_version_build_number_and_bump_script(tmp_path: Path) -> None:
@@ -666,7 +660,7 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
     clear_item_draft("item_01", paths=paths)
     assert load_item_draft("item_01", "emp001", paths=paths) is None
 
-    # 8. アクセシビリティ CSS ＆ 起動ランチャー LF・UTF-8(BOMなし)・待機プログレス検証
+    # 8. アクセシビリティ CSS ＆ 2 ペイン／UI 禁止用語・非推奨ウィジェット不在検証
     assert ":focus-visible" in MINIMAL_CSS
     assert "prefers-reduced-motion" in MINIMAL_CSS
     assert "prefers-contrast" in MINIMAL_CSS
@@ -858,13 +852,6 @@ def test_usability_helpers_normalization_labels_and_usb_picker(tmp_path: Path) -
         assert "パスフレーズ" not in ui_txt, f"Unexpected 'パスフレーズ' in {ui_file}"
         assert "エアギャップ" not in ui_txt, f"Forbidden term in {ui_file}"
         assert "st.file_uploader(" not in ui_txt, f"Unexpected file_uploader in {ui_file}"
-
-    launch_sh = root / "scripts" / "launch-cleangate-ui.sh"
-    if launch_sh.is_file():
-        raw_sh = launch_sh.read_bytes()
-        assert not raw_sh.startswith(b"\xef\xbb\xbf"), "launch-cleangate-ui.sh must not have UTF-8 BOM"
-        assert b"\r\n" not in raw_sh, "launch-cleangate-ui.sh must use LF line endings"
-        assert "zenity --progress" in raw_sh.decode("utf-8")
 
 
 def test_warning_jump_mapping_html_and_script_safety(tmp_path: Path) -> None:

@@ -39,7 +39,7 @@ def extract_python_heredoc(sh_text: str, func_name: str) -> str:
     m_func = re.search(rf"^{re.escape(func_name)}\(\)\s*\{{", sh_text, flags=re.MULTILINE)
     assert m_func is not None, f"Function not found: {func_name}"
     tail = sh_text[m_func.end() :]
-    m_py = re.search(r"<<\s*'PYEOF'\n(.*?)\nPYEOF\b", tail, flags=re.DOTALL)
+    m_py = re.search(r"<<\s*'PYEOF'[^\n]*\n(.*?)\nPYEOF\b", tail, flags=re.DOTALL)
     assert m_py is not None, f"PYEOF heredoc not found in {func_name}"
     return m_py.group(1)
 
@@ -48,7 +48,7 @@ def extract_all_python_heredocs(sh_text: str) -> list[str]:
     """シェルスクリプト内のすべての 'PYEOF' / 'PY' ヒアドキュメントを抽出する."""
     blocks: list[str] = []
     for tag in ("PYEOF", "PY"):
-        for m in re.finditer(rf"<<\s*'{tag}'\n(.*?)\n{tag}\b", sh_text, flags=re.DOTALL):
+        for m in re.finditer(rf"<<\s*'{tag}'[^\n]*\n(.*?)\n{tag}\b", sh_text, flags=re.DOTALL):
             blocks.append(m.group(1))
     return blocks
 

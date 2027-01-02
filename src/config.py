@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-APP_VERSION = "1.47"
-APP_BUILD_NUMBER = "2027010212"
-BUILD_TIMESTAMP = "2027-01-02 17:04 JST"
+APP_VERSION = "1.48"
+APP_BUILD_NUMBER = "2027010213"
+BUILD_TIMESTAMP = "2027-01-02 17:44 JST"
 
 # プロジェクトルート（src/ の親ディレクトリ）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent

@@ -158,9 +158,8 @@
 
 ### 6.4 保守診断・台帳管理・定量監査ツール群
 - **USBGuard ホワイトリスト管理（`/usr/local/sbin/cleangate-usbguard`）**: `enroll [--label] [--non-interactive]` / `revoke <SERIAL>` / `list` / `rebuild [--dry-run] [--allow-internal-hid]` / `status` / `emergency-disable` の全 6 サブコマンドを提供する。
-- **日本語入力 1 語診断・切替テスト（`/usr/local/sbin/cleangate-ime-test` / 実装：[scripts/kiosk/test-kiosk-ime.sh](../scripts/kiosk/test-kiosk-ime.sh)）**:
-  - `sudo cleangate-ime-test diag [--usb-dir <path>]`：直前のキオスク起動ログ・AccountsService・`session.sh`・`cleangate-kiosk.json`・`cleangate-ime-runtime.log`・`cleangate`/`cg-admin` 実効 `gsettings`・`journalctl`・`gdm` ログを一括収集し、`/var/lib/cleangate/reports/cleangate-ime-diag.txt`（`0600`）および接続中 USB の **`KIOSK_IME_REPORT/cleangate-ime-diag.txt`** へ自動保存（`CG_BOOTKEY` 除外）＋1 画面要約表示を行う。
-  - 切り分け適用：`s1`〜`s5`（GNOME Shell 50 切り分け：`shell-base-mode`, `shell-unlock-is`, `shell-dual-sources`, `shell-no-kiosk-flag`, `shell-hardened-unlock`）および `p1`〜`p8`（従来 Chrome/IBus 連携パターン）、原本復元 `restore`（`/etc/cleangate/backups/*.ime-test.orig` 復元。正規 `setup-gnome-kiosk.sh enable` 実行時は先祖返り防止のため退避ファイルを自動削除）、非 root ドライラン `render <mode>`。
+- **日本語入力 1 語診断（読み取り専用 `/usr/local/sbin/cleangate-ime-test` / 実装：[scripts/kiosk/test-kiosk-ime.sh](../scripts/kiosk/test-kiosk-ime.sh)）**:
+  - `sudo cleangate-ime-test diag [--usb-dir <path>]`：直前のキオスク起動ログ・AccountsService・`session.sh`・`cleangate-kiosk.json`・`cleangate-ime-runtime.log`・`cleangate`/`cg-admin` 実効 `gsettings`・`journalctl`・`gdm` ログを一括収集し、`/var/lib/cleangate/reports/cleangate-ime-diag.txt`（`0600`）および接続中 USB の **`KIOSK_IME_REPORT/cleangate-ime-diag.txt`** へ自動保存（`CG_BOOTKEY` 除外）＋1 画面要約表示を行う（※本番セキュリティ維持のため、設定書換・dconf ロック解除を伴う切替モード `s1`〜`s5` / `p1`〜`p8` / `restore` / `render` は撤去済み）。
 - **5 層自動定量監査（[scripts/kiosk/audit-kiosk.sh](../scripts/kiosk/audit-kiosk.sh)）**:
   - オプション：`--with-lynis`, `--usb-dir <path>`, `--report-dir <path>`（既定 `/var/lib/cleangate/reports`）。
   - 5 層計 **28 項目**（L1 Boot 4 件・L2 OS/USB/権限 14 件・L3 Wayland/dconf/改ざん防止 6 件・L4 Chrome ポリシー 1 件・L5 Privd/App/Security Score 3 件）＋`ss -tulpn`＋任意 Lynis を検査し、`kiosk_audit_<TS>.md`・`kiosk_audit_latest.md` および接続中 USB の **`KIOSK_AUDIT_REPORT/`** へ自動保存する。`FAIL > 0` 時は終了コード **`2`** を返す。
@@ -173,7 +172,7 @@
 | :--- | :--- | :--- |
 | **M1. Architecture & Threat Selector** | 5 層設計・脅威モデル・例外統制 | [specs/kiosk_spec.md](kiosk_spec.md) |
 | **M2. OS & Hardware Hardening** | 3 ユーザー分離・GRUB・USBGuard・カーネル/VT/dconf/nftables/auditd・USB 自動マウント・保守 USB 管理 | `scripts/kiosk/setup-kiosk-accounts.sh`, `setup-grub-lock.sh`, `setup-usbguard.sh`, `cleangate-usbguard.sh`, `setup-os-hardening.sh`, `setup-usb-automount.sh`, `cleangate-usb.sh`, `scripts/cleangate-airgap.sh` |
-| **M3. Display & Browser Lockdown** | ロックダウン済み GNOME Shell 50 Wayland（`cleangate-kiosk`）・Chrome マネージドポリシー・保守入退出・IME 診断テスト | `scripts/kiosk/setup-gnome-kiosk.sh`, `setup-chrome-policy.sh`, `test-kiosk-ime.sh` |
+| **M3. Display & Browser Lockdown** | ロックダウン済み GNOME Shell 50 Wayland（`cleangate-kiosk`）・Chrome マネージドポリシー・保守入退出・IME 読み取り専用診断 | `scripts/kiosk/setup-gnome-kiosk.sh`, `setup-chrome-policy.sh`, `test-kiosk-ime.sh` |
 | **M4. Streamlit Secure Runtime & Privd** | 本番 `config.toml`・systemd サンドボックス・`cleangate-privd`・アプリ UI 統合 | `.streamlit/config.toml`, `scripts/kiosk/cleangate-privd.py`, `cleangate-privd.service`, `cleangate-app.service`, `setup-kiosk-services.sh`, `src/priv_helper.py`, `src/config.py`, `src/clock_guard.py`, `src/ui/` |
 | **M5. Audit, Escape Pentest & Lifecycle** | 評価機事前準備・統合セットアップ・不要掃除・自動定量監査・7 領域脱出テスト・ロールバック | `scripts/kiosk-prep-eval.sh`, `scripts/kiosk/setup-kiosk-all.sh`, `cleanup-legacy-eval.sh`, `audit-kiosk.sh`, `cleangate-install.sh`, [docs/kiosk_pentest_checklist.md](../docs/kiosk_pentest_checklist.md) |
 

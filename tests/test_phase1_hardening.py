@@ -734,10 +734,10 @@ def test_crit12_usbguard_badusb_descriptor_spoofing_blocked(tmp_path: Path) -> N
 
 
 # ==============================================================================
-# CRIT-14: 破壊的キオスクスクリプトの非 TTY Fail-Closed と旧 autologin 共存ガード
+# CRIT-14 / MED-14: 破壊的キオスクスクリプト非 TTY Fail-Closed とレガシー全面撤去
 # ==============================================================================
-def test_crit14_kiosk_non_tty_fail_closed_and_autologin_guard() -> None:
-    """非 TTY＋非 --yes での確認素通りが根絶され、旧 autologin にキオスク共存ガードがあること."""
+def test_crit14_kiosk_non_tty_fail_closed_and_legacy_removed() -> None:
+    """非 TTY＋非 --yes の確認素通り根絶・旧デスクトップ系 7 件撤去・IME 診断専用化を検証."""
     for rel in (
         "scripts/kiosk/cleanup-legacy-eval.sh",
         "scripts/kiosk/setup-kiosk-accounts.sh",
@@ -747,10 +747,35 @@ def test_crit14_kiosk_non_tty_fail_closed_and_autologin_guard() -> None:
         assert '&& [ -t 0 ]' not in txt, f"Fail-Open non-TTY bypass remains in {rel}"
         assert '[ ! -t 0 ]' in txt, f"Fail-Closed non-TTY guard missing in {rel}"
 
-    autologin_txt = (PROJECT_ROOT / "scripts" / "setup-kiosk-autologin.sh").read_text(encoding="utf-8")
-    assert "guard_against_dedicated_kiosk" in autologin_txt
-    assert "/usr/share/wayland-sessions/cleangate-kiosk.desktop" in autologin_txt
-    assert "--force" in autologin_txt
+    for legacy_rel in (
+        "scripts/setup-firefox-policy.sh",
+        "scripts/launch-cleangate-ui.sh",
+        "scripts/cleangate-power-menu.sh",
+        "scripts/install-desktop-shortcuts.sh",
+        "scripts/desktop/cleangate-ui.desktop",
+        "scripts/desktop/cleangate-shutdown.desktop",
+        "scripts/setup-kiosk-autologin.sh",
+    ):
+        assert not (PROJECT_ROOT / legacy_rel).exists(), f"Legacy script still exists: {legacy_rel}"
+
+    inst_txt = (PROJECT_ROOT / "cleangate-install.sh").read_text(encoding="utf-8")
+    for removed_ref in (
+        "setup-firefox-policy.sh",
+        "install-desktop-shortcuts.sh",
+        "setup-kiosk-autologin.sh",
+    ):
+        assert removed_ref not in inst_txt, f"Stale legacy reference in cleangate-install.sh: {removed_ref}"
+
+    ime_txt = (PROJECT_ROOT / "scripts" / "kiosk" / "test-kiosk-ime.sh").read_text(encoding="utf-8")
+    for forbidden_mutator in (
+        "cmd_apply_shell",
+        "cmd_apply(",
+        "cmd_restore(",
+        "backup_originals_once",
+        "dconf update",
+        "KIOSK_DCONF_LOCKS",
+    ):
+        assert forbidden_mutator not in ime_txt, f"Mutating IME test code remains: {forbidden_mutator}"
 
 
 # ==============================================================================

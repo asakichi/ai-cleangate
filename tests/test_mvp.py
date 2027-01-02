@@ -545,8 +545,6 @@ def test_linux_network_status_detection_and_header_ui(tmp_path: Path) -> None:
         root / "app.py",
         root / "src/ui_components.py",
         root / "src/network_status.py",
-        root / "scripts/desktop/cleangate-ui.desktop",
-        root / "scripts/desktop/cleangate-shutdown.desktop",
         *sorted((root / "src/ui").rglob("*.py")),
         *sorted((root / "src/ui").rglob("*.css")),
     ]

@@ -98,7 +98,7 @@ Ubuntu 内のローカル作業ディレクトリ（キオスク専用機モー�
    # 主なオプション: [Drive] / -WithBenchmarks / -OutDir <path> / -Force / -NoWait / -Help
    .\cleangate-bundle.bat
    ```
-   標準ホワイトリスト（**67 項目**／`-WithBenchmarks` 指定時 **72 項目**）をアーカイブ化し、USB の `UPDATE/` フォルダへ以下の 4 ファイルが出力される：
+   標準ホワイトリスト（**71 項目**／`-WithBenchmarks` 指定時 **76 項目**）をアーカイブ化し、USB の `UPDATE/` フォルダへ以下の 4 ファイルが出力される：
    - `cleangate-release.tar.gz`（ホワイトリスト配布本体）
    - `cleangate-release.tar.gz.sha256`（改ざん・破損検知用 SHA-256）
    - `cleangate-install.sh`（初回導入・初回移行時に USB から直接実行するための最新インストーラ）
@@ -137,7 +137,7 @@ Ubuntu 内のローカル作業ディレクトリ（キオスク専用機モー�
      # キオスク旧環境（cleangate-usb 未導入時）
      sudo bash /run/cleangate-usb/<USB名>/UPDATE/cleangate-install.sh
      ```
-   * 実行内容：SHA-256 自動検証 ➔ アーカイブ展開・**新版 `cleangate-install.sh` 検知時の 1 回限り自己再実行（v1.35：`bash -n` 検証後に新版プロセスへ切替、新版で追加された配備処理を初回更新から適用）** ➔ `.venv/`・`DATA/`・既存 `config/local_dictionary.json`・既存 `config/plan_policy.json`・既存 `config/.custom_dict_categories` を保護しつつ `src/`・`scripts/`・`tests/`・`assets/` をクリーン同期 ➔ `RELEASE_INFO.txt` のローカル控え配置（オフライン時刻防衛下限用）➔ 権限・改行コード整備 ➔ Streamlit 停止およびキオスク時 12 項目自動同期（`cleangate-privd.py` 同期＆再起動、`cleangate-set-time` / `cleangate-usbguard` / `cleangate-airgap` 既存同期、`cleangate-usb`・`cleangate-ime-test` 常時配備、旧 `cleangate-sysusb` state 自動移行＆残骸削除、Chrome ポリシー・キオスクセッション＆専用 dconf・auditd ルール・USB 自動マウント同期）／通常デスクトップ時は Dock 同期 ➔ `.venv` 必須 Python パッケージ（`cryptography` 等）チェック ➔ `pytest` 実行（キオスク時は一時 `CLEANGATE_DATA_DIR` で隔離実行後に `cleangate-app.service` 再起動）➔ 通常デスクトップ時はシステム側設定 3 種（タッチパッド恒久対策／時刻校正ヘルパー／Firefox ポリシー）の差分検知・対話案内、キオスク時は保守完了案内（`cleangate-usb umount`・`cleangate-exit-maintenance`）を表示。
+   * 実行内容：SHA-256 自動検証 ➔ アーカイブ展開・**新版 `cleangate-install.sh` 検知時の 1 回限り自己再実行（v1.35：`bash -n` 検証後に新版プロセスへ切替、新版で追加された配備処理を初回更新から適用）** ➔ `.venv/`・`DATA/`・既存 `config/local_dictionary.json`・既存 `config/plan_policy.json`・既存 `config/.custom_dict_categories` を保護しつつ `src/`・`scripts/`・`tests/`・`assets/` をクリーン同期 ➔ `RELEASE_INFO.txt` のローカル控え配置（オフライン時刻防衛下限用）➔ 権限・改行コード整備 ➔ Streamlit 停止およびキオスク時 12 項目自動同期（`cleangate-privd.py` 同期＆再起動、`cleangate-set-time` / `cleangate-usbguard` / `cleangate-airgap` 既存同期、`cleangate-usb`・`cleangate-ime-test` 常時配備、旧 `cleangate-sysusb` state 自動移行＆残骸削除、Chrome ポリシー・キオスクセッション＆専用 dconf・auditd ルール・USB 自動マウント同期）➔ `.venv` 必須 Python パッケージ（`cryptography` 等）チェック ➔ `pytest` 実行（キオスク時は一時 `CLEANGATE_DATA_DIR` で隔離実行後に `cleangate-app.service` 再起動）➔ 非キオスク時はシステム側設定 2 種（タッチパッド恒久対策／時刻校正ヘルパー）の差分検知・対話案内、キオスク時は保守完了案内（`cleangate-usb umount`・`cleangate-exit-maintenance`）を表示。
 
 ### 手法 B：コードフォルダの直接コピー（簡易・緊急時）
 

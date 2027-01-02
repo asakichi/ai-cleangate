@@ -253,15 +253,6 @@ _hash_clock_helper() {
 }
 BEFORE_CLK_HASH="$(_hash_clock_helper)"
 
-# Firefox ポリシー設定スクリプトの更新有無を判定するため反映前のハッシュを記録
-_hash_firefox_policy() {
-  local f1="$APP_DIR/scripts/setup-firefox-policy.sh"
-  {
-    [ -f "$f1" ] && sha256sum "$f1" || echo "none_ff1"
-  } 2>/dev/null
-}
-BEFORE_FF_HASH="$(_hash_firefox_policy)"
-
 echo "[3/5] 最新コードを $APP_DIR へクリーン反映しています（.venv・DATA・既存辞書・保持ポリシー設定は保持）..."
 mkdir -p "$APP_DIR" "$APP_DIR/config" "$APP_DIR/.streamlit"
 
@@ -369,19 +360,6 @@ if [ "$KIOSK_MODE" -eq 0 ]; then
   if [ "$BEFORE_CLK_HASH" != "$AFTER_CLK_HASH" ] || [ ! -x /usr/local/sbin/cleangate-set-time ] || ! sudo -n -l /usr/local/sbin/cleangate-set-time >/dev/null 2>&1; then
     CLOCK_HELPER_UPDATED=1
   fi
-fi
-
-AFTER_FF_HASH="$(_hash_firefox_policy)"
-FIREFOX_POLICY_UPDATED=0
-if [ "$KIOSK_MODE" -eq 0 ]; then
-  if [ "$BEFORE_FF_HASH" != "$AFTER_FF_HASH" ] || [ ! -f /etc/firefox/policies/policies.json ]; then
-    FIREFOX_POLICY_UPDATED=1
-  fi
-fi
-
-# デスクトップアイコン・ランチャーが設置済みなら最新へ同期（通常デスクトップ構成のみ）
-if [ "$KIOSK_MODE" -eq 0 ] && [ -d "$HOME/.local/share/applications" ] && [ -f "$APP_DIR/scripts/install-desktop-shortcuts.sh" ]; then
-  bash "$APP_DIR/scripts/install-desktop-shortcuts.sh" >/dev/null 2>&1 || true
 fi
 
 echo "[4/5] 起動中の AI CleanGate (Streamlit) を安全に停止しています..."
@@ -562,21 +540,6 @@ if [ "$CLOCK_HELPER_UPDATED" -eq 1 ]; then
     fi
   fi
 fi
-if [ "$FIREFOX_POLICY_UPDATED" -eq 1 ]; then
-  echo ""
-  echo "========================================================================"
-  echo "[重要] Firefox ポリシー設定（パスワード自動生成・保存・履歴のロック無効化）"
-  echo "       が更新（または未適用）されています。"
-  echo "       システム側へ反映するため、以下を実行してください："
-  echo "         sudo bash ~/ai-cleangate/scripts/setup-firefox-policy.sh"
-  echo "========================================================================"
-  if [ -t 0 ]; then
-    read -r -p "今すぐ sudo bash ~/ai-cleangate/scripts/setup-firefox-policy.sh を実行しますか？ [y/N]: " ans_ff
-    if [[ "$ans_ff" =~ ^[yY]$ ]]; then
-      sudo bash "$APP_DIR/scripts/setup-firefox-policy.sh"
-    fi
-  fi
-fi
 
 echo ""
 if [ "$KIOSK_MODE" -eq 1 ]; then
@@ -584,9 +547,7 @@ if [ "$KIOSK_MODE" -eq 1 ]; then
   echo "       cd ~ && sudo cleangate-usb umount"
   echo "       sudo cleangate-exit-maintenance && sudo reboot"
 else
-  echo "[参考] 起動鍵 USB・自動ログイン設定は端末管理者が手動で管理します："
-  echo "       sudo bash ~/ai-cleangate/scripts/cleangate-bootkey.sh status"
-  echo "       sudo bash ~/ai-cleangate/scripts/setup-kiosk-autologin.sh status \"\$USER\""
-  echo ""
-  echo "サイドバーの「AI CleanGate」アイコンをクリックして起動してください。"
+  echo "[参考] 起動鍵 USB 管理およびキオスク専用機セットアップは端末管理者が手動で実行します："
+  echo "       sudo bash $APP_DIR/scripts/cleangate-bootkey.sh status"
+  echo "       sudo bash $APP_DIR/scripts/kiosk/setup-kiosk-all.sh preflight"
 fi

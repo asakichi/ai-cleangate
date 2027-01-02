@@ -916,133 +916,102 @@ def test_cleangate_usb_snapshot_and_reblock_safety(tmp_path: Path) -> None:
     assert p_bef.stdout.splitlines() == ["1", '["sdb1"]']
 
 
-def test_kiosk_ime_test_script_renders_valid_bash_modes() -> None:
-    """test-kiosk-ime.sh の安全性不変条件と全8モード(p1〜p8)構文正常生成を検証する."""
+def test_kiosk_ime_diag_script_is_read_only_and_safe(tmp_path: Path) -> None:
+    """test-kiosk-ime.sh が自己完結・読み取り専用 diag 専用であり設定書換・ロック解除機能を持たないこと."""
     ime_sh = KIOSK_DIR / "test-kiosk-ime.sh"
     assert ime_sh.is_file()
     ime_text = ime_sh.read_text(encoding="utf-8")
     inst_text = (PROJECT_ROOT / "cleangate-install.sh").read_text(encoding="utf-8")
     assert "/usr/local/sbin/cleangate-ime-test" in inst_text
 
-    # セキュリティ・IBus アドレス解決・SIGPIPE 対策・p5〜p8 定義の不変条件（bash 不在環境でも常時検証）
+    # 単体配置 (/usr/local/sbin/cleangate-ime-test) のため lib-kiosk.sh に依存しない自己完結構成であること
+    assert "lib-kiosk.sh" not in ime_text
+
+    # 読み取り専用 diag のセキュリティ・ログ収集不変条件
     assert "/tmp/cleangate-ime-diag.txt" not in ime_text
     assert 'REPORT_DIR="/var/lib/cleangate/reports"' in ime_text
     assert 'install -o root -g root -m 0600 "$TMP_DIAG" "$DIAG_OUT"' in ime_text
     assert "O_NOFOLLOW" in ime_text
     assert "stat.S_ISREG" in ime_text
     assert 'sudo -H -u "$KIOSK_USER" python3' in ime_text
-    assert "unix:*|tcp:*)" in ime_text
-    assert "IBUS_DAEMON_PID=" in ime_text
-    assert 'chrome_env+=(IBUS_ADDRESS="$IBUS_ADDR")' in ime_text
-    assert "grep -m 10 -E" in ime_text
     assert "-u gdm -u gdm3" in ime_text
     assert "journalctl -b -1" in ime_text
     for expected_token in (
-        'mode_label="p5:x11-xrefresh-sync"',
-        'mode_label="p6:x11-xim-sync"',
-        'mode_label="p7:x11-xim-only"',
-        'mode_label="p8:wayland-gtk3-v3"',
-        'IBUS_ENABLE_SYNC_MODE="1"',
-        'GTK_IM_MODULE="xim"',
-        "--wayland-text-input-version=3",
-        "s1|shell-base-mode)",
-        "s2|shell-unlock-is)",
-        "s3|shell-dual-sources)",
-        "s4|shell-no-kiosk-flag)",
-        "s5|shell-hardened-unlock)",
         "KIOSK_IME_REPORT",
         "DCONF_PROFILE=cleangate-kiosk",
-        "-u DCONF_PROFILE",
-        "backup_originals_once",
-        "BACKUP_MODE_FILE",
-        "BACKUP_DCONF_CONF",
-        "BACKUP_DCONF_LOCKS",
-        'sync_kiosk_user_input_sources "[(\'ibus\', \'mozc-jp\'), (\'xkb\', \'jp\')]"',
         "sed -n '1,12p'",
         "sed -n '1,5p'",
         'if [ "$(basename -- "$USB_DIR")" = "CG_BOOTKEY" ]; then',
     ):
         assert expected_token in ime_text, f"Missing token in test-kiosk-ime.sh: {expected_token}"
 
+    # 撤去済み切替・ロック解除・原本退避復元コードが一切残存していないこと
+    for forbidden_token in (
+        "s1|shell-base-mode)",
+        "s2|shell-unlock-is)",
+        "s3|shell-dual-sources)",
+        "s4|shell-no-kiosk-flag)",
+        "s5|shell-hardened-unlock)",
+        "p1|x11-ibus-addr)",
+        "p8|wayland-gtk3-v3)",
+        "render_session_script",
+        "render_shell_test_session_script",
+        "backup_originals_once",
+        "cmd_apply_shell",
+        "cmd_apply(",
+        "cmd_restore(",
+        "sync_kiosk_user_input_sources",
+        "dconf update",
+        "KIOSK_DCONF_CONF",
+        "KIOSK_DCONF_LOCKS",
+    ):
+        assert forbidden_token not in ime_text, f"Removed switch-mode token still present: {forbidden_token}"
+
+    # 埋め込み Python (read_kiosk_runtime_log_safe) の AST 検証および通常ファイル／未存在ファイル実動作検証
+    py_reader = _extract_python_heredoc(ime_text, "read_kiosk_runtime_log_safe")
+    ast.parse(py_reader, filename="test-kiosk-ime.sh#read_kiosk_runtime_log_safe")
+    sample_log = tmp_path / "cleangate-ime-runtime.log"
+    sample_log.write_text("mode=standard\nibus_engine=mozc-jp\n", encoding="utf-8")
+    p_ok = subprocess.run(
+        [sys.executable, "-c", py_reader, str(sample_log)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert "mode=standard" in p_ok.stdout
+    assert "ibus_engine=mozc-jp" in p_ok.stdout
+    p_missing = subprocess.run(
+        [sys.executable, "-c", py_reader, str(tmp_path / "missing.log")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert "未記録" in p_missing.stdout
+
     bash_exe = _find_usable_bash()
     if not bash_exe:
         return
 
-    expected_markers = {
-        "p1": ('IME_TEST_MODE="p1:x11-ibus-addr"', "--ozone-platform=x11", "--gtk-version=3", 'chrome_env+=(IBUS_ADDRESS="$IBUS_ADDR")'),
-        "p2": ('IME_TEST_MODE="p2:wayland-gtk3-ibus"', "--ozone-platform=wayland", "--enable-wayland-ime", 'GTK_IM_MODULE="ibus"'),
-        "p3": ('IME_TEST_MODE="p3:wayland-gtk3-noflag"', "--ozone-platform=wayland", "--gtk-version=3", 'GTK_IM_MODULE="ibus"'),
-        "p4": ('IME_TEST_MODE="p4:x11-gtk3-xim"', "xrefresh", "/usr/libexec/ibus-x11", "--ozone-platform=x11"),
-        "p5": ('IME_TEST_MODE="p5:x11-xrefresh-sync"', "xrefresh", 'IBUS_ENABLE_SYNC_MODE="1"', 'GTK_IM_MODULE="ibus"', "--ozone-platform=x11"),
-        "p6": ('IME_TEST_MODE="p6:x11-xim-sync"', "xrefresh", "/usr/libexec/ibus-x11", 'IBUS_ENABLE_SYNC_MODE="1"', 'XMODIFIERS="@im=ibus"'),
-        "p7": ('IME_TEST_MODE="p7:x11-xim-only"', "xrefresh", "/usr/libexec/ibus-x11", 'GTK_IM_MODULE="xim"', 'IBUS_ENABLE_SYNC_MODE="1"'),
-        "p8": ('IME_TEST_MODE="p8:wayland-gtk3-v3"', "--ozone-platform=wayland", "--gtk-version=3", "--enable-wayland-ime", "--wayland-text-input-version=3", 'IBUS_ENABLE_SYNC_MODE="1"'),
-    }
-    for mode, markers in expected_markers.items():
-        proc = subprocess.run(
-            [bash_exe, str(ime_sh), "render", mode],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-        )
-        assert proc.returncode == 0, f"render {mode} failed: {proc.stderr}"
-        rendered = proc.stdout
-        assert rendered.startswith("#!/usr/bin/env bash\n")
-        for marker in markers:
-            assert marker in rendered, f"Missing {marker!r} in mode {mode}"
-        if mode == "p3":
-            assert "--enable-wayland-ime" not in rendered
-        if mode == "p5":
-            assert "/usr/libexec/ibus-x11" not in rendered
-            assert 'XMODIFIERS="@im=ibus"' not in rendered
-        if mode == "p8":
-            assert 'GTK_IM_MODULE=' not in rendered
-        # 全モードで gnome-kiosk 本体の ibus-daemon 強制置換・空 IBUS_ADDRESS 無条件注入を行わないこと
-        code_lines = [ln for ln in rendered.splitlines() if not ln.lstrip().startswith("#")]
-        assert not any("ibus-daemon" in ln for ln in code_lines)
-        assert not any("--kill-daemon" in ln for ln in code_lines)
-        assert not any('IBUS_ADDRESS="$IBUS_ADDR" \\' in ln for ln in code_lines)
-        chk = subprocess.run(
-            [bash_exe, "-n"],
-            input=rendered,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-        )
-        assert chk.returncode == 0, f"bash -n failed for rendered mode {mode}: {chk.stderr}"
+    help_proc = subprocess.run(
+        [bash_exe, str(ime_sh), "--help"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+    )
+    assert help_proc.returncode == 0
+    assert "diag" in help_proc.stdout
 
-    shell_markers = {
-        "s1": ('IME_TEST_MODE="s1"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\')]"', 'CHROME_WIN_FLAG="--kiosk"'),
-        "s2": ('IME_TEST_MODE="s2"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\')]"', 'CHROME_WIN_FLAG="--kiosk"'),
-        "s3": ('IME_TEST_MODE="s3"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\'), (\'xkb\', \'jp\')]"', 'CHROME_WIN_FLAG="--kiosk"'),
-        "s4": ('IME_TEST_MODE="s4"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\')]"', 'CHROME_WIN_FLAG="--start-fullscreen"'),
-        "s5": ('IME_TEST_MODE="s5"', 'TARGET_SOURCES="[(\'ibus\', \'mozc-jp\'), (\'xkb\', \'jp\')]"', 'CHROME_WIN_FLAG="--kiosk"'),
-    }
-    for smode, smarkers in shell_markers.items():
-        proc_s = subprocess.run(
-            [bash_exe, str(ime_sh), "render", smode],
+    for removed_subcmd in ("s1", "s5", "p5", "restore", "render"):
+        proc = subprocess.run(
+            [bash_exe, str(ime_sh), removed_subcmd],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=15,
         )
-        assert proc_s.returncode == 0, f"render {smode} failed: {proc_s.stderr}"
-        rendered_s = proc_s.stdout
-        assert rendered_s.startswith("#!/usr/bin/env bash\n")
-        for sm in smarkers:
-            assert sm in rendered_s, f"Missing {sm!r} in mode {smode}"
-        chk_s = subprocess.run(
-            [bash_exe, "-n"],
-            input=rendered_s,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-        )
-        assert chk_s.returncode == 0, f"bash -n failed for rendered mode {smode}: {chk_s.stderr}"
+        assert proc.returncode != 0, f"Removed subcommand unexpectedly succeeded: {removed_subcmd}"

@@ -13,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 
 import pytest
@@ -101,10 +100,7 @@ def test_install_required_packages_assets_and_ui_modules() -> None:
         "scripts/cleangate-airgap.sh",
         "scripts/cleangate-set-time.sh",
         "scripts/setup-clock-helper.sh",
-        "scripts/setup-firefox-policy.sh",
-        "scripts/launch-cleangate-ui.sh",
-        "scripts/cleangate-power-menu.sh",
-        "scripts/install-desktop-shortcuts.sh",
+        "scripts/kiosk/setup-chrome-policy.sh",
     )
     for rel in required_files:
         p = PROJECT_ROOT / rel
@@ -129,42 +125,34 @@ def test_install_required_packages_assets_and_ui_modules() -> None:
         mod_path = ".".join(rel_parts[:-1]) if rel_parts[-1] == "__init__" else ".".join(rel_parts)
         assert importlib.import_module(mod_path) is not None
 
-    # 6. 開発リポジトリ時は cleangate-bundle.ps1 に本受入テスト・Firefox ポリシー設定が含まれること
+    # 6. 開発リポジトリ時は cleangate-bundle.ps1 に本受入テスト・Chrome ポリシー設定が含まれ、
+    #    撤去済み旧デスクトップ／Firefox レガシー 7 ファイルが含まれないこと
+    legacy_removed = (
+        "scripts/setup-firefox-policy.sh",
+        "scripts/launch-cleangate-ui.sh",
+        "scripts/cleangate-power-menu.sh",
+        "scripts/install-desktop-shortcuts.sh",
+        "scripts/desktop/cleangate-ui.desktop",
+        "scripts/desktop/cleangate-shutdown.desktop",
+        "scripts/setup-kiosk-autologin.sh",
+    )
+    for legacy_rel in legacy_removed:
+        assert not (PROJECT_ROOT / legacy_rel).exists(), f"撤去済みレガシーファイルが残存: {legacy_rel}"
+
     bundle_path = PROJECT_ROOT / "scripts" / "cleangate-bundle.ps1"
     if bundle_path.is_file() or (PROJECT_ROOT / ".git").exists():
         bundle_text = bundle_path.read_text(encoding="utf-8")
         assert '"tests/test_install_acceptance.py"' in bundle_text
         assert '"tests/test_ui_app_smoke.py"' in bundle_text
-        assert '"scripts/setup-firefox-policy.sh"' in bundle_text
+        assert '"scripts/kiosk/setup-chrome-policy.sh"' in bundle_text
         assert '"assets/brand/cleangate-mark.svg"' in bundle_text
         assert '"assets/brand/cleangate-app-icon-green.svg"' in bundle_text
         assert '"assets/brand/cleangate-app-icon-green-128.png"' in bundle_text
         assert '"assets/brand/cleangate-app-icon-green-256.png"' in bundle_text
+        for legacy_rel in legacy_removed:
+            assert f'"{legacy_rel}"' not in bundle_text, f"撤去済みレガシーがホワイトリストに残存: {legacy_rel}"
 
-    # 7. Firefox ポリシー設定スクリプトの JSON 妥当性・ロック無効化設定・改行コード確認
-    ff_script_path = PROJECT_ROOT / "scripts" / "setup-firefox-policy.sh"
-    ff_raw = ff_script_path.read_bytes()
-    assert not ff_raw.startswith(b"\xef\xbb\xbf")
-    assert b"\r\n" not in ff_raw
-    ff_text = ff_raw.decode("utf-8")
-    m_policy = re.search(r"cat > \"\$TMP_POLICY\" << 'EOF'\n(.*?)\nEOF", ff_text, flags=re.S)
-    assert m_policy is not None, "setup-firefox-policy.sh 内にポリシー JSON ブロックがありません。"
-    policy_doc = json.loads(m_policy.group(1))
-    policies = policy_doc["policies"]
-    assert policies["PasswordManagerEnabled"] is False
-    assert policies["OfferToSaveLogins"] is False
-    assert policies["DisableFormHistory"] is True
-    prefs = policies["Preferences"]
-    for pref_key in (
-        "signon.generation.enabled",
-        "signon.rememberSignons",
-        "signon.autofillForms",
-        "browser.formfill.enable",
-    ):
-        assert prefs[pref_key]["Value"] is False
-        assert prefs[pref_key]["Status"] == "locked"
-
-    # 8. UI 全パスワード入力欄（st.text_input(..., type="password")）に autocomplete="off" が明示されていること
+    # 7. UI 全パスワード入力欄（st.text_input(..., type="password")）に autocomplete="off" が明示されていること
     pw_inputs_checked = 0
     reauth_helper_calls = 0
     for py_file in ui_py_files:

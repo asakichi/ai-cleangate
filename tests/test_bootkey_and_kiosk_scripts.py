@@ -1,4 +1,4 @@
-"""起動鍵 USB（LUKS 自動復号・フォールバック・UDISKS_IGNORE=1）および自動ログイン・自動起動スクリプト検証テスト."""
+"""起動鍵 USB（LUKS 自動復号・フォールバック・UDISKS_IGNORE=1）およびインストーラスクリプト検証テスト."""
 
 from __future__ import annotations
 
@@ -14,16 +14,13 @@ from tests._script_test_helpers import (
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BOOTKEY_SH = PROJECT_ROOT / "scripts" / "cleangate-bootkey.sh"
-KIOSK_SH = PROJECT_ROOT / "scripts" / "setup-kiosk-autologin.sh"
-LAUNCH_SH = PROJECT_ROOT / "scripts" / "launch-cleangate-ui.sh"
-POWER_SH = PROJECT_ROOT / "scripts" / "cleangate-power-menu.sh"
 INSTALL_SH = PROJECT_ROOT / "cleangate-install.sh"
 BUNDLE_PS1 = PROJECT_ROOT / "scripts" / "cleangate-bundle.ps1"
 
 
 def test_bootkey_and_kiosk_scripts_encoding_lf_and_bash_syntax() -> None:
     """対象シェルスクリプトがすべて UTF-8(BOMなし)・LF 改行であり、bash -n 構文検証を通過すること."""
-    targets = [BOOTKEY_SH, KIOSK_SH, LAUNCH_SH, POWER_SH, INSTALL_SH]
+    targets = [BOOTKEY_SH, INSTALL_SH]
     for path in targets:
         assert path.is_file(), f"Missing script: {path}"
         raw = path.read_bytes()
@@ -32,16 +29,11 @@ def test_bootkey_and_kiosk_scripts_encoding_lf_and_bash_syntax() -> None:
         text = raw.decode("utf-8")
         assert text.startswith("#!/usr/bin/env bash\n")
 
-    # ユーザー向け電源メニューに禁止用語が混入していないこと
-    power_text = POWER_SH.read_text(encoding="utf-8")
-    assert "エアギャップ" not in power_text
-    assert "起動鍵 USB" in power_text
-
-    # 配布ホワイトリストへの同梱（開発リポジトリのみ検証）
+    # 配布ホワイトリストへの同梱（および撤去済み旧自動ログインスクリプト除外を開発リポジトリで検証）
     if BUNDLE_PS1.is_file():
         bundle_text = BUNDLE_PS1.read_text(encoding="utf-8-sig")
         assert '"scripts/cleangate-bootkey.sh"' in bundle_text
-        assert '"scripts/setup-kiosk-autologin.sh"' in bundle_text
+        assert '"scripts/setup-kiosk-autologin.sh"' not in bundle_text
         assert '"tests/test_bootkey_and_kiosk_scripts.py"' in bundle_text
 
     bash_exe = _find_usable_bash()
@@ -319,31 +311,3 @@ Tokens:
     )
     assert p_meta.stdout.strip() == "KIOXIA\tTransMemory\tKIOX1234"
 
-
-def test_kiosk_autologin_gdm_conf_and_autostart_invariants(tmp_path: Path) -> None:
-    """setup-kiosk-autologin.sh の GDM3 custom.conf 更新・解除および autostart/dconf 設定を検証."""
-    text = KIOSK_SH.read_text(encoding="utf-8")
-    assert "X-GNOME-Autostart-Delay=3" in text
-    assert "--autostart" in text
-    assert "lock-enabled=false" in text
-    assert "ubuntu-lock-on-suspend=false" in text
-    assert "--keep-os-lock" in text
-
-    gdm_code = _extract_python_heredoc(text, "update_gdm_conf")
-    gdm_file = tmp_path / "custom.conf"
-    gdm_file.write_text(
-        "[daemon]\n#AutomaticLoginEnable = true\n#AutomaticLogin = user1\nWaylandEnable=true\n\n[security]\n",
-        encoding="utf-8",
-    )
-
-    subprocess.run([sys.executable, "-c", gdm_code, str(gdm_file), "enable", "cleangate"], check=True)
-    enabled_txt = gdm_file.read_text(encoding="utf-8")
-    assert "AutomaticLoginEnable=true\n" in enabled_txt
-    assert "AutomaticLogin=cleangate\n" in enabled_txt
-    assert "WaylandEnable=true\n" in enabled_txt
-    assert "[security]\n" in enabled_txt
-
-    subprocess.run([sys.executable, "-c", gdm_code, str(gdm_file), "disable", "cleangate"], check=True)
-    disabled_txt = gdm_file.read_text(encoding="utf-8")
-    assert "AutomaticLoginEnable=false\n" in disabled_txt
-    assert "AutomaticLogin=cleangate" not in disabled_txt
