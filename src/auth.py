@@ -836,6 +836,26 @@ class AuthStore:
         return self.get_settings()
 
 
+def assert_active_permission(
+    operator_id: str,
+    operator_role: str,
+    permission: str,
+    *,
+    auth_store: AuthStore | None = None,
+    role_error_message: str = "この操作は管理者のみ実行できます。",
+    active_error_message: str = "この操作は有効な管理者アカウントのみ実行できます。",
+) -> AuthUser | None:
+    """操作者のロール権限および（auth_store 指定時は）DB 上の有効状態・実ロールを二重検証する."""
+    if not has_permission(operator_role, permission):
+        raise PermissionError(role_error_message)
+    if auth_store is None:
+        return None
+    user = auth_store.get_user(operator_id)
+    if user is None or not user.is_active or not has_permission(user.role, permission):
+        raise PermissionError(active_error_message)
+    return user
+
+
 def verify_admin_reauth(
     auth_store: AuthStore,
     logger: Any,

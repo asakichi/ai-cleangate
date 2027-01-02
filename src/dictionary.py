@@ -15,6 +15,7 @@ from typing import Any, Iterable, Sequence
 
 from src.common import (
     JST,
+    RECHECK_HONORIFIC_TERM_PATTERN,
     compute_bytes_sha256 as _sha256_bytes,
     connect_sqlite,
     now_jst_iso as _now_jst_iso,
@@ -58,10 +59,7 @@ RESERVED_ENTITY_KEYS: frozenset[str] = frozenset(
 )
 CUSTOM_CATEGORY_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,23}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
-# 敬称チェック（src/rechecker.py の REMAINING_HONORIFIC_NAME）と同一の語句パターン（SSOT）
-RECHECK_HONORIFIC_TERM_PATTERN = (
-    r"[一-龥々]{1,5}(?:[ \u3000][一-龥々]{1,4})?[ \u3000]?(?:様|さん|氏|くん|ちゃん)"
-)
+# 敬称チェック（src/common.py SSOT を再エクスポート）
 RECHECK_HONORIFIC_TERM_RE = re.compile(RECHECK_HONORIFIC_TERM_PATTERN)
 RECHECK_EXCLUSION_MIN_LEN = 2
 RECHECK_EXCLUSION_MAX_LEN = 30

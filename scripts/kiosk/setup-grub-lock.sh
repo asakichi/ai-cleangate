@@ -15,6 +15,10 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/kiosk/lib-kiosk.sh
+source "$SCRIPT_DIR/lib-kiosk.sh"
+
 BACKUP_DIR="/etc/cleangate/backups"
 GRUB_40="/etc/grub.d/40_custom"
 GRUB_10="/etc/grub.d/10_linux"
@@ -42,13 +46,6 @@ AI CleanGate GRUB2 ブートローダ保護スクリプト (setup-grub-lock.sh)
   sudo bash scripts/kiosk/setup-grub-lock.sh status
       GRUB2 パスワード保護・--unrestricted・保守非常口の状態を表示する。
 EOF
-}
-
-require_root() {
-  if [ "$(id -u)" -ne 0 ]; then
-    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
-    exit 1
-  fi
 }
 
 patch_10_linux_unrestricted() {
@@ -192,7 +189,7 @@ PYEOF
 
 write_maintenance_grub_entry() {
   local tmp_41
-  tmp_41="$(mktemp)"
+  kiosk_mktemp tmp_41
   # update-grub 実行のたびに最新カーネル・/etc/default/grub の GRUB_CMDLINE_LINUX・実パーティション情報を動的解決する
   cat > "$tmp_41" <<EOF
 #!/usr/bin/env bash
@@ -339,10 +336,7 @@ obtain_pbkdf2_hash() {
 
 cmd_enable() {
   require_root
-  if ! [[ "$SUPERUSER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
-    echo "[ERROR] --superuser の形式が不正です: $SUPERUSER" >&2
-    exit 1
-  fi
+  validate_username "$SUPERUSER" "--superuser"
   for f in "$GRUB_40" "$GRUB_10"; do
     if [ ! -f "$f" ]; then
       echo "[ERROR] GRUB 設定ファイルが見つかりません: $f" >&2
@@ -359,7 +353,7 @@ cmd_enable() {
 
   echo "[1/4] $GRUB_40 へ PBKDF2 認証設定を追記しています（0700 保護）..."
   local tmp_40
-  tmp_40="$(mktemp)"
+  kiosk_mktemp tmp_40
   python3 - "$GRUB_40" "$tmp_40" "$MARKER_BEGIN" "$MARKER_END" "$SUPERUSER" "$pbkdf2_hash" <<'PYEOF'
 from pathlib import Path
 import sys
@@ -445,8 +439,8 @@ shift || true
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --superuser) SUPERUSER="${2:-}"; shift 2 ;;
-    --hash-file) HASH_FILE="${2:-}"; shift 2 ;;
+    --superuser) require_opt_arg "$1" "$#"; SUPERUSER="$2"; shift 2 ;;
+    --hash-file) require_opt_arg "$1" "$#"; HASH_FILE="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[ERROR] 不明なオプション: $1" >&2; usage; exit 1 ;;
   esac

@@ -26,12 +26,12 @@ from src.bcp_backup import (
 )
 from src.clock_guard import ClockGuard
 from src.config import DataPaths
+import src.crypto_archive as crypto_archive_mod
 from src.crypto_archive import (
     ARCHIVE_FORMAT_VERSION,
     ARCHIVE_MAGIC,
     NONCE_BYTES,
     SALT_BYTES,
-    SCRYPT_N,
     SCRYPT_P,
     SCRYPT_R,
     CryptoArchiveError,
@@ -68,12 +68,13 @@ def _craft_malicious_archive(out_path: Path, passphrase: str, tar_builder) -> Pa
         tar_builder(tf)
     salt = secrets.token_bytes(SALT_BYTES)
     nonce = secrets.token_bytes(NONCE_BYTES)
-    key = _derive_key(passphrase, salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P)
+    scrypt_n = crypto_archive_mod.SCRYPT_N
+    key = _derive_key(passphrase, salt, n=scrypt_n, r=SCRYPT_R, p=SCRYPT_P)
     header = {
         "format_version": ARCHIVE_FORMAT_VERSION,
         "archive_type": "bcp_backup",
         "kdf": "scrypt",
-        "scrypt_n": SCRYPT_N,
+        "scrypt_n": scrypt_n,
         "scrypt_r": SCRYPT_R,
         "scrypt_p": SCRYPT_P,
         "salt_hex": salt.hex(),

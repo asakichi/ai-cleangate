@@ -14,6 +14,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/kiosk/lib-kiosk.sh
+source "$SCRIPT_DIR/lib-kiosk.sh"
 DEFAULT_SOURCE_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 APP_DEST="/opt/ai-cleangate"
 VAR_BASE="/var/lib/cleangate"
@@ -55,25 +57,6 @@ AI CleanGate 3 アカウント分離・配置移行スクリプト (setup-kiosk-
   --skip-venv-check     移行後の .venv import 検証をスキップ
   -h, --help            このヘルプを表示
 EOF
-}
-
-require_root() {
-  if [ "$(id -u)" -ne 0 ]; then
-    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
-    exit 1
-  fi
-}
-
-validate_username() {
-  local name="$1"
-  if ! [[ "$name" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
-    echo "[ERROR] ユーザー名の形式が不正です: $name" >&2
-    exit 1
-  fi
-  if [ "$name" = "root" ]; then
-    echo "[ERROR] root は指定できません。" >&2
-    exit 1
-  fi
 }
 
 rewrite_venv_paths() {
@@ -275,9 +258,9 @@ migrate_app_and_data() {
 
 cmd_init() {
   require_root
-  validate_username "$ADMIN_USER"
-  validate_username "$KIOSK_USER"
-  validate_username "$SVC_USER"
+  validate_username "$ADMIN_USER" "--admin-user" --no-root
+  validate_username "$KIOSK_USER" "--kiosk-user" --no-root
+  validate_username "$SVC_USER" "--svc-user" --no-root
 
   echo "=== AI CleanGate 3 アカウント分離・配置移行 (Stage 1) ==="
   ensure_admin_account
@@ -297,8 +280,8 @@ cmd_init() {
 
 cmd_revoke_kiosk_privs() {
   require_root
-  validate_username "$ADMIN_USER"
-  validate_username "$KIOSK_USER"
+  validate_username "$ADMIN_USER" "--admin-user" --no-root
+  validate_username "$KIOSK_USER" "--kiosk-user" --no-root
 
   echo "=== キオスク表示ユーザー ($KIOSK_USER) の特権グループ全剥奪 (Stage 2) ==="
 
@@ -398,10 +381,10 @@ shift || true
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --source-dir) SOURCE_DIR="${2:-}"; shift 2 ;;
-    --admin-user) ADMIN_USER="${2:-}"; shift 2 ;;
-    --kiosk-user) KIOSK_USER="${2:-}"; shift 2 ;;
-    --svc-user) SVC_USER="${2:-}"; shift 2 ;;
+    --source-dir) require_opt_arg "$1" "$#"; SOURCE_DIR="$2"; shift 2 ;;
+    --admin-user) require_opt_arg "$1" "$#"; ADMIN_USER="$2"; shift 2 ;;
+    --kiosk-user) require_opt_arg "$1" "$#"; KIOSK_USER="$2"; shift 2 ;;
+    --svc-user) require_opt_arg "$1" "$#"; SVC_USER="$2"; shift 2 ;;
     --yes) ASSUME_YES=1; shift ;;
     --skip-venv-check) SKIP_VENV_CHECK=1; shift ;;
     -h|--help) usage; exit 0 ;;

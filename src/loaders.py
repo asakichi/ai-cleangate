@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import csv
 import io
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.common import write_utf8_lf  # noqa: F401 - 公開 API として再エクスポート
+from src.common import (
+    decode_text_bytes,
+    normalize_newlines_lf,
+    write_utf8_lf,  # noqa: F401 - 公開 API として再エクスポート
+)
 
 
 class DocumentLoadError(Exception):
@@ -67,37 +72,17 @@ def _build_conversion_summary(
 
 
 def _read_text_with_info(path: Path) -> ExtractedDocument:
-    raw = path.read_bytes()
-    decoded: str | None = None
-    source_encoding = ""
-    encoding_converted = False
-
-    if raw.startswith(b"\xef\xbb\xbf"):
-        try:
-            decoded = raw.decode("utf-8-sig")
-            source_encoding = "UTF-8 (BOMあり)"
-            encoding_converted = True
-        except UnicodeDecodeError:
-            decoded = None
-
-    if decoded is None:
-        for enc, label, converted in (
-            ("utf-8", "UTF-8", False),
-            ("cp932", "Shift-JIS", True),
-        ):
-            try:
-                decoded = raw.decode(enc)
-                source_encoding = label
-                encoding_converted = converted
-                break
-            except UnicodeDecodeError:
-                continue
-
-    if decoded is None:
-        raise DocumentLoadError(f"文字コードを判別できませんでした: {path.name}")
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise DocumentLoadError(f"ファイルを読み取れませんでした: {path.name} ({exc})") from exc
+    try:
+        decoded, source_encoding, encoding_converted = decode_text_bytes(raw, source_name=path.name)
+    except ValueError as exc:
+        raise DocumentLoadError(str(exc)) from exc
 
     source_newline, newline_converted = _detect_newline_style(decoded)
-    normalized = decoded.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = normalize_newlines_lf(decoded)
     summary = _build_conversion_summary(
         source_encoding,
         source_newline,
@@ -117,7 +102,7 @@ def _read_text_with_info(path: Path) -> ExtractedDocument:
 def _build_binary_document(joined_text: str, source_encoding: str) -> ExtractedDocument:
     """バイナリ形式（DOCX / XLSX / PDF）から抽出したテキストを LF 正規化して返す."""
     nl, nl_conv = _detect_newline_style(joined_text)
-    normalized = joined_text.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = normalize_newlines_lf(joined_text)
     return ExtractedDocument(
         text=normalized,
         source_encoding=source_encoding,
@@ -128,32 +113,30 @@ def _build_binary_document(joined_text: str, source_encoding: str) -> ExtractedD
     )
 
 
-def extract_text_with_info(path: Path) -> ExtractedDocument:
-    """対象ファイルからテキストと文字コード・改行コード変換情報を抽出する."""
-    ext = path.suffix.lower()
-
-    if ext == ".txt":
-        return _read_text_with_info(path)
-
-    if ext == ".csv":
-        doc = _read_text_with_info(path)
+def _load_csv_document(path: Path) -> ExtractedDocument:
+    doc = _read_text_with_info(path)
+    try:
         reader = csv.reader(io.StringIO(doc.text))
         lines = ["\t".join(row) for row in reader]
-        return ExtractedDocument(
-            text="\n".join(lines),
-            source_encoding=doc.source_encoding,
-            source_newline=doc.source_newline,
-            encoding_converted=doc.encoding_converted,
-            newline_converted=doc.newline_converted,
-            conversion_summary=doc.conversion_summary,
-        )
+    except csv.Error as exc:
+        raise DocumentLoadError(f"CSV ファイルの解析に失敗しました: {path.name} ({exc})") from exc
+    return ExtractedDocument(
+        text="\n".join(lines),
+        source_encoding=doc.source_encoding,
+        source_newline=doc.source_newline,
+        encoding_converted=doc.encoding_converted,
+        newline_converted=doc.newline_converted,
+        conversion_summary=doc.conversion_summary,
+    )
 
-    if ext == ".docx":
-        try:
-            import docx  # type: ignore
-        except ImportError as exc:
-            raise DocumentLoadError("python-docx がインストールされていません。") from exc
 
+def _load_docx_document(path: Path) -> ExtractedDocument:
+    try:
+        import docx  # type: ignore
+    except ImportError as exc:
+        raise DocumentLoadError("python-docx がインストールされていません。") from exc
+
+    try:
         doc = docx.Document(str(path))
         parts: list[str] = [p.text for p in doc.paragraphs if p.text.strip()]
         for table in doc.tables:
@@ -161,17 +144,20 @@ def extract_text_with_info(path: Path) -> ExtractedDocument:
                 cells = [c.text.strip() for c in row.cells]
                 if any(cells):
                     parts.append("\t".join(cells))
-        joined = "\n".join(parts)
-        return _build_binary_document(joined, "バイナリ (DOCX)")
+    except Exception as exc:
+        raise DocumentLoadError(f"Word (.docx) ファイルが破損しているか読み取れません: {path.name}") from exc
+    return _build_binary_document("\n".join(parts), "バイナリ (DOCX)")
 
-    if ext == ".xlsx":
-        try:
-            import openpyxl  # type: ignore
-        except ImportError as exc:
-            raise DocumentLoadError("openpyxl がインストールされていません。") from exc
 
+def _load_xlsx_document(path: Path) -> ExtractedDocument:
+    try:
+        import openpyxl  # type: ignore
+    except ImportError as exc:
+        raise DocumentLoadError("openpyxl がインストールされていません。") from exc
+
+    try:
         wb = openpyxl.load_workbook(str(path), data_only=True, read_only=True)
-        parts = []
+        parts: list[str] = []
         try:
             for sheet in wb.worksheets:
                 parts.append(f"[Sheet: {sheet.title}]")
@@ -181,25 +167,47 @@ def extract_text_with_info(path: Path) -> ExtractedDocument:
                         parts.append("\t".join(vals))
         finally:
             wb.close()
-        joined = "\n".join(parts)
-        return _build_binary_document(joined, "バイナリ (XLSX)")
+    except Exception as exc:
+        raise DocumentLoadError(f"Excel (.xlsx) ファイルが破損しているか読み取れません: {path.name}") from exc
+    return _build_binary_document("\n".join(parts), "バイナリ (XLSX)")
 
-    if ext == ".pdf":
-        try:
-            from pypdf import PdfReader  # type: ignore
-        except ImportError as exc:
-            raise DocumentLoadError("pypdf がインストールされていません。") from exc
 
+def _load_pdf_document(path: Path) -> ExtractedDocument:
+    try:
+        from pypdf import PdfReader  # type: ignore
+    except ImportError as exc:
+        raise DocumentLoadError("pypdf がインストールされていません。") from exc
+
+    try:
         reader = PdfReader(str(path))
         pages = [(page.extract_text() or "").strip() for page in reader.pages]
-        joined = "\n\n".join(p for p in pages if p)
-        if not joined.strip():
-            raise DocumentLoadError(
-                f"テキストを抽出できませんでした（スキャン画像 PDF の可能性があります）: {path.name}"
-            )
-        return _build_binary_document(joined, "バイナリ (PDF)")
+    except Exception as exc:
+        raise DocumentLoadError(f"PDF ファイルが破損しているか読み取れません: {path.name}") from exc
 
-    raise DocumentLoadError(f"未対応のファイル形式です: {ext}")
+    joined = "\n\n".join(p for p in pages if p)
+    if not joined.strip():
+        raise DocumentLoadError(
+            f"テキストを抽出できませんでした（スキャン画像 PDF の可能性があります）: {path.name}"
+        )
+    return _build_binary_document(joined, "バイナリ (PDF)")
+
+
+_EXTENSION_LOADERS: dict[str, Callable[[Path], ExtractedDocument]] = {
+    ".txt": _read_text_with_info,
+    ".csv": _load_csv_document,
+    ".docx": _load_docx_document,
+    ".xlsx": _load_xlsx_document,
+    ".pdf": _load_pdf_document,
+}
+
+
+def extract_text_with_info(path: Path) -> ExtractedDocument:
+    """対象ファイルからテキストと文字コード・改行コード変換情報を抽出する."""
+    ext = path.suffix.lower()
+    loader = _EXTENSION_LOADERS.get(ext)
+    if loader is None:
+        raise DocumentLoadError(f"未対応のファイル形式です: {ext}")
+    return loader(path)
 
 
 def extract_text(path: Path) -> str:

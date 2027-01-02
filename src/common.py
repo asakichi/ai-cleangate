@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 
@@ -21,6 +22,13 @@ JST = timezone(timedelta(hours=9))
 
 # 日本語文書・Word・PDF で混入しやすいハイフン／ダッシュ類（〜・～ の波ダッシュは対象外）
 HYPHEN_CHAR_CLASS = r"[-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u30fc\uff0d]"
+HSPACE_CHAR_CLASS = r"[ \t\u3000]"
+ZERO_DIGIT_CLASS = r"[0０]"
+
+# 敬称チェック（rechecker.py / dictionary.py 共通 SSOT）
+RECHECK_HONORIFIC_TERM_PATTERN = (
+    r"[一-龥々]{1,5}(?:[ \u3000][一-龥々]{1,4})?[ \u3000]?(?:様|さん|氏|くん|ちゃん)"
+)
 
 # 日本の 47 都道府県名パターン（SSOT：.{2,3}県 による直前数字・空白の誤取り込みを防止）
 JP_PREFECTURE_PATTERN = (
@@ -114,6 +122,94 @@ def parse_iso(value: str | None) -> datetime | None:
     return dt.astimezone(JST)
 
 
+def parse_release_info_built_at_text(raw: str) -> datetime | None:
+    """RELEASE_INFO.txt の Built At 値（秒省略 JST 形式含む）を JST datetime へ変換する."""
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return None
+    normalized = cleaned
+    if normalized.endswith(" JST"):
+        normalized = normalized[:-4].strip() + "+09:00"
+    # "2026-12-25 14:17:14 +09:00" -> "2026-12-25 14:17:14+09:00"
+    normalized = re.sub(r"\s+([+-]\d{2}:?\d{2})$", r"\1", normalized)
+    # Python 3.10 互換: 秒省略 "YYYY-MM-DD HH:MM+09:00" へ ":00" を補完
+    normalized = re.sub(
+        r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2})([+-]\d{2}:?\d{2})$",
+        r"\1:00\2",
+        normalized,
+    )
+    try:
+        dt = datetime.fromisoformat(normalized)
+        return now_jst(dt)
+    except ValueError:
+        pass
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S%z",
+        "%Y-%m-%d %H:%M%z",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ):
+        try:
+            dt = datetime.strptime(normalized, fmt)
+            return now_jst(dt)
+        except ValueError:
+            continue
+    return None
+
+
+def normalize_newlines_lf(text: str) -> str:
+    """CRLF / CR をすべて LF へ正規化する（SSOT）."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def decode_text_bytes(raw: bytes, *, source_name: str = "") -> tuple[str, str, bool]:
+    """バイト列を UTF-8(BOM)/UTF-8/Shift-JIS(cp932) でデコードし (文字列, 文字コード名, 変換要否) を返す."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw.decode("utf-8-sig"), "UTF-8 (BOMあり)", True
+        except UnicodeDecodeError:
+            pass
+
+    for enc, label, converted in (
+        ("utf-8", "UTF-8", False),
+        ("cp932", "Shift-JIS", True),
+    ):
+        try:
+            return raw.decode(enc), label, converted
+        except UnicodeDecodeError:
+            continue
+
+    suffix = f": {source_name}" if source_name else ""
+    raise ValueError(f"文字コードを判別できませんでした{suffix}")
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """バイト列を同一ディレクトリ一時ファイル＋fsync＋os.replace で原子的に書き出す."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp_path = Path(f.name)
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
 def connect_sqlite(
     db_path: Path,
     *,
@@ -164,8 +260,7 @@ def compute_bytes_sha256(data: bytes) -> str:
 
 def compute_text_sha256(text: str) -> str:
     """改行を LF へ正規化した UTF-8 テキストの SHA-256 を算出する."""
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    return compute_bytes_sha256(normalized.encode("utf-8"))
+    return compute_bytes_sha256(normalize_newlines_lf(text).encode("utf-8"))
 
 
 def parse_sha256_sidecar_text(content: str, *, source_name: str = "") -> str:
@@ -182,32 +277,7 @@ def parse_sha256_sidecar_text(content: str, *, source_name: str = "") -> str:
 
 def write_utf8_lf(path: Path, text: str) -> None:
     """UTF-8（BOMなし）・改行コード LF でテキストファイルを原子的に書き出す."""
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="\n",
-            dir=target.parent,
-            prefix=f".{target.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as f:
-            tmp_path = Path(f.name)
-            f.write(normalized)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, target)
-    except BaseException:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-        raise
+    atomic_write_bytes(path, normalize_newlines_lf(text).encode("utf-8"))
 
 
 def unique_path(dest_dir: Path, stem: str, suffix: str) -> Path:
@@ -221,6 +291,25 @@ def unique_path(dest_dir: Path, stem: str, suffix: str) -> Path:
         candidate = base_dir / f"{stem}_{idx}{suffix}"
         if not candidate.exists():
             return candidate
+        idx += 1
+
+
+def unique_paired_paths(
+    dest_dir: Path,
+    stem: str,
+    suffix_a: str,
+    suffix_b: str,
+    *,
+    extra_suffixes: Sequence[str] = (),
+) -> tuple[Path, Path]:
+    """対になる 2 ファイル（＋付随サイドカー等）が常に同じ連番になるよう一括採番する."""
+    base_dir = Path(dest_dir)
+    all_suffixes = (suffix_a, suffix_b, *extra_suffixes)
+    idx = 1
+    while True:
+        cur_stem = stem if idx == 1 else f"{stem}_{idx}"
+        if not any((base_dir / f"{cur_stem}{suf}").exists() for suf in all_suffixes):
+            return base_dir / f"{cur_stem}{suffix_a}", base_dir / f"{cur_stem}{suffix_b}"
         idx += 1
 
 

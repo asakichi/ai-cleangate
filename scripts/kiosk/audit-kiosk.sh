@@ -10,6 +10,10 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/kiosk/lib-kiosk.sh
+source "$SCRIPT_DIR/lib-kiosk.sh"
+
 REPORT_DIR="/var/lib/cleangate/reports"
 USB_DIR=""
 WITH_LYNIS=0
@@ -36,17 +40,20 @@ EOF
 while [ $# -gt 0 ]; do
   case "$1" in
     --with-lynis) WITH_LYNIS=1; shift ;;
-    --usb-dir) USB_DIR="${2:-}"; shift 2 ;;
-    --report-dir) REPORT_DIR="${2:-}"; shift 2 ;;
+    --usb-dir) require_opt_arg "$1" "$#"; USB_DIR="$2"; shift 2 ;;
+    --report-dir) require_opt_arg "$1" "$#"; REPORT_DIR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[ERROR] 不明なオプション: $1" >&2; usage; exit 1 ;;
   esac
 done
 
+require_root
+
 TS="$(date +%Y%m%d_%H%M%S)"
-mkdir -p "$REPORT_DIR"
+install -d -o root -g root -m 0700 "$REPORT_DIR"
 REPORT_FILE="$REPORT_DIR/kiosk_audit_${TS}.md"
 LATEST_FILE="$REPORT_DIR/kiosk_audit_latest.md"
+umask 0077
 
 record_result() {
   local level="$1"
@@ -58,7 +65,12 @@ record_result() {
     WARN) WARN_COUNT=$((WARN_COUNT + 1)) ;;
     FAIL) FAIL_COUNT=$((FAIL_COUNT + 1)) ;;
   esac
-  printf '| **%s** | %s | %s | %s |\n' "$level" "$area" "$item" "$detail" >> "$REPORT_FILE"
+  local safe_area safe_item safe_detail
+  safe_area="${area//|/\\|}"
+  safe_item="${item//|/\\|}"
+  safe_detail="${detail//|/\\|}"
+  safe_detail="${safe_detail//$'\n'/ }"
+  printf '| **%s** | %s | %s | %s |\n' "$level" "$safe_area" "$safe_item" "$safe_detail" >> "$REPORT_FILE"
   printf '[%-4s] [%s] %s: %s\n' "$level" "$area" "$item" "$detail"
 }
 
@@ -77,7 +89,12 @@ EOF
 
 # --- 第 1 層: GRUB / ブート ---
 if [ -f /etc/grub.d/40_custom ] && grep -q 'password_pbkdf2' /etc/grub.d/40_custom 2>/dev/null; then
-  record_result PASS "L1:Boot" "GRUB2 PBKDF2 保護" "40_custom に password_pbkdf2 設定済 ($(stat -c '%a' /etc/grub.d/40_custom))"
+  custom40_mode="$(stat -c '%a' /etc/grub.d/40_custom)"
+  if [ "$custom40_mode" = "700" ] || [ "$custom40_mode" = "600" ]; then
+    record_result PASS "L1:Boot" "GRUB2 PBKDF2 保護" "40_custom に password_pbkdf2 設定済 (mode=${custom40_mode})"
+  else
+    record_result FAIL "L1:Boot" "GRUB2 PBKDF2 保護" "40_custom の権限が過剰です (mode=${custom40_mode} / 必須 700 または 600)"
+  fi
 else
   record_result FAIL "L1:Boot" "GRUB2 PBKDF2 保護" "/etc/grub.d/40_custom に password_pbkdf2 未設定"
 fi
@@ -126,7 +143,7 @@ fi
 
 if id cleangate >/dev/null 2>&1; then
   bad_grps=()
-  for g in sudo lxd adm cdrom dip plugdev lpadmin ollama docker; do
+  for g in sudo lxd adm cdrom dip plugdev lpadmin ollama docker kvm; do
     if id -nG cleangate | tr ' ' '\n' | grep -qx "$g"; then
       bad_grps+=("$g")
     fi
@@ -152,11 +169,32 @@ else
   record_result FAIL "L2:FS" "/var/lib/cleangate/DATA 隔離" "所有権または 0700 不適合"
 fi
 
-sysrq_val="$(sysctl -n kernel.sysrq 2>/dev/null || echo '?')"
-if [ "$sysrq_val" = "0" ]; then
-  record_result PASS "L2:Kernel" "Magic SysRq 無効化" "kernel.sysrq=0"
+# setup-os-hardening.sh と同期した全 6 sysctl カーネル保護項目を検証
+sysctl_bad=()
+for spec in \
+  "kernel.sysrq=0" \
+  "kernel.dmesg_restrict=1" \
+  "kernel.kptr_restrict=2" \
+  "kernel.yama.ptrace_scope=2" \
+  "fs.protected_hardlinks=1" \
+  "fs.protected_symlinks=1"; do
+  k="${spec%%=*}"
+  expected="${spec#*=}"
+  actual="$(sysctl -n "$k" 2>/dev/null || echo '?')"
+  if [ "$actual" != "$expected" ]; then
+    sysctl_bad+=("${k}=${actual}(目標:${expected})")
+  fi
+done
+if [ "${#sysctl_bad[@]}" -eq 0 ]; then
+  record_result PASS "L2:Kernel" "カーネル sysctl 堅牢化 (全6項目)" "sysrq=0, dmesg_restrict=1, kptr_restrict=2, ptrace_scope=2, protected_hardlinks/symlinks=1"
 else
-  record_result FAIL "L2:Kernel" "Magic SysRq 無効化" "kernel.sysrq=${sysrq_val} (目標 0)"
+  record_result FAIL "L2:Kernel" "カーネル sysctl 堅牢化 (全6項目)" "不適合: ${sysctl_bad[*]}"
+fi
+
+if systemctl is-active auditd.service >/dev/null 2>&1 && [ -f /etc/audit/rules.d/90-cleangate-kiosk.rules ]; then
+  record_result PASS "L2:Audit" "auditd 改ざん監視" "auditd active / 90-cleangate-kiosk.rules 配置済"
+else
+  record_result WARN "L2:Audit" "auditd 改ざん監視" "active=$(systemctl is-active auditd.service 2>/dev/null || echo unknown) / rules=$([ -f /etc/audit/rules.d/90-cleangate-kiosk.rules ] && echo ok || echo missing)"
 fi
 
 if [ -f /etc/systemd/logind.conf.d/99-cleangate-kiosk.conf ] && grep -q '^NAutoVTs=0$' /etc/systemd/logind.conf.d/99-cleangate-kiosk.conf; then
@@ -166,9 +204,9 @@ else
 fi
 
 if [ -f /etc/dconf/db/local.d/locks/20-cleangate-kiosk-lockdown ]; then
-  record_result PASS "L2:VT" "dconf VT/WM/a11y ロック" "ロックファイル配置済"
+  record_result PASS "L2:VT" "dconf VT/a11y/画面ロック 共通ロック" "ロックファイル配置済"
 else
-  record_result FAIL "L2:VT" "dconf VT/WM/a11y ロック" "未配置"
+  record_result FAIL "L2:VT" "dconf VT/a11y/画面ロック 共通ロック" "未配置"
 fi
 
 if systemctl is-active usbguard.service >/dev/null 2>&1 && [ -f /etc/usbguard/rules.conf ] && [ "$(stat -c '%a' /etc/usbguard/rules.conf)" = "600" ]; then
@@ -199,7 +237,7 @@ else
   record_result FAIL "L2:Net" "外部通信モジュール遮断 (airgap)" "未適用"
 fi
 
-for svc in avahi-daemon.service cups.service; do
+for svc in avahi-daemon.socket avahi-daemon.service cups.socket cups.service cups-browsed.service chrony.service systemd-timesyncd.service; do
   st="$(systemctl is-active "$svc" 2>/dev/null || echo inactive)"
   if [ "$st" != "active" ]; then
     record_result PASS "L2:Service" "不要サービス停止 ($svc)" "active=$st"
@@ -313,18 +351,44 @@ CHROME_POLICY="/etc/opt/chrome/policies/managed/cleangate-kiosk.json"
 if [ -f "$CHROME_POLICY" ] && python3 - "$CHROME_POLICY" <<'PYEOF'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
-assert d.get("DeveloperToolsAvailability") == 2
-assert d.get("DownloadRestrictions") == 3
-assert d.get("PrintingEnabled") is False
-assert d.get("AllowFileSelectionDialogs") is False
+expected = {
+    "DeveloperToolsAvailability": 2,
+    "DownloadRestrictions": 3,
+    "PrintingEnabled": False,
+    "AllowFileSelectionDialogs": False,
+    "EditBookmarksEnabled": False,
+    "BookmarkBarEnabled": False,
+    "PasswordManagerEnabled": False,
+    "AutofillAddressEnabled": False,
+    "AutofillCreditCardEnabled": False,
+    "SavingBrowserHistoryDisabled": True,
+    "IncognitoModeAvailability": 1,
+    "BrowserAddPersonEnabled": False,
+    "BrowserGuestModeEnabled": False,
+    "BrowserSignin": 0,
+    "DefaultNotificationsSetting": 2,
+    "DefaultGeolocationSetting": 2,
+    "DefaultWebUsbGuardSetting": 2,
+    "DefaultWebBluetoothGuardSetting": 2,
+    "VideoCaptureAllowed": False,
+    "AudioCaptureAllowed": False,
+    "TranslateEnabled": False,
+    "SearchSuggestEnabled": False,
+    "SpellCheckServiceEnabled": False,
+    "MetricsReportingEnabled": False,
+    "BackgroundModeEnabled": False,
+}
+for key, val in expected.items():
+    assert d.get(key) == val, f"Chrome policy mismatch: {key}={d.get(key)!r} != {val!r}"
 assert "http://127.0.0.1:8501" in d.get("URLAllowlist", [])
 assert "ws://127.0.0.1:8501" in d.get("URLAllowlist", [])
-assert "*" in d.get("URLBlocklist", [])
+for blocked in ("*", "chrome://*", "file://*", "view-source:*", "javascript:*"):
+    assert blocked in d.get("URLBlocklist", []), f"Missing URLBlocklist: {blocked}"
 PYEOF
 then
-  record_result PASS "L4:Browser" "Chrome マネージドポリシー" "必須キー全件検証 PASS ($CHROME_POLICY)"
+  record_result PASS "L4:Browser" "Chrome マネージドポリシー" "全主要セキュリティキー (27項目) 検証 PASS ($CHROME_POLICY)"
 else
-  record_result FAIL "L4:Browser" "Chrome マネージドポリシー" "未配置または必須キー不足"
+  record_result FAIL "L4:Browser" "Chrome マネージドポリシー" "未配置または必須キー不適合"
 fi
 
 # --- 第 5 層: Streamlit / systemd サンドボックス / cleangate-privd ---
@@ -382,40 +446,28 @@ fi
   echo '```'
 } >> "$REPORT_FILE"
 
-if [ "$WITH_LYNIS" -eq 1 ] && command -v lynis >/dev/null 2>&1; then
-  echo "[INFO] Lynis クイック監査を実行しています..."
-  {
-    echo ""
-    echo "## Lynis 監査サマリー"
-    echo ""
-    echo '```text'
-    lynis audit system --quick --no-colors 2>&1 | grep -E '(Hardening index|Tests performed|Warnings|Suggestions)' || true
-    echo '```'
-  } >> "$REPORT_FILE"
+if [ "$WITH_LYNIS" -eq 1 ]; then
+  if command -v lynis >/dev/null 2>&1; then
+    echo "[INFO] Lynis クイック監査を実行しています..."
+    {
+      echo ""
+      echo "## Lynis 監査サマリー"
+      echo ""
+      echo '```text'
+      lynis audit system --quick --no-colors 2>&1 | grep -E '(Hardening index|Tests performed|Warnings|Suggestions)' || true
+      echo '```'
+    } >> "$REPORT_FILE"
+  else
+    echo "[WARN] --with-lynis が指定されましたが lynis コマンドが見つかりません。" >&2
+  fi
 fi
 
+chmod 0600 "$REPORT_FILE"
 cp -f "$REPORT_FILE" "$LATEST_FILE"
+chmod 0600 "$LATEST_FILE"
 
-# 接続中 USB へレポート自動コピー＋sync
-detect_usb_dir() {
-  if [ -n "$USB_DIR" ] && [ -d "$USB_DIR" ]; then
-    printf '%s' "$USB_DIR"
-    return 0
-  fi
-  for base in /run/cleangate-usb "/run/media/${SUDO_USER:-${USER:-root}}" "/media/${SUDO_USER:-${USER:-root}}"; do
-    if [ -d "$base" ]; then
-      for d in "$base"/*; do
-        if [ -d "$d" ] && [ -w "$d" ] && [ "$(basename "$d")" != "CG_BOOTKEY" ] && mountpoint -q "$d" 2>/dev/null; then
-          printf '%s' "$d"
-          return 0
-        fi
-      done
-    fi
-  done
-  return 1
-}
-
-USB_TARGET="$(detect_usb_dir || true)"
+# 接続中 USB へレポート自動コピー＋sync（共通 detect_safe_usb_dir 利用）
+USB_TARGET="$(detect_safe_usb_dir "$USB_DIR" || true)"
 if [ -n "$USB_TARGET" ]; then
   mkdir -p "$USB_TARGET/KIOSK_AUDIT_REPORT"
   cp -f "$REPORT_FILE" "$USB_TARGET/KIOSK_AUDIT_REPORT/"

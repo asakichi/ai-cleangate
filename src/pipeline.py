@@ -12,12 +12,13 @@ from typing import Any
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger, ClockAnomalyError, sanitize_audit_note_value
-from src.auth import AuthStore, has_permission
+from src.auth import AuthStore, assert_active_permission
 from src.common import (
     OperatorContext,
     compute_bytes_sha256,
     compute_file_sha256 as compute_sha256,
     compute_text_sha256,
+    normalize_newlines_lf,
     resolve_operator,
     unique_path,
 )
@@ -25,10 +26,8 @@ from src.config import (
     DEFAULT_PATHS,
     LOCAL_DICT_PATH,
     SUPPORTED_EXTENSIONS,
-    USB_AUDIT_EXPORT_DIRNAME,
-    USB_BACKUP_EXPORT_DIRNAME,
-    USB_DICT_EXPORT_DIRNAME,
     USB_ERROR_DIRNAME,
+    USB_EXCLUDED_SCAN_DIRS,
     USB_OUTPUT_DIRNAME,
     DataPaths,
     load_custom_dict_categories_feature,
@@ -201,13 +200,30 @@ def item_needs_attention(item: dict[str, Any]) -> bool:
     return bool(item.get("recheck_warnings")) and not bool(item.get("reviewed", False))
 
 
+def _ensure_local_dictionary(local_dict_source: Path | LocalDictionary) -> LocalDictionary:
+    """Path または LocalDictionary から LocalDictionary インスタンスを 1 回だけ解決する."""
+    if isinstance(local_dict_source, LocalDictionary):
+        return local_dict_source
+    return LocalDictionary(local_dict_source)
+
+
 def get_pending_owner(paths: DataPaths = DEFAULT_PATHS) -> tuple[str, str] | None:
-    """確認待ちアイテムに記録されている担当者 (operator_id, display_name) を返す."""
-    for item in list_pending_reviews(paths):
-        owner_id = str(item.get("owner_operator_id", "")).strip()
-        if owner_id:
-            owner_name = str(item.get("owner_display_name", "")).strip() or owner_id
-            return owner_id, owner_name
+    """確認待ちアイテムに記録されている担当者 (operator_id, display_name) を軽量走査で返す."""
+    paths.ensure_dirs()
+    for meta_file in sorted(paths.processing.glob("*.meta.json")):
+        try:
+            data = json.loads(meta_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
+            item_id = str(data.get("item_id", "")).strip()
+            if not item_id or not _anonymized_path(item_id, paths).exists():
+                continue
+            owner_id = str(data.get("owner_operator_id", "")).strip()
+            if owner_id:
+                owner_name = str(data.get("owner_display_name", "")).strip() or owner_id
+                return owner_id, owner_name
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
     return None
 
 
@@ -705,20 +721,7 @@ def _unique_dest_path(dest_dir: Path, orig_filename: str) -> Path:
     return unique_path(dest_dir, f"{stem}_安全化", ".txt")
 
 
-_USB_SOURCE_DELETE_EXCLUDED_DIRS: frozenset[str] = frozenset(
-    {
-        USB_OUTPUT_DIRNAME,
-        USB_ERROR_DIRNAME,
-        USB_AUDIT_EXPORT_DIRNAME,
-        USB_DICT_EXPORT_DIRNAME,
-        USB_BACKUP_EXPORT_DIRNAME,
-        "辞書_更新",
-        "UPDATE_DICT",
-        "UPDATE",
-        "04_CleanData",
-        "05_Error_Files",
-    }
-)
+_USB_SOURCE_DELETE_EXCLUDED_DIRS: frozenset[str] = USB_EXCLUDED_SCAN_DIRS
 
 
 def _index_usb_candidate_paths(
@@ -891,6 +894,7 @@ def finalize_and_export_to_usb(
     pending = list_pending_reviews(paths)
     exported_names: list[str] = []
     deleted_src_total = 0
+    resolved_dict = _ensure_local_dictionary(local_dict_source) if pending else local_dict_source
 
     # 元ファイル自動削除 ON 時は USB 内を 1 回だけ事前走査して候補パスをインデックス化（O(M)）
     usb_source_index: dict[str, list[Path]] = {}
@@ -910,7 +914,7 @@ def finalize_and_export_to_usb(
         # 1. 非破壊の再検査・一致 USB 元特定を先に完了する（出力書込前の例外でゴミを残さない）
         warnings, dict_sha256, manual_edited, reviewed_tag = _evaluate_pending_item(
             item,
-            local_dict_source=local_dict_source,
+            local_dict_source=resolved_dict,
         )
 
         matching_usb_sources: list[Path] = []
@@ -994,11 +998,12 @@ def finalize_and_collect_downloads(
     pending = list_pending_reviews(paths)
     results: list[tuple[str, bytes]] = []
     used_names: set[str] = set()
+    resolved_dict = _ensure_local_dictionary(local_dict_source) if pending else local_dict_source
 
     for item in pending:
         orig_filename = item["filename"]
         final_text = item["anonymized_text"]
-        normalized = final_text.replace("\r\n", "\n").replace("\r", "\n")
+        normalized = normalize_newlines_lf(final_text)
 
         stem = Path(orig_filename).stem or "document"
         out_name = f"{stem}_安全化.txt"
@@ -1013,7 +1018,7 @@ def finalize_and_collect_downloads(
 
         warnings, dict_sha256, manual_edited, reviewed_tag = _evaluate_pending_item(
             item,
-            local_dict_source=local_dict_source,
+            local_dict_source=resolved_dict,
         )
 
         # 監査ログ確定を先行させ、失敗時はローカル一時データを保全する
@@ -1137,6 +1142,45 @@ def discard_pending_items(
     return count
 
 
+def _prepare_dict_audit_op(
+    logger: AuditLogger,
+    *,
+    operator: OperatorContext | None = None,
+    operator_id: str = "SYSTEM",
+    operator_name: str = "システム",
+    operator_role: str = "system",
+    assert_clock: bool = True,
+) -> OperatorContext:
+    """辞書・カテゴリ・誤検出除外 CRUD の操作者解決と時刻防衛チェックを共通化する."""
+    op = resolve_operator(
+        operator,
+        operator_id=operator_id,
+        operator_name=operator_name,
+        operator_role=operator_role,
+    )
+    if assert_clock:
+        logger.assert_clock_safe(operator=op)
+    return op
+
+
+def _log_dict_audit_event(
+    logger: AuditLogger,
+    dictionary: LocalDictionary,
+    *,
+    action: str,
+    note: str,
+    operator: OperatorContext,
+) -> None:
+    """語句本文を平文保存しない辞書・カテゴリ・誤検出除外の共通監査記録ヘルパー."""
+    logger.log_event(
+        action=action,
+        status="INFO",
+        dictionary_sha256=dictionary.dictionary_sha256,
+        note=note,
+        operator=operator,
+    )
+
+
 def add_dictionary_term_with_audit(
     dictionary: LocalDictionary,
     category: str,
@@ -1149,19 +1193,19 @@ def add_dictionary_term_with_audit(
     operator_role: str = "system",
 ) -> bool:
     """辞書へ語句を追加し、語句本文を平文保存せずに DICT_ADD 監査ログを記録する."""
-    op = resolve_operator(
-        operator,
+    op = _prepare_dict_audit_op(
+        logger,
+        operator=operator,
         operator_id=operator_id,
         operator_name=operator_name,
         operator_role=operator_role,
     )
-    logger.assert_clock_safe(operator=op)
     added = dictionary.add_term(category, term, added_by=op.operator_id)
     if added:
-        logger.log_event(
+        _log_dict_audit_event(
+            logger,
+            dictionary,
             action="DICT_ADD",
-            status="INFO",
-            dictionary_sha256=dictionary.dictionary_sha256,
             note=f"category={category}; count=1; dictionary_sha256={dictionary.dictionary_sha256}",
             operator=op,
         )
@@ -1180,19 +1224,19 @@ def disable_dictionary_term_with_audit(
     operator_role: str = "system",
 ) -> bool:
     """辞書から語句を論理無効化し、語句本文を平文保存せずに DICT_DELETE 監査ログを記録する."""
-    op = resolve_operator(
-        operator,
+    op = _prepare_dict_audit_op(
+        logger,
+        operator=operator,
         operator_id=operator_id,
         operator_name=operator_name,
         operator_role=operator_role,
     )
-    logger.assert_clock_safe(operator=op)
     disabled = dictionary.disable_term(category, term, operator_id=op.operator_id)
     if disabled:
-        logger.log_event(
+        _log_dict_audit_event(
+            logger,
+            dictionary,
             action="DICT_DELETE",
-            status="INFO",
-            dictionary_sha256=dictionary.dictionary_sha256,
             note=f"category={category}; count=1; dictionary_sha256={dictionary.dictionary_sha256}",
             operator=op,
         )
@@ -1211,19 +1255,19 @@ def enable_dictionary_term_with_audit(
     operator_role: str = "system",
 ) -> bool:
     """論理無効化済みの語句を再有効化し、語句本文を平文保存せずに DICT_ADD 監査ログを記録する."""
-    op = resolve_operator(
-        operator,
+    op = _prepare_dict_audit_op(
+        logger,
+        operator=operator,
         operator_id=operator_id,
         operator_name=operator_name,
         operator_role=operator_role,
     )
-    logger.assert_clock_safe(operator=op)
     enabled = dictionary.enable_term(category, term, operator_id=op.operator_id)
     if enabled:
-        logger.log_event(
+        _log_dict_audit_event(
+            logger,
+            dictionary,
             action="DICT_ADD",
-            status="INFO",
-            dictionary_sha256=dictionary.dictionary_sha256,
             note=f"category={category}; count=1; reactivated=1; dictionary_sha256={dictionary.dictionary_sha256}",
             operator=op,
         )
@@ -1240,12 +1284,14 @@ def _assert_custom_category_admin(
     enabled, max_categories = load_custom_dict_categories_feature(flag_path)
     if not enabled:
         raise PermissionError("この端末では辞書の種類追加機能は有効化されていません。")
-    if not has_permission(op.operator_role, "manage_settings"):
-        raise PermissionError("辞書の種類管理は管理者のみ実行できます。")
-    if auth_store is not None:
-        user = auth_store.get_user(op.operator_id)
-        if user is None or not user.is_active or not has_permission(user.role, "manage_settings"):
-            raise PermissionError("辞書の種類管理は有効な管理者アカウントのみ実行できます。")
+    assert_active_permission(
+        op.operator_id,
+        op.operator_role,
+        "manage_settings",
+        auth_store=auth_store,
+        role_error_message="辞書の種類管理は管理者のみ実行できます。",
+        active_error_message="辞書の種類管理は有効な管理者アカウントのみ実行できます。",
+    )
     return max_categories
 
 
@@ -1361,12 +1407,14 @@ def _assert_recheck_exclusion_admin(
     auth_store: AuthStore | None = None,
 ) -> None:
     """誤検出除外リスト管理の管理者権限および DB 上の有効管理者を二重検証する."""
-    if not has_permission(op.operator_role, "manage_settings"):
-        raise PermissionError("誤検出の除外リスト管理は管理者のみ実行できます。")
-    if auth_store is not None:
-        user = auth_store.get_user(op.operator_id)
-        if user is None or not user.is_active or not has_permission(user.role, "manage_settings"):
-            raise PermissionError("誤検出の除外リスト管理は有効な管理者アカウントのみ実行できます。")
+    assert_active_permission(
+        op.operator_id,
+        op.operator_role,
+        "manage_settings",
+        auth_store=auth_store,
+        role_error_message="誤検出の除外リスト管理は管理者のみ実行できます。",
+        active_error_message="誤検出の除外リスト管理は有効な管理者アカウントのみ実行できます。",
+    )
 
 
 def refresh_pending_recheck_warnings(

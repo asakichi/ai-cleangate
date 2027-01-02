@@ -181,16 +181,14 @@ def _check_linux_status(
 def _check_windows_status() -> NetworkStatus:
     """Windows 環境（開発機等）でのローカルネットワーク判定（外部通信なし・検査不能時は Fail-Closed）."""
     reasons: list[str] = []
-    addrinfo_ok = False
     try:
         hostname = socket.gethostname()
         infos = socket.getaddrinfo(hostname, None)
-        addrinfo_ok = True
         non_local_ips = sorted({info[4][0] for info in infos if _is_non_local_ip(str(info[4][0]))})
         if non_local_ips:
             reasons.append(f"ネットワークアドレスが割り当てられています ({non_local_ips[0]})")
     except OSError:
-        addrinfo_ok = False
+        pass
 
     ipconfig_ok = False
     if not reasons:

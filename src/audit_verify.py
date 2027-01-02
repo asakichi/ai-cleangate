@@ -14,10 +14,10 @@ from typing import Any
 from src.audit_migration import LEGACY_MARKER
 from src.audit_policy import PlanPolicy
 from src.common import (
+    atomic_write_bytes,
     compute_bytes_sha256,
     format_iso,
     parse_iso,
-    unique_path,
     write_utf8_lf,
 )
 from src.config import USB_AUDIT_EXPORT_DIRNAME
@@ -200,12 +200,15 @@ def verify_audit_rows(
         matched_checkpoint = False
         if valid_prune_checkpoints:
             _, latest_cp, _ = valid_prune_checkpoints[-1]
-            cp_tail = str(latest_cp.get("pruned_tail_hash", ""))
+            cp_tail = str(latest_cp.get("pruned_tail_hash", "")).strip().lower()
             try:
                 cp_until_id = int(latest_cp.get("pruned_until_id", -1))
+                cp_pruned_count = int(latest_cp.get("pruned_count", 0))
             except (TypeError, ValueError):
                 cp_until_id = -1
-            if cp_tail == first_prev and cp_until_id < first_id:
+                cp_pruned_count = 0
+            tail_is_hex64 = len(cp_tail) == 64 and all(c in "0123456789abcdef" for c in cp_tail)
+            if tail_is_hex64 and cp_tail == first_prev.lower() and 0 < cp_until_id < first_id and cp_pruned_count >= 1:
                 matched_checkpoint = True
 
         if not matched_checkpoint:
@@ -228,6 +231,58 @@ def verify_audit_rows(
     )
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CSV_TEXT_NEUTRALIZE_COLS = frozenset({"operator_id", "operator_name", "filename", "note"})
+
+
+def _neutralize_csv_cell(col: str, val: Any) -> Any:
+    """Excel での CSV 数式インジェクションを防ぐため、自由テキスト列の危険先頭記号を無害化する."""
+    if col not in _CSV_TEXT_NEUTRALIZE_COLS or not isinstance(val, str) or not val:
+        return val
+    if val[0] in _CSV_FORMULA_PREFIXES:
+        return "'" + val
+    return val
+
+
+def filter_audit_rows_by_date(
+    all_rows: list[dict[str, Any]],
+    *,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> list[dict[str, Any]]:
+    """監査ログ行一覧を指定期間（JST 日付境界、両端含む）で絞り込む（SSOT）."""
+    if date_from is None and date_to is None:
+        return list(all_rows)
+    filtered: list[dict[str, Any]] = []
+    for item in all_rows:
+        dt = parse_iso(str(item.get("timestamp", "")))
+        if dt is None:
+            continue
+        d = dt.date()
+        if date_from is not None and d < date_from:
+            continue
+        if date_to is not None and d > date_to:
+            continue
+        filtered.append(item)
+    return filtered
+
+
+def _unique_audit_export_pair(
+    dest_dir: Path,
+    csv_stem: str,
+    report_stem: str,
+) -> tuple[Path, Path]:
+    """CSV と改ざん検証レポート TXT に常に同じ連番を採番する."""
+    idx = 1
+    while True:
+        suffix_num = "" if idx == 1 else f"_{idx}"
+        csv_cand = dest_dir / f"{csv_stem}{suffix_num}.csv"
+        rep_cand = dest_dir / f"{report_stem}{suffix_num}.txt"
+        if not csv_cand.exists() and not rep_cand.exists():
+            return csv_cand, rep_cand
+        idx += 1
+
+
 def build_audit_csv_bytes(
     rows: list[dict[str, Any]],
     *,
@@ -238,7 +293,7 @@ def build_audit_csv_bytes(
     writer = csv.writer(csv_buf, lineterminator="\n")
     writer.writerow(AUDIT_CSV_COLUMNS)
     for row in rows:
-        writer.writerow([row.get(col, "") for col in AUDIT_CSV_COLUMNS])
+        writer.writerow([_neutralize_csv_cell(col, row.get(col, "")) for col in AUDIT_CSV_COLUMNS])
     return csv_buf.getvalue().encode(csv_encoding)
 
 
@@ -350,38 +405,23 @@ def write_audit_export_files(
 ) -> tuple[AuditExportResult, str]:
     """検証・期間抽出・USB:/監査ログ_出力/ への CSV＋検証レポート書き出しを実行する."""
     verification = verify_audit_rows(all_rows, checked_at=format_iso(now_dt))
-    if date_from is None and date_to is None:
-        rows = all_rows
-    else:
-        rows = []
-        for item in all_rows:
-            dt = parse_iso(str(item.get("timestamp", "")))
-            if dt is None:
-                continue
-            d = dt.date()
-            if date_from is not None and d < date_from:
-                continue
-            if date_to is not None and d > date_to:
-                continue
-            rows.append(item)
+    rows = filter_audit_rows_by_date(all_rows, date_from=date_from, date_to=date_to)
     prune_rows = [r for r in all_rows if r.get("action") == "RETENTION_PRUNE"]
 
     # ファイル名の日付レンジ決定
     today_compact = now_dt.strftime("%Y%m%d")
+    first_dt = parse_iso(str(rows[0].get("timestamp", ""))) if rows else None
     if date_from is not None:
         start_compact = date_from.strftime("%Y%m%d")
-    elif rows and parse_iso(str(rows[0].get("timestamp", ""))) is not None:
-        first_dt = parse_iso(str(rows[0]["timestamp"]))
-        assert first_dt is not None
+    elif first_dt is not None:
         start_compact = first_dt.strftime("%Y%m%d")
     else:
         start_compact = today_compact
 
+    last_dt = parse_iso(str(rows[-1].get("timestamp", ""))) if rows else None
     if date_to is not None:
         end_compact = date_to.strftime("%Y%m%d")
-    elif rows and parse_iso(str(rows[-1].get("timestamp", ""))) is not None:
-        last_dt = parse_iso(str(rows[-1]["timestamp"]))
-        assert last_dt is not None
+    elif last_dt is not None:
         end_compact = last_dt.strftime("%Y%m%d")
     else:
         end_compact = today_compact
@@ -389,11 +429,14 @@ def write_audit_export_files(
     dest_dir = Path(usb_mount) / USB_AUDIT_EXPORT_DIRNAME
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    csv_path = unique_path(dest_dir, f"audit_log_{start_compact}_{end_compact}", ".csv")
-    report_path = unique_path(dest_dir, f"audit_verify_report_{today_compact}", ".txt")
+    csv_path, report_path = _unique_audit_export_pair(
+        dest_dir,
+        f"audit_log_{start_compact}_{end_compact}",
+        f"audit_verify_report_{today_compact}",
+    )
 
     csv_bytes = build_audit_csv_bytes(rows, csv_encoding=csv_encoding)
-    csv_path.write_bytes(csv_bytes)
+    atomic_write_bytes(csv_path, csv_bytes)
     csv_sha256 = compute_bytes_sha256(csv_bytes)
 
     report_text = build_audit_verify_report_text(

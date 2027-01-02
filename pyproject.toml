@@ -1,3 +1,6 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "production_kdf: 本番コストの KDF 定数（scrypt / PBKDF2）をそのまま使用するテスト",
+]

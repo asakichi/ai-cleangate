@@ -19,8 +19,15 @@ import tempfile
 from typing import Any, Sequence
 
 from src.audit_log import AuditLogger
-from src.auth import AuthStore, has_permission, verify_admin_reauth
-from src.common import iter_usb_candidate_files, now_jst, unique_path
+from src.auth import AuthStore, AuthUser, assert_active_permission, has_permission, verify_admin_reauth
+from src.common import (
+    atomic_write_bytes,
+    decode_text_bytes,
+    iter_usb_candidate_files,
+    now_jst,
+    unique_paired_paths,
+    unique_path,
+)
 from src.config import USB_DICT_EXPORT_DIRNAME
 from src.crypto_archive import (
     CryptoArchiveError,
@@ -32,6 +39,9 @@ from src.crypto_archive import (
     write_sha256_sidecar,
 )
 from src.dictionary import LocalDictionary, PackImportResult
+
+# USB 上の辞書 JSON 自動検出時の上限サイズ（巨大ファイルによる OOM・UI 応答停止を防止）
+MAX_USB_DICT_JSON_BYTES = 16 * 1024 * 1024
 
 DICT_EXPORT_CSV_COLUMNS: tuple[str, ...] = (
     "category",
@@ -90,13 +100,15 @@ def _assert_transfer_admin(
     operator_id: str,
     operator_role: str,
     auth_store: AuthStore | None = None,
-) -> None:
-    if not has_permission(operator_role, "manage_dictionary_transfer"):
-        raise PermissionError("辞書のエクスポート・一括取込は管理者のみ実行できます。")
-    if auth_store is not None:
-        user = auth_store.get_user(operator_id)
-        if user is None or not user.is_active or not has_permission(user.role, "manage_dictionary_transfer"):
-            raise PermissionError("辞書のエクスポート・一括取込は有効な管理者アカウントのみ実行できます。")
+) -> AuthUser | None:
+    return assert_active_permission(
+        operator_id,
+        operator_role,
+        "manage_dictionary_transfer",
+        auth_store=auth_store,
+        role_error_message="辞書のエクスポート・一括取込は管理者のみ実行できます。",
+        active_error_message="辞書のエクスポート・一括取込は有効な管理者アカウントのみ実行できます。",
+    )
 
 
 def _build_csv_bytes(rows: list[dict[str, Any]], *, encoding: str = "utf-8-sig") -> bytes:
@@ -233,10 +245,15 @@ def export_dictionary_to_usb(
             encrypted=True,
         )
 
-    csv_path = unique_path(dest_dir, base_stem, ".csv")
-    json_path = unique_path(dest_dir, base_stem, ".json")
-    csv_path.write_bytes(csv_bytes)
-    json_path.write_bytes(json_bytes)
+    csv_path, json_path = unique_paired_paths(
+        dest_dir,
+        base_stem,
+        ".csv",
+        ".json",
+        extra_suffixes=(".json.sha256",),
+    )
+    atomic_write_bytes(csv_path, csv_bytes)
+    atomic_write_bytes(json_path, json_bytes)
     sha_path, json_sha256 = write_sha256_sidecar(json_path)
     csv_sha256 = compute_file_sha256(csv_path)
 
@@ -299,15 +316,12 @@ def _extract_terms_from_json_payload(payload: Any) -> dict[str, list[str]]:
 
 
 def _extract_terms_from_csv_bytes(raw_bytes: bytes) -> dict[str, list[str]]:
-    text: str | None = None
-    for enc in ("utf-8-sig", "utf-8", "cp932"):
-        try:
-            text = raw_bytes.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if text is None:
-        raise ValueError("CSV ファイルの文字コードを判定できませんでした（UTF-8 または Shift_JIS を使用してください）。")
+    try:
+        text, _, _ = decode_text_bytes(raw_bytes)
+    except ValueError as exc:
+        raise ValueError(
+            "CSV ファイルの文字コードを判定できませんでした（UTF-8 または Shift_JIS を使用してください）。"
+        ) from exc
 
     reader = csv.DictReader(io.StringIO(text))
     if not reader.fieldnames:
@@ -382,6 +396,8 @@ def import_custom_dictionary_file(
                     category_metadata = payload["category_metadata"]
             src_format = "cgdict"
         elif suffix == ".json":
+            if path.stat().st_size > MAX_USB_DICT_JSON_BYTES:
+                raise ValueError("辞書 JSON ファイルが許容サイズ上限（16 MiB）を超えています。")
             input_sha256, _ = verify_sha256_sidecar(path, required=False)
             payload = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(payload, dict) and str(payload.get("pack_type", "")).strip() in (
@@ -531,6 +547,8 @@ def discover_usb_dictionary_packs(
         if not sidecar.is_file():
             continue
         try:
+            if entry.stat().st_size > MAX_USB_DICT_JSON_BYTES:
+                continue
             data = json.loads(entry.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
@@ -573,6 +591,8 @@ def discover_usb_custom_dictionaries(
     for entry in candidates:
         if entry.suffix.lower() == ".json":
             try:
+                if entry.stat().st_size > MAX_USB_DICT_JSON_BYTES:
+                    continue
                 parsed = json.loads(entry.read_text(encoding="utf-8"))
                 if isinstance(parsed, dict) and str(parsed.get("pack_type", "")).strip() in (
                     "vendor_master",

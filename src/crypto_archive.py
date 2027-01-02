@@ -19,7 +19,12 @@ from typing import Any
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from src.common import compute_bytes_sha256, compute_file_sha256, parse_sha256_sidecar_text
+from src.common import (
+    atomic_write_bytes,
+    compute_bytes_sha256,
+    compute_file_sha256,
+    parse_sha256_sidecar_text,
+)
 from src.config import MAX_PASSPHRASE_LENGTH, MIN_PASSPHRASE_LENGTH
 
 ARCHIVE_MAGIC = b"CGBKP001"
@@ -60,11 +65,11 @@ class EncryptedArchiveResult:
 
 
 def write_sha256_sidecar(target_path: Path, *, digest: str | None = None) -> tuple[Path, str]:
-    """sha256sum -c 互換の .sha256 サイドカーファイルを UTF-8（BOM なし・LF）で書き出す."""
+    """sha256sum -c 互換の .sha256 サイドカーファイルを UTF-8（BOM なし・LF）で原子的に書き出す."""
     target = Path(target_path)
     actual = (digest or compute_file_sha256(target)).strip().lower()
     sidecar = Path(f"{target}.sha256")
-    sidecar.write_bytes(f"{actual}  {target.name}\n".encode("utf-8"))
+    atomic_write_bytes(sidecar, f"{actual}  {target.name}\n".encode("utf-8"))
     return sidecar, actual
 
 
@@ -205,15 +210,22 @@ def encrypt_directory_to_archive(
     if not src_root.is_dir():
         raise CryptoArchiveError(f"アーカイブ元ディレクトリが存在しません: {src_root}")
 
-    # 1. tar.gz をメモリ上で決定論的に構築
+    # 1. tar.gz をメモリ上で決定論的に構築（サブディレクトリ symlink 経由の src_root 外混入も遮断）
     tar_buf = io.BytesIO()
     file_count = 0
     with tarfile.open(fileobj=tar_buf, mode="w:gz", compresslevel=6) as tf:
         for file_path in sorted(src_root.rglob("*")):
             if not file_path.is_file() or file_path.is_symlink():
                 continue
+            resolved_file = file_path.resolve()
+            try:
+                resolved_file.relative_to(src_root)
+            except ValueError as exc:
+                raise CryptoArchiveError(
+                    f"アーカイブ元ディレクトリ外のシンボリックリンク先を検出しました: {file_path.name}"
+                ) from exc
             rel = _normalize_member_relpath(file_path.relative_to(src_root).as_posix())
-            data = file_path.read_bytes()
+            data = resolved_file.read_bytes()
             info = tarfile.TarInfo(name=rel)
             info.size = len(data)
             info.mode = 0o600
@@ -252,9 +264,10 @@ def encrypt_directory_to_archive(
     out_path = Path(output_archive_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     blob = aad + ciphertext
-    out_path.write_bytes(blob)
+    archive_sha256 = compute_bytes_sha256(blob)
+    atomic_write_bytes(out_path, blob)
 
-    sha_path, archive_sha256 = write_sha256_sidecar(out_path)
+    sha_path, _ = write_sha256_sidecar(out_path, digest=archive_sha256)
     return EncryptedArchiveResult(
         archive_path=out_path,
         sha256_path=sha_path,
@@ -264,45 +277,12 @@ def encrypt_directory_to_archive(
     )
 
 
-def decrypt_archive_to_directory(
-    archive_path: Path,
-    dest_dir: Path,
-    passphrase: str,
+def _parse_and_validate_archive_blob(
+    blob: bytes,
     *,
     expected_archive_type: str,
-    verify_sidecar: bool = True,
-    expected_sha256: str | None = None,
-) -> tuple[str, list[str]]:
-    """暗号化アーカイブを検証・復号し、安全チェック付きで dest_dir へ展開する.
-
-    Returns:
-        (archive_sha256, extracted_relative_paths)
-    """
-    if not isinstance(passphrase, str) or not passphrase:
-        raise CryptoArchiveError("復号用パスフレーズを入力してください。")
-    if expected_archive_type not in VALID_ARCHIVE_TYPES:
-        raise CryptoArchiveError(f"未対応の archive_type です: {expected_archive_type}")
-
-    src = Path(archive_path)
-    if not src.is_file():
-        raise CryptoArchiveError(f"対象ファイルが見つかりません: {src}")
-
-    # 単一ハンドルから上限付き 1 回読込した blob に対してハッシュ検証と復号を連続実行（TOCTOU 回避）
-    try:
-        with src.open("rb") as fp:
-            blob = fp.read(MAX_ARCHIVE_FILE_BYTES + 1)
-    except OSError as exc:
-        raise CryptoArchiveError(f"アーカイブファイルの読み込みに失敗しました: {exc}") from exc
-    if len(blob) > MAX_ARCHIVE_FILE_BYTES:
-        raise CryptoArchiveError("アーカイブファイルサイズが許容上限（512 MiB）を超えています。")
-
-    archive_sha256, _ = _verify_digest_against_sidecar(
-        src,
-        compute_bytes_sha256(blob),
-        required=verify_sidecar,
-        expected_sha256=expected_sha256,
-    )
-
+) -> tuple[bytes, bytes, int, int, int, bytes, bytes]:
+    """暗号化アーカイブ blob のマジック・ヘッダ・KDF パラメータを検証し展開用要素を返す."""
     min_prefix = len(ARCHIVE_MAGIC) + 4
     if len(blob) < min_prefix + 16 or not blob.startswith(ARCHIVE_MAGIC):
         raise CryptoArchiveError("AI CleanGate 暗号化アーカイブ形式ではありません。")
@@ -363,15 +343,14 @@ def decrypt_archive_to_directory(
     ):
         raise CryptoArchiveError("暗号化パラメータが許容範囲外です。")
 
-    key = _derive_key(passphrase, salt, n=n_val, r=r_val, p=p_val)
-    try:
-        plaintext = AESGCM(key).decrypt(nonce, ciphertext, aad)
-    except InvalidTag as exc:
-        raise CryptoArchiveError("パスフレーズが正しくないか、アーカイブが破損・改ざんされています。") from exc
+    return aad, ciphertext, n_val, r_val, p_val, salt, nonce
 
-    dest_root = Path(dest_dir).resolve()
+
+def _extract_tar_safely(plaintext: bytes, dest_root: Path) -> list[str]:
+    """復号済み tar.gz をストリーミング展開し、DoS・パストラバーサル・失敗時掃除を保証する."""
     dest_root.mkdir(parents=True, exist_ok=True)
     extracted: list[str] = []
+    created_files: list[Path] = []
     seen_paths: set[str] = set()
     member_count = 0
     total_bytes = 0
@@ -409,6 +388,8 @@ def decrypt_archive_to_directory(
                     raise CryptoArchiveError(f"アーカイブ要素の読み出しに失敗しました: {rel}")
 
                 out_file.parent.mkdir(parents=True, exist_ok=True)
+                if not out_file.exists():
+                    created_files.append(out_file)
                 written = 0
                 with out_file.open("wb") as dst_fp:
                     while True:
@@ -424,9 +405,74 @@ def decrypt_archive_to_directory(
                     raise CryptoArchiveError(f"アーカイブ要素のサイズが一致しません: {rel}")
                 extracted.append(rel)
     except tarfile.TarError as exc:
+        for created in created_files:
+            try:
+                created.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise CryptoArchiveError(f"復号後アーカイブの展開に失敗しました: {exc}") from exc
+    except BaseException:
+        for created in created_files:
+            try:
+                created.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
     if not extracted:
         raise CryptoArchiveError("アーカイブ内に展開可能なファイルがありません。")
+    return extracted
 
+
+def decrypt_archive_to_directory(
+    archive_path: Path,
+    dest_dir: Path,
+    passphrase: str,
+    *,
+    expected_archive_type: str,
+    verify_sidecar: bool = True,
+    expected_sha256: str | None = None,
+) -> tuple[str, list[str]]:
+    """暗号化アーカイブを検証・復号し、安全チェック付きで dest_dir へ展開する.
+
+    Returns:
+        (archive_sha256, extracted_relative_paths)
+    """
+    if not isinstance(passphrase, str) or not passphrase:
+        raise CryptoArchiveError("復号用パスフレーズを入力してください。")
+    if expected_archive_type not in VALID_ARCHIVE_TYPES:
+        raise CryptoArchiveError(f"未対応の archive_type です: {expected_archive_type}")
+
+    src = Path(archive_path)
+    if not src.is_file():
+        raise CryptoArchiveError(f"対象ファイルが見つかりません: {src}")
+
+    # 単一ハンドルから上限付き 1 回読込した blob に対してハッシュ検証と復号を連続実行（TOCTOU 回避）
+    try:
+        with src.open("rb") as fp:
+            blob = fp.read(MAX_ARCHIVE_FILE_BYTES + 1)
+    except OSError as exc:
+        raise CryptoArchiveError(f"アーカイブファイルの読み込みに失敗しました: {exc}") from exc
+    if len(blob) > MAX_ARCHIVE_FILE_BYTES:
+        raise CryptoArchiveError("アーカイブファイルサイズが許容上限（512 MiB）を超えています。")
+
+    archive_sha256, _ = _verify_digest_against_sidecar(
+        src,
+        compute_bytes_sha256(blob),
+        required=verify_sidecar,
+        expected_sha256=expected_sha256,
+    )
+
+    aad, ciphertext, n_val, r_val, p_val, salt, nonce = _parse_and_validate_archive_blob(
+        blob,
+        expected_archive_type=expected_archive_type,
+    )
+
+    key = _derive_key(passphrase, salt, n=n_val, r=r_val, p=p_val)
+    try:
+        plaintext = AESGCM(key).decrypt(nonce, ciphertext, aad)
+    except InvalidTag as exc:
+        raise CryptoArchiveError("パスフレーズが正しくないか、アーカイブが破損・改ざんされています。") from exc
+
+    extracted = _extract_tar_safely(plaintext, Path(dest_dir).resolve())
     return archive_sha256, extracted

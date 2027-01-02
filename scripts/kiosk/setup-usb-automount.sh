@@ -16,6 +16,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/kiosk/lib-kiosk.sh
+source "$SCRIPT_DIR/lib-kiosk.sh"
+
 MOUNT_BASE="/run/cleangate-usb"
 TMPFILES_CONF="/etc/tmpfiles.d/cleangate-kiosk.conf"
 MOUNT_HELPER="/usr/local/sbin/cleangate-usb-mount"
@@ -42,18 +45,11 @@ AI CleanGate セキュア USB 自動マウント構築スクリプト (setup-usb
 EOF
 }
 
-require_root() {
-  if [ "$(id -u)" -ne 0 ]; then
-    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
-    exit 1
-  fi
-}
-
 write_mount_helper() {
   local svc_uid svc_gid tmp
   svc_uid="$(id -u "$SVC_USER")"
   svc_gid="$(id -g "$SVC_USER")"
-  tmp="$(mktemp)"
+  kiosk_mktemp tmp
 
   cat > "$tmp" <<EOF
 #!/usr/bin/env bash
@@ -93,9 +89,37 @@ cmd_add() {
   fs_type="\$(blkid -o value -s TYPE "\$DEVPATH" 2>/dev/null || true)"
   fs_label="\$(blkid -o value -s LABEL "\$DEVPATH" 2>/dev/null || true)"
 
-  # 起動鍵 USB はマウント対象外
+  # 起動鍵 USB はマウント対象外（ラベル CG_BOOTKEY および起動鍵台帳のシリアル双方で遮断）
   if [ "\$fs_label" = "CG_BOOTKEY" ]; then
     exit 0
+  fi
+  local dev_serial=""
+  dev_serial="\$(udevadm info --query=property --name="\$DEVPATH" 2>/dev/null | sed -n 's/^ID_SERIAL_SHORT=//p' | head -n 1 || true)"
+  if [ -z "\$dev_serial" ] && command -v lsblk >/dev/null 2>&1; then
+    dev_serial="\$(lsblk -no SERIAL "\$DEVPATH" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+  fi
+  if [ -n "\$dev_serial" ] && [ -f /etc/cleangate/bootkey-slots.json ] && command -v python3 >/dev/null 2>&1; then
+    if python3 - /etc/cleangate/bootkey-slots.json "\$dev_serial" <<'PYEOF'
+import json, sys
+from pathlib import Path
+try:
+    data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+target = sys.argv[2].strip()
+slots_obj = data.get("slots") if isinstance(data, dict) else None
+entries = slots_obj.values() if isinstance(slots_obj, dict) else (slots_obj if isinstance(slots_obj, list) else [])
+for slot in entries:
+    if isinstance(slot, dict):
+        ser = str(slot.get("usb_serial") or slot.get("serial") or "").strip()
+        if ser and ser == target:
+            sys.exit(0)
+sys.exit(1)
+PYEOF
+    then
+      logger -t cleangate-usb-mount "Bootkey USB serial matched ledger; mount skipped: dev=\$DEVPATH" 2>/dev/null || true
+      exit 0
+    fi
   fi
   if [ -z "\$fs_type" ]; then
     exit 0
@@ -179,7 +203,7 @@ cmd_enable() {
 
   echo "[1/4] tmpfiles.d ($TMPFILES_CONF) で $MOUNT_BASE (0750 root:$SVC_USER) を定義しています..."
   local tmp_tf
-  tmp_tf="$(mktemp)"
+  kiosk_mktemp tmp_tf
   cat > "$tmp_tf" <<EOF
 d ${MOUNT_BASE} 0750 root ${SVC_USER} -
 EOF
@@ -198,7 +222,7 @@ EOF
 
   echo "[3/4] systemd テンプレート ($SYSTEMD_TEMPLATE) を配置しています..."
   local tmp_svc
-  tmp_svc="$(mktemp)"
+  kiosk_mktemp tmp_svc
   cat > "$tmp_svc" <<EOF
 [Unit]
 Description=AI CleanGate Secure USB Automount (%i)
@@ -217,7 +241,7 @@ EOF
 
   echo "[4/4] udev ルール ($UDEV_RULE) を配置・反映しています..."
   local tmp_udev
-  tmp_udev="$(mktemp)"
+  kiosk_mktemp tmp_udev
   cat > "$tmp_udev" <<'EOF'
 # AI CleanGate Kiosk: 承認済み USB ストレージを streamlit-svc 専用領域 (/run/cleangate-usb) へ自動マウント
 # 起動鍵 USB (CG_BOOTKEY) は 99-cleangate-bootkey.rules に委ねて除外し、udisks2 側の一般マウントを抑止する
@@ -267,7 +291,7 @@ shift || true
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --svc-user) SVC_USER="${2:-}"; shift 2 ;;
+    --svc-user) require_opt_arg "$1" "$#"; SVC_USER="$2"; validate_username "$SVC_USER" "サービスユーザー名" --no-root; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[ERROR] 不明なオプション: $1" >&2; usage; exit 1 ;;
   esac

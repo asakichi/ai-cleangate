@@ -6,8 +6,14 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.common import HYPHEN_CHAR_CLASS, JP_PREFECTURE_PATTERN
-from src.dictionary import RECHECK_HONORIFIC_TERM_PATTERN, LocalDictionary
+from src.common import (
+    HSPACE_CHAR_CLASS,
+    HYPHEN_CHAR_CLASS,
+    JP_PREFECTURE_PATTERN,
+    RECHECK_HONORIFIC_TERM_PATTERN,
+    ZERO_DIGIT_CLASS,
+)
+from src.dictionary import LocalDictionary
 
 
 @dataclass
@@ -20,8 +26,8 @@ class RecheckWarning:
 
 
 _H = HYPHEN_CHAR_CLASS
-_HSPACE = r"[ \t\u3000]"
-_Z0 = r"[0０]"
+_HSPACE = HSPACE_CHAR_CLASS
+_Z0 = ZERO_DIGIT_CLASS
 
 # 匿名化エンジンとは独立した厳格チェックパターン（事前コンパイル）
 RECHECK_PATTERNS: list[tuple[str, str, str]] = [

@@ -16,9 +16,9 @@ import socket
 import stat
 from typing import Any, Callable, Literal
 
-from src.audit_log import AuditLogger
+from src.audit_log import AuditLogger, sanitize_audit_note_value
 from src.auth import AuthStore, AuthUser, has_permission, verify_admin_reauth
-from src.config import PRIVD_SOCKET_PATH
+from src.config import get_privd_socket_path
 
 DEFAULT_PRIVD_TIMEOUT_SEC = 10.0
 _MAX_RESPONSE_BYTES = 4096
@@ -59,10 +59,7 @@ def resolve_privd_socket_path(socket_path: Path | None = None) -> Path:
     """使用する特権ヘルパーソケットのパスを返す."""
     if socket_path is not None:
         return Path(socket_path)
-    override = os.environ.get("CLEANGATE_PRIVD_SOCKET", "").strip()
-    if override:
-        return Path(override)
-    return PRIVD_SOCKET_PATH
+    return get_privd_socket_path()
 
 
 def is_privd_available(socket_path: Path | None = None) -> bool:
@@ -117,10 +114,23 @@ def send_priv_request(
                     break
     except PermissionError:
         return PrivResponse(ok=False, message="特権ヘルパーへの接続権限がありません。")
-    except socket.timeout:
+    except ConnectionRefusedError:
+        return PrivResponse(
+            ok=False,
+            message="特権ヘルパーサービス（cleangate-privd）へ接続できません。サービスが稼働しているか確認してください。",
+        )
+    except FileNotFoundError:
+        return PrivResponse(
+            ok=False,
+            message="特権ヘルパーサービス（cleangate-privd）が起動していません。保守窓口へ連絡してください。",
+        )
+    except (socket.timeout, TimeoutError):
         return PrivResponse(ok=False, message="特権ヘルパーからの応答がタイムアウトしました。")
-    except OSError as exc:
-        return PrivResponse(ok=False, message=f"特権ヘルパーとの通信に失敗しました: {exc}")
+    except OSError:
+        return PrivResponse(
+            ok=False,
+            message="特権ヘルパーとの通信に失敗しました。端末状態を確認して再試行してください。",
+        )
 
     raw_resp = b"".join(chunks).split(b"\n", 1)[0].decode("utf-8", errors="replace").strip()
     if not raw_resp:
@@ -138,6 +148,19 @@ def send_priv_request(
     return PrivResponse(ok=ok, message=msg, detail=detail)
 
 
+def _dispatch_priv_action(
+    payload: dict[str, Any],
+    *,
+    socket_path: Path | None = None,
+    requester: Callable[[dict[str, Any]], PrivResponse] | None = None,
+    timeout: float = DEFAULT_PRIVD_TIMEOUT_SEC,
+) -> PrivResponse:
+    """特権ヘルパー操作の共通ディスパッチャ."""
+    if requester is not None:
+        return requester(payload)
+    return send_priv_request(payload, socket_path=socket_path, timeout=timeout)
+
+
 def request_set_time(
     target_time_str: str,
     *,
@@ -145,8 +168,11 @@ def request_set_time(
     requester: Callable[[dict[str, Any]], PrivResponse] | None = None,
 ) -> PrivResponse:
     """cleangate-privd 経由で OS 時刻・RTC を校正する."""
-    req_fn = requester or (lambda p: send_priv_request(p, socket_path=socket_path))
-    return req_fn({"action": "set_time", "target_time": str(target_time_str).strip()})
+    return _dispatch_priv_action(
+        {"action": "set_time", "target_time": str(target_time_str).strip()},
+        socket_path=socket_path,
+        requester=requester,
+    )
 
 
 def request_eject_usb(
@@ -156,8 +182,11 @@ def request_eject_usb(
     requester: Callable[[dict[str, Any]], PrivResponse] | None = None,
 ) -> PrivResponse:
     """cleangate-privd 経由で承認済み USB メモリを安全に取り外す."""
-    req_fn = requester or (lambda p: send_priv_request(p, socket_path=socket_path))
-    return req_fn({"action": "eject_usb", "mount_path": str(mount_path)})
+    return _dispatch_priv_action(
+        {"action": "eject_usb", "mount_path": str(mount_path)},
+        socket_path=socket_path,
+        requester=requester,
+    )
 
 
 def request_power(
@@ -169,8 +198,11 @@ def request_power(
     """cleangate-privd 経由で端末の電源オフまたは再起動を実行する."""
     if mode not in ("poweroff", "reboot"):
         return PrivResponse(ok=False, message="電源操作モードが不正です。")
-    req_fn = requester or (lambda p: send_priv_request(p, socket_path=socket_path))
-    return req_fn({"action": "power", "mode": mode})
+    return _dispatch_priv_action(
+        {"action": "power", "mode": mode},
+        socket_path=socket_path,
+        requester=requester,
+    )
 
 
 def request_enter_maintenance(
@@ -179,8 +211,11 @@ def request_enter_maintenance(
     requester: Callable[[dict[str, Any]], PrivResponse] | None = None,
 ) -> PrivResponse:
     """cleangate-privd 経由で保守管理者ログイン画面へ切り替える."""
-    req_fn = requester or (lambda p: send_priv_request(p, socket_path=socket_path))
-    return req_fn({"action": "enter_maintenance"})
+    return _dispatch_priv_action(
+        {"action": "enter_maintenance"},
+        socket_path=socket_path,
+        requester=requester,
+    )
 
 
 def request_bootkey_status(
@@ -192,8 +227,12 @@ def request_bootkey_status(
     """cleangate-privd 経由で起動鍵 USB が挿入されたままかを確認する（非キオスク環境では安全に未挿入扱い）."""
     if requester is None and not is_privd_available(socket_path=socket_path):
         return BootkeyStatus(inserted=False, available=False)
-    req_fn = requester or (lambda p: send_priv_request(p, socket_path=socket_path, timeout=timeout))
-    resp = req_fn({"action": "check_bootkey_status"})
+    resp = _dispatch_priv_action(
+        {"action": "check_bootkey_status"},
+        socket_path=socket_path,
+        requester=requester,
+        timeout=timeout,
+    )
     if not resp.ok:
         return BootkeyStatus(inserted=False, available=False)
     detail = resp.detail if isinstance(resp.detail, dict) else {}
@@ -230,9 +269,9 @@ def execute_usb_eject(
     """USB の安全な取り外しを実行し、結果を USB_EJECT として監査ログへ記録する."""
     mp = Path(mount_path)
     resp = request_eject_usb(mp, socket_path=socket_path, requester=requester)
-    note = f"label={mp.name}"
+    note = f"label={sanitize_audit_note_value(mp.name)}"
     if not resp.ok:
-        note += f"; error={resp.message[:160]}"
+        note += f"; error={sanitize_audit_note_value(resp.message[:160])}"
     logger.log_event(
         action="USB_EJECT",
         status="PASS" if resp.ok else "ERROR",
@@ -257,7 +296,7 @@ def execute_power_action(
     resp = request_power(mode, socket_path=socket_path, requester=requester)
     note = f"mode={mode}; source={'logged_in' if current_user is not None else 'login_screen'}"
     if not resp.ok:
-        note += f"; error={resp.message[:160]}"
+        note += f"; error={sanitize_audit_note_value(resp.message[:160])}"
     logger.log_event(
         action=action,
         status="INFO" if resp.ok else "ERROR",
@@ -291,17 +330,17 @@ def execute_enter_maintenance(
         operator_role=current_user.role,
         permission_error_message="保守モードへの切替は有効な管理者アカウントのみ実行できます。",
     )
-    if not reauth.ok:
+    if not reauth.ok or reauth.user is None:
         return PrivResponse(ok=False, message=reauth.error)
 
     resp = request_enter_maintenance(socket_path=socket_path, requester=requester)
     note = "trigger=admin_settings_reauth"
     if not resp.ok:
-        note += f"; error={resp.message[:160]}"
+        note += f"; error={sanitize_audit_note_value(resp.message[:160])}"
     logger.log_event(
         action="MAINTENANCE_MODE_ENTER",
         status="INFO" if resp.ok else "ERROR",
         note=note,
-        **_operator_fields(current_user),
+        operator=reauth.user.to_context(),
     )
     return resp

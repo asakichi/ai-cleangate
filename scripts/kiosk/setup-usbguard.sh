@@ -15,6 +15,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/kiosk/lib-kiosk.sh
+source "$SCRIPT_DIR/lib-kiosk.sh"
 TOOL_SRC="$SCRIPT_DIR/cleangate-usbguard.sh"
 TOOL_DEST="/usr/local/sbin/cleangate-usbguard"
 DAEMON_CONF="/etc/usbguard/usbguard-daemon.conf"
@@ -44,20 +46,13 @@ AI CleanGate USBGuard セットアップスクリプト (setup-usbguard.sh)
 EOF
 }
 
-require_root() {
-  if [ "$(id -u)" -ne 0 ]; then
-    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
-    exit 1
-  fi
-}
-
 install_tool() {
   if [ ! -f "$TOOL_SRC" ]; then
     echo "[ERROR] 元スクリプトが見つかりません: $TOOL_SRC" >&2
     exit 1
   fi
   local tmp
-  tmp="$(mktemp)"
+  kiosk_mktemp tmp
   tr -d '\r' < "$TOOL_SRC" > "$tmp"
   install -o root -g root -m 0755 "$tmp" "$TOOL_DEST"
   rm -f "$tmp"

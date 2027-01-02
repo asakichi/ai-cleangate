@@ -14,7 +14,6 @@ from datetime import datetime, timedelta
 import os
 from pathlib import Path
 import platform
-import re
 import subprocess
 from typing import Callable, Sequence
 
@@ -25,7 +24,7 @@ from src.audit_log import (
     sanitize_audit_note_value,
 )
 from src.auth import AuthStore, has_permission, verify_admin_reauth
-from src.common import JST, format_iso, now_jst
+from src.common import JST, format_iso, now_jst, parse_release_info_built_at_text
 from src.config import (
     CLOCK_HELPER_PATH,
     CLOCK_LARGE_DELTA_SECONDS,
@@ -33,15 +32,16 @@ from src.config import (
     CLOCK_REMINDER_DAYS,
     LOCAL_RELEASE_INFO_PATH,
     RELEASE_INFO_FILENAME,
+    VALID_CLOCK_YEAR_MAX,
+    VALID_CLOCK_YEAR_MIN,
     find_usb_mounts,
+    read_release_info_field,
 )
 from src.priv_helper import is_privd_available, request_set_time
 
-# RELEASE_INFO.txt の Built At 行（例: "Built At : 2026-12-25 14:17:14 +09:00"）
-_BUILT_AT_RE = re.compile(r"^\s*Built\s+At\s*:\s*(.+?)\s*$", re.IGNORECASE)
 _TARGET_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
-_MIN_VALID_YEAR = 2020
-_MAX_VALID_YEAR = 2099
+_MIN_VALID_YEAR = VALID_CLOCK_YEAR_MIN
+_MAX_VALID_YEAR = VALID_CLOCK_YEAR_MAX
 
 
 @dataclass(frozen=True)
@@ -104,39 +104,11 @@ class TimeAdjustResult:
 
 
 def parse_release_info_built_at(path: Path) -> datetime | None:
-    """RELEASE_INFO.txt から Built At 日時を JST の datetime として読み取る."""
-    file_path = Path(path)
-    if not file_path.is_file():
+    """RELEASE_INFO.txt から Built At 日時を JST の datetime として読み取る（SSOT 委譲）."""
+    raw = read_release_info_field(path, "Built At")
+    if not raw:
         return None
-    try:
-        content = file_path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return None
-
-    for line in content.splitlines():
-        m = _BUILT_AT_RE.match(line)
-        if not m:
-            continue
-        raw = m.group(1).strip()
-        if not raw:
-            continue
-        normalized = raw
-        if normalized.endswith(" JST"):
-            normalized = normalized[:-4].strip() + "+09:00"
-        # "2026-12-25 14:17:14 +09:00" → "2026-12-25 14:17:14+09:00"
-        normalized = re.sub(r"\s+([+-]\d{2}:?\d{2})$", r"\1", normalized)
-        try:
-            dt = datetime.fromisoformat(normalized)
-            return now_jst(dt)
-        except ValueError:
-            pass
-        for fmt in ("%Y-%m-%d %H:%M:%S%z", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
-            try:
-                dt = datetime.strptime(normalized, fmt)
-                return now_jst(dt)
-            except ValueError:
-                continue
-    return None
+    return parse_release_info_built_at_text(raw)
 
 
 def find_release_floor(
@@ -408,6 +380,32 @@ class ClockGuard:
             timestamp=now_dt,
         )
 
+    def _validate_adjust_target(
+        self,
+        *,
+        after_dt: datetime,
+        delta_seconds: int,
+        clean_reason: str,
+        usb_mounts: Sequence[Path] | None,
+    ) -> str | None:
+        """時刻校正先日時の年範囲・リリース下限・大幅変更時理由必須を検証し、エラー文言または None を返す."""
+        if not (_MIN_VALID_YEAR <= after_dt.year <= _MAX_VALID_YEAR):
+            return f"校正先日時は {_MIN_VALID_YEAR}〜{_MAX_VALID_YEAR} 年の範囲で指定してください。"
+
+        floor_info = find_release_floor(
+            usb_mounts=usb_mounts,
+            local_release_info=self.local_release_info,
+        )
+        if floor_info is not None and after_dt < floor_info.built_at:
+            return (
+                f"校正先日時（{format_iso(after_dt)}）は配布パッケージ作成日時"
+                f"（{format_iso(floor_info.built_at)}）より過去に設定できません。"
+            )
+
+        if requires_adjust_reason(delta_seconds) and not clean_reason:
+            return "1 分を超える巻き戻し、または 1 日を超える大幅な時刻変更には変更理由の入力が必須です。"
+        return None
+
     def adjust_system_clock(
         self,
         *,
@@ -442,7 +440,7 @@ class ClockGuard:
             now=before_dt,
             permission_error_message="時刻校正は有効な管理者アカウントのみ実行できます。",
         )
-        if not reauth.ok:
+        if not reauth.ok or reauth.user is None:
             return TimeAdjustResult(
                 ok=False,
                 before_ts=before_dt,
@@ -451,41 +449,23 @@ class ClockGuard:
                 message=reauth.error,
                 auth_failed=True,
             )
+        authed_op = reauth.user.to_context()
 
         # 2. 入力日時の妥当性検証（年レンジ・リリース日時下限・大幅変更時の理由必須）
-        if not (_MIN_VALID_YEAR <= after_dt.year <= _MAX_VALID_YEAR):
-            return TimeAdjustResult(
-                ok=False,
-                before_ts=before_dt,
-                after_ts=after_dt,
-                delta_seconds=delta_seconds,
-                message=f"校正先日時は {_MIN_VALID_YEAR}〜{_MAX_VALID_YEAR} 年の範囲で指定してください。",
-            )
-
-        floor_info = find_release_floor(
-            usb_mounts=usb_mounts,
-            local_release_info=self.local_release_info,
-        )
-        if floor_info is not None and after_dt < floor_info.built_at:
-            return TimeAdjustResult(
-                ok=False,
-                before_ts=before_dt,
-                after_ts=after_dt,
-                delta_seconds=delta_seconds,
-                message=(
-                    f"校正先日時（{format_iso(after_dt)}）は配布パッケージ作成日時"
-                    f"（{format_iso(floor_info.built_at)}）より過去に設定できません。"
-                ),
-            )
-
         clean_reason = sanitize_audit_note_value(reason)
-        if requires_adjust_reason(delta_seconds) and not clean_reason:
+        validation_err = self._validate_adjust_target(
+            after_dt=after_dt,
+            delta_seconds=delta_seconds,
+            clean_reason=clean_reason,
+            usb_mounts=usb_mounts,
+        )
+        if validation_err is not None:
             return TimeAdjustResult(
                 ok=False,
                 before_ts=before_dt,
                 after_ts=after_dt,
                 delta_seconds=delta_seconds,
-                message="1 分を超える巻き戻し、または 1 日を超える大幅な時刻変更には変更理由の入力が必須です。",
+                message=validation_err,
             )
 
         # 3. 最小権限ヘルパー呼び出し
@@ -510,9 +490,7 @@ class ClockGuard:
                 action="TIME_ADJUST",
                 status="ERROR",
                 note="; ".join(note_parts),
-                operator_id=operator_id,
-                operator_name=operator_name,
-                operator_role=operator_role,
+                operator=authed_op,
                 timestamp=before_dt,
             )
             return TimeAdjustResult(
@@ -538,9 +516,7 @@ class ClockGuard:
             action="TIME_ADJUST",
             status="PASS",
             note="; ".join(note_parts),
-            operator_id=operator_id,
-            operator_name=operator_name,
-            operator_role=operator_role,
+            operator=authed_op,
             timestamp=after_dt,
         )
         return TimeAdjustResult(

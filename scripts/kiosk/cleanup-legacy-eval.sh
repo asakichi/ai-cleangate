@@ -21,6 +21,10 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/kiosk/lib-kiosk.sh
+source "$SCRIPT_DIR/lib-kiosk.sh"
+
 SCRIPT_REAL="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 APP_DEST="/opt/ai-cleangate"
 DATA_DEST="/var/lib/cleangate/DATA"
@@ -54,25 +58,6 @@ AI CleanGate 評価機・移行端末 不要パッケージ＆旧ファイル掃
   --yes                 確認プロンプトを自動承認する
   -h, --help            このヘルプを表示
 EOF
-}
-
-require_root() {
-  if [ "$(id -u)" -ne 0 ]; then
-    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
-    exit 1
-  fi
-}
-
-validate_username() {
-  local name="$1"
-  if ! [[ "$name" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
-    echo "[ERROR] ユーザー名の形式が不正です: $name" >&2
-    exit 1
-  fi
-  if [ "$name" = "root" ]; then
-    echo "[ERROR] 安全のため root は --kiosk-user に指定できません。" >&2
-    exit 1
-  fi
 }
 
 resolve_kiosk_home() {
@@ -262,7 +247,7 @@ cleanup_legacy_desktop_and_configs() {
 
 cmd_run() {
   require_root
-  validate_username "$KIOSK_USER"
+  validate_username "$KIOSK_USER" "--kiosk-user" --no-root
   if [ "$DRY_RUN" -eq 0 ] && [ "$ASSUME_YES" -ne 1 ]; then
     if [ ! -t 0 ]; then
       echo "[ERROR] 非対話環境で削除処理を実行する場合は --yes を明示指定してください（確認のみは dry-run サブコマンド）。" >&2
@@ -290,7 +275,7 @@ cmd_run() {
 }
 
 cmd_status() {
-  validate_username "$KIOSK_USER"
+  validate_username "$KIOSK_USER" "--kiosk-user" --no-root
   local kiosk_home
   kiosk_home="$(resolve_kiosk_home)"
   echo "=== AI CleanGate 不要ファイル・Firefox 残存ステータス ==="
@@ -311,7 +296,7 @@ shift || true
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --kiosk-user) KIOSK_USER="${2:-}"; shift 2 ;;
+    --kiosk-user) require_opt_arg "$1" "$#"; KIOSK_USER="$2"; shift 2 ;;
     --keep-firefox) KEEP_FIREFOX=1; shift ;;
     --keep-legacy-home) KEEP_LEGACY_HOME=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;

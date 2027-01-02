@@ -25,6 +25,8 @@ if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
 # インストール先端末の RELEASE_INFO.txt 時刻ズレに影響されず純粋に UI 遷移を検証する
+import src.auth as _auth_mod
+_auth_mod.SCRYPT_N = 1024
 import src.ui.session as ui_session
 ui_session.LOCAL_RELEASE_INFO_PATH = None
 

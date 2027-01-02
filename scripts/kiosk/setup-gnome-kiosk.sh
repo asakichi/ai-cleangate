@@ -23,6 +23,10 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/kiosk/lib-kiosk.sh
+source "$SCRIPT_DIR/lib-kiosk.sh"
+
 GDM_CONF="/etc/gdm3/custom.conf"
 BACKUP_DIR="/etc/cleangate/backups"
 ACCOUNTS_DIR="/var/lib/AccountsService/users"
@@ -60,17 +64,6 @@ ADMIN_USER="cg-admin"
 KIOSK_SESSION="cleangate-kiosk"
 ADMIN_SESSION="ubuntu"
 DEFER_AUTOLOGIN=0
-TMP_FILES=()
-
-cleanup_tmp_files() {
-  local f
-  for f in ${TMP_FILES[@]+"${TMP_FILES[@]}"}; do
-    if [ -n "$f" ] && [ -f "$f" ]; then
-      rm -f "$f"
-    fi
-  done
-}
-trap cleanup_tmp_files EXIT
 
 usage() {
   cat <<'EOF'
@@ -90,13 +83,6 @@ AI CleanGate ロックダウン GNOME Shell Wayland キオスクセットアッ�
   sudo bash scripts/kiosk/setup-gnome-kiosk.sh status [--kiosk-user cleangate] [--admin-user cg-admin]
       現在のキオスクセッション・モード JSON・systemd ユニット・専用 dconf・GDM3 設定を表示する。
 EOF
-}
-
-require_root() {
-  if [ "$(id -u)" -ne 0 ]; then
-    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
-    exit 1
-  fi
 }
 
 update_gdm_autologin() {
@@ -245,16 +231,15 @@ install_kiosk_session_files() {
     "$USER_ENV_GEN_DIR"
 
   local tmp_mode tmp_desktop tmp_gsess tmp_start tmp_target tmp_shell_dconf tmp_app tmp_gen tmp_sh
-  tmp_mode="$(mktemp)"
-  tmp_desktop="$(mktemp)"
-  tmp_gsess="$(mktemp)"
-  tmp_start="$(mktemp)"
-  tmp_target="$(mktemp)"
-  tmp_shell_dconf="$(mktemp)"
-  tmp_app="$(mktemp)"
-  tmp_gen="$(mktemp)"
-  tmp_sh="$(mktemp)"
-  TMP_FILES+=("$tmp_mode" "$tmp_desktop" "$tmp_gsess" "$tmp_start" "$tmp_target" "$tmp_shell_dconf" "$tmp_app" "$tmp_gen" "$tmp_sh")
+  kiosk_mktemp tmp_mode
+  kiosk_mktemp tmp_desktop
+  kiosk_mktemp tmp_gsess
+  kiosk_mktemp tmp_start
+  kiosk_mktemp tmp_target
+  kiosk_mktemp tmp_shell_dconf
+  kiosk_mktemp tmp_app
+  kiosk_mktemp tmp_gen
+  kiosk_mktemp tmp_sh
 
   # 1) GNOME Shell 50 専用キオスクモード JSON
   #    - parentMode="user" からの危険コンポーネント (polkitAgent/keyring/autorunManager/automountManager) と
@@ -543,10 +528,9 @@ install_kiosk_dconf_lockdown() {
   install -d -o root -g root -m 0755 /etc/dconf/profile "$KIOSK_DCONF_DB_DIR" "$KIOSK_DCONF_LOCKS_DIR"
 
   local tmp_prof tmp_cfg tmp_lock
-  tmp_prof="$(mktemp)"
-  tmp_cfg="$(mktemp)"
-  tmp_lock="$(mktemp)"
-  TMP_FILES+=("$tmp_prof" "$tmp_cfg" "$tmp_lock")
+  kiosk_mktemp tmp_prof
+  kiosk_mktemp tmp_cfg
+  kiosk_mktemp tmp_lock
 
   cat > "$tmp_prof" <<'EOF'
 user-db:user
@@ -758,9 +742,8 @@ EOF
 
 install_maintenance_switch_commands() {
   local tmp_enter tmp_exit
-  tmp_enter="$(mktemp)"
-  tmp_exit="$(mktemp)"
-  TMP_FILES+=("$tmp_enter" "$tmp_exit")
+  kiosk_mktemp tmp_enter
+  kiosk_mktemp tmp_exit
 
   cat > "$tmp_enter" <<EOF
 #!/usr/bin/env bash
@@ -867,6 +850,8 @@ EOS
 
 cmd_enable() {
   require_root
+  validate_username "$KIOSK_USER" "--kiosk-user" --no-root
+  validate_username "$ADMIN_USER" "--admin-user" --no-root
   if [ ! -x /usr/bin/gnome-shell ] || [ ! -x /usr/bin/gnome-session ]; then
     echo "[ERROR] /usr/bin/gnome-shell または /usr/bin/gnome-session が見つかりません。" >&2
     exit 1
@@ -919,6 +904,7 @@ cmd_enable() {
 
 cmd_disable() {
   require_root
+  validate_username "$KIOSK_USER" "--kiosk-user" --no-root
   set_accounts_service_session "$KIOSK_USER" "$ADMIN_SESSION"
   update_gdm_autologin "disable" "$KIOSK_USER"
   rm -f \
@@ -984,8 +970,8 @@ shift || true
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --kiosk-user) KIOSK_USER="${2:-}"; shift 2 ;;
-    --admin-user) ADMIN_USER="${2:-}"; shift 2 ;;
+    --kiosk-user) require_opt_arg "$1" "$#"; KIOSK_USER="$2"; shift 2 ;;
+    --admin-user) require_opt_arg "$1" "$#"; ADMIN_USER="$2"; shift 2 ;;
     --defer-autologin) DEFER_AUTOLOGIN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[ERROR] 不明なオプション: $1" >&2; usage; exit 1 ;;

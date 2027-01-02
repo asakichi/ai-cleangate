@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
+import bisect
+import logging
 import re
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from src.common import HYPHEN_CHAR_CLASS, JP_PREFECTURE_PATTERN
+from src.common import (
+    HSPACE_CHAR_CLASS,
+    HYPHEN_CHAR_CLASS,
+    JP_PREFECTURE_PATTERN,
+    ZERO_DIGIT_CLASS,
+)
 from src.config import LOCAL_DICT_PATH
 from src.dictionary import LocalDictionary
+
+_LOG = logging.getLogger(__name__)
+_SHARED_PRESIDIO_LOCK = threading.Lock()
+_SHARED_PRESIDIO_CACHE: tuple[Any, str] | None = None
 
 
 @dataclass
@@ -33,8 +45,8 @@ class AnonymizeResult:
 
 
 _H = HYPHEN_CHAR_CLASS
-_HSPACE = r"[ \t\u3000]"
-_Z0 = r"[0０]"
+_HSPACE = HSPACE_CHAR_CLASS
+_Z0 = ZERO_DIGIT_CLASS
 
 # 日本語向けルールベース正規表現定義（モジュールロード時に事前コンパイル）
 JP_REGEX_PATTERNS: list[tuple[str, str, float]] = [
@@ -45,7 +57,7 @@ JP_REGEX_PATTERNS: list[tuple[str, str, float]] = [
     ),
     (
         "JP_PHONE",
-        rf"(?<!\d)(?:{_Z0}\d{{1,4}}{_H}\d{{1,4}}{_H}\d{{3,4}}|{_Z0}\d{{1,4}}{_HSPACE}?[(（]\d{{1,4}}[)）]{_HSPACE}?\d{{3,4}}|(?:\+|＋)[8８][1１]{_H}?\d{{1,4}}{_H}\d{{1,4}}{_H}\d{{3,4}}|{_Z0}[789７８９]{_Z0}\d{{8}}|{_Z0}[1１][2２]{_Z0}{_H}\d{{3}}{_H}\d{{3}}|{_Z0}[5５][7７]{_Z0}{_H}\d{{3}}{_H}\d{{3}})(?!\d)",
+        rf"(?<!\d)(?:{_Z0}\d{{1,4}}{_H}\d{{1,4}}{_H}\d{{3,4}}|{_Z0}\d{{1,4}}{_HSPACE}?[(（]\d{{1,4}}[)）]{_HSPACE}?\d{{3,4}}|(?:\+|＋)[8８][1１]{_H}?\d{{1,4}}{_H}\d{{1,4}}{_H}\d{{3,4}}|{_Z0}[789７８９]{_Z0}\d{{8}})(?!\d)",
         0.90,
     ),
     (
@@ -95,50 +107,96 @@ def _is_high_priority_structured(match: SpanMatch) -> bool:
     return match.entity_type == "JP_POSTAL_CODE" and match.text.startswith("〒")
 
 
-def _resolve_overlaps(matches: list[SpanMatch]) -> list[SpanMatch]:
-    """重複・包含するスパンを、定型構造化正規表現優先・長いスパン優先・高スコア優先で非重複採用する.
+class _DisjointSpanIndex:
+    """非重複区間集合に対する O(log M) 重複判定・挿入インデックス."""
 
-    開始位置順の直前要素上書きを行わず、優先度順に既存採用区間と非重複なスパンのみを採用することで、
-    Presidio の誤結合スパンを介した電話番号等の連鎖押し出し（ドミノ消失）を防止する。
-    """
+    def __init__(self, initial: list[SpanMatch] | None = None) -> None:
+        self._starts: list[int] = []
+        self._ends: list[int] = []
+        self.items: list[SpanMatch] = []
+        if initial:
+            for item in sorted(initial, key=lambda s: s.start):
+                self._starts.append(item.start)
+                self._ends.append(item.end)
+                self.items.append(item)
+
+    def overlaps(self, start: int, end: int) -> bool:
+        idx = bisect.bisect_left(self._starts, start)
+        if idx > 0 and self._ends[idx - 1] > start:
+            return True
+        if idx < len(self._starts) and self._starts[idx] < end:
+            return True
+        return False
+
+    def try_add(self, match: SpanMatch) -> bool:
+        idx = bisect.bisect_left(self._starts, match.start)
+        if idx > 0 and self._ends[idx - 1] > match.start:
+            return False
+        if idx < len(self._starts) and self._starts[idx] < match.end:
+            return False
+        self._starts.insert(idx, match.start)
+        self._ends.insert(idx, match.end)
+        self.items.insert(idx, match)
+        return True
+
+
+def _adjust_presidio_location_with_jp_addresses(valid: list[SpanMatch]) -> list[SpanMatch]:
+    """JP_ADDRESS (regex) と重複する Presidio LOCATION の誤結合除外・先頭都道府県補完を行う."""
+    jp_addresses = sorted(
+        (m for m in valid if m.source == "regex" and m.entity_type == "JP_ADDRESS"),
+        key=lambda a: a.start,
+    )
+    if not jp_addresses:
+        return valid
+
+    # 開始昇順の配列上で prefix_max_end を単調非減少化することで、
+    # bisect_right(prefix_max_end, m.start) により常に最左の重複 JP_ADDRESS を O(log K) で厳密特定する
+    prefix_max_end: list[int] = []
+    running_max = -1
+    for addr in jp_addresses:
+        if addr.end > running_max:
+            running_max = addr.end
+        prefix_max_end.append(running_max)
+
+    adjusted: list[SpanMatch] = []
+    for m in valid:
+        if m.source == "presidio" and m.entity_type == "LOCATION":
+            cand_i = bisect.bisect_right(prefix_max_end, m.start)
+            overlap_addr: SpanMatch | None = None
+            if cand_i < len(jp_addresses):
+                cand = jp_addresses[cand_i]
+                if m.start < cand.end and m.end > cand.start:
+                    overlap_addr = cand
+            if overlap_addr is not None:
+                if m.end > overlap_addr.end:
+                    tail = m.text[overlap_addr.end - m.start :]
+                    if tail.startswith(("（", "(", "【", "[", "/", "／", "\n", "\r", ",", "、", "。")):
+                        continue
+                if not (m.start <= overlap_addr.start and m.end >= overlap_addr.end):
+                    if m.start > overlap_addr.start and m.end > overlap_addr.end:
+                        prefix = overlap_addr.text[: m.start - overlap_addr.start]
+                        adjusted.append(
+                            SpanMatch(
+                                start=overlap_addr.start,
+                                end=m.end,
+                                entity_type=m.entity_type,
+                                score=m.score,
+                                text=prefix + m.text,
+                                source=m.source,
+                            )
+                        )
+                    continue
+        adjusted.append(m)
+    return adjusted
+
+
+def _resolve_overlaps(matches: list[SpanMatch]) -> list[SpanMatch]:
+    """重複・包含するスパンを、定型構造化正規表現優先・長いスパン優先・高スコア優先で非重複採用する."""
     valid = [m for m in matches if m.end > m.start]
     if len(valid) <= 1:
         return valid
 
-    # JP_ADDRESS (regex) と重複する Presidio LOCATION への対処：
-    # - 末尾が「（最寄駅」等の括弧・区切り記号・改行へはみ出す誤結合 LOCATION は除外し JP_ADDRESS を守る
-    # - 都道府県部分を欠落させつつ末尾が建物名・部屋番号等へ自然に続く LOCATION は開始位置を都道府県先頭へ
-    #   拡張し、都道府県と建物名・部屋番号の双方を漏れなくマスクする
-    jp_addresses = [m for m in valid if m.source == "regex" and m.entity_type == "JP_ADDRESS"]
-    if jp_addresses:
-        adjusted: list[SpanMatch] = []
-        for m in valid:
-            if m.source == "presidio" and m.entity_type == "LOCATION":
-                overlap_addr = next(
-                    (a for a in jp_addresses if m.start < a.end and m.end > a.start),
-                    None,
-                )
-                if overlap_addr is not None:
-                    if m.end > overlap_addr.end:
-                        tail = m.text[overlap_addr.end - m.start :]
-                        if tail.startswith(("（", "(", "【", "[", "/", "／", "\n", "\r", ",", "、", "。")):
-                            continue
-                    if not (m.start <= overlap_addr.start and m.end >= overlap_addr.end):
-                        if m.start > overlap_addr.start and m.end > overlap_addr.end:
-                            prefix = overlap_addr.text[: m.start - overlap_addr.start]
-                            adjusted.append(
-                                SpanMatch(
-                                    start=overlap_addr.start,
-                                    end=m.end,
-                                    entity_type=m.entity_type,
-                                    score=m.score,
-                                    text=prefix + m.text,
-                                    source=m.source,
-                                )
-                            )
-                        continue
-            adjusted.append(m)
-        valid = adjusted
+    valid = _adjust_presidio_location_with_jp_addresses(valid)
 
     ordered = sorted(
         valid,
@@ -150,26 +208,30 @@ def _resolve_overlaps(matches: list[SpanMatch]) -> list[SpanMatch]:
             m.start,
         ),
     )
-    selected: list[SpanMatch] = []
+    index = _DisjointSpanIndex()
     for m in ordered:
-        if any(m.start < s.end and m.end > s.start for s in selected):
-            continue
-        selected.append(m)
-
-    selected.sort(key=lambda m: m.start)
-    return selected
+        index.try_add(m)
+    return index.items
 
 
-# 同一文書内の既出 PERSON（およびフルネーム先頭姓）の敬称付き未検出箇所への伝播定義
-_PROPAGATION_HONORIFICS = r"(?:様|さん|氏|くん|ちゃん)"
+# 同一文書内の既出 PERSON（およびフルネーム先頭姓）の敬称付き未検出箇所への伝播定義（SSOT）
+_HONORIFIC_SUFFIXES: tuple[str, ...] = ("様", "さん", "氏", "くん", "ちゃん")
+_PERSON_ROLE_SUFFIXES: tuple[str, ...] = (
+    "代表取締役", "専務取締役", "常務取締役", "本部長", "支店長",
+    "副社長", "副部長", "副課長", "副所長", "副院長", "副店長",
+    "課長", "部長", "係長", "社長", "専務", "常務", "取締役",
+    "室長", "所長", "店長", "院長", "園長", "校長", "先生",
+    "担当者", "担当", "代表", "主任", "次長",
+)
+_PROPAGATION_HONORIFICS = "(?:" + "|".join(_HONORIFIC_SUFFIXES) + ")"
 # 空白区切り役職、または直前に2文字以上ある複合役職（本部長）を先に安全剥離し、
 # 「山本部長」「藤本部長」のような「〜本＋部長」の姓破壊や「森支店長」の分断を防ぐ
 _TRAILING_SPACED_SUFFIX_RE = re.compile(
-    r"[ \u3000]+(?:様|さん|氏|くん|ちゃん|代表取締役|専務取締役|常務取締役|本部長|支店長|副社長|副部長|副課長|副所長|副院長|副店長|課長|部長|係長|社長|専務|常務|取締役|室長|所長|店長|院長|園長|校長|先生|担当者|担当|代表|主任|次長)$"
+    r"[ \u3000]+(?:" + "|".join(_HONORIFIC_SUFFIXES + _PERSON_ROLE_SUFFIXES) + r")$"
 )
 _TRAILING_HONBUCHO_RE = re.compile(r"(?<=.{2})本部長$")
 _TRAILING_PERSON_SUFFIX_RE = re.compile(
-    r"(?:様|さん|氏|くん|ちゃん|代表取締役|専務取締役|常務取締役|支店長|副社長|副部長|副課長|副所長|副院長|副店長|課長|部長|係長|社長|専務|常務|取締役|室長|所長|店長|院長|園長|校長|先生|担当者|担当|代表|主任|次長)$"
+    r"(?:" + "|".join(_HONORIFIC_SUFFIXES + tuple(r for r in _PERSON_ROLE_SUFFIXES if r != "本部長")) + r")$"
 )
 _KANJI_INITIAL_RE = re.compile(r"^[一-龥々]")
 _SINGLE_KANJI_RE = re.compile(r"^[一-龥]$")
@@ -198,52 +260,11 @@ _NON_NAME_1CHAR_STEMS: frozenset[str] = frozenset(
 )
 _NON_NAME_MULTI_STEMS: frozenset[str] = frozenset(
     {
-        "担当",
-        "担当者",
-        "お客",
-        "お客様",
-        "皆様",
-        "関係",
-        "関係者",
-        "申込者",
-        "利用者",
-        "保護者",
-        "相談者",
-        "対象者",
-        "相手",
-        "先方",
-        "上長",
-        "本人",
-        "家族",
-        "職員",
-        "社員",
-        "部長",
-        "課長",
-        "係長",
-        "社長",
-        "先生",
-        "本部長",
-        "支店長",
-        "副社長",
-        "副部長",
-        "副課長",
-        "副所長",
-        "副院長",
-        "副店長",
-        "取締役",
-        "専務",
-        "常務",
-        "室長",
-        "所長",
-        "店長",
-        "院長",
-        "園長",
-        "校長",
-        "主任",
-        "次長",
-        "代表",
+        "お客", "お客様", "皆様", "関係", "関係者", "申込者",
+        "利用者", "保護者", "相談者", "対象者", "相手", "先方",
+        "上長", "本人", "家族", "職員", "社員",
     }
-)
+) | frozenset(_PERSON_ROLE_SUFFIXES)
 
 
 def _extract_doc_person_stems(matches: list[SpanMatch]) -> list[str]:
@@ -331,13 +352,10 @@ def _propagate_doc_persons(text: str, resolved_matches: list[SpanMatch]) -> list
     pattern = re.compile(
         rf"(?<![一-龥々ァ-ヴーA-Za-z])({stem_alt})(?=[ \u3000]?{_PROPAGATION_HONORIFICS})"
     )
-    selected = list(resolved_matches)
-    added = False
+    index = _DisjointSpanIndex(resolved_matches)
     for m in pattern.finditer(text):
         start, end = m.start(1), m.end(1)
-        if any(start < ex.end and end > ex.start for ex in selected):
-            continue
-        selected.append(
+        index.try_add(
             SpanMatch(
                 start=start,
                 end=end,
@@ -347,11 +365,7 @@ def _propagate_doc_persons(text: str, resolved_matches: list[SpanMatch]) -> list
                 source="doc_person_propagation",
             )
         )
-        added = True
-
-    if added:
-        selected.sort(key=lambda s: s.start)
-    return selected
+    return index.items
 
 
 class JapaneseAnonymizer:
@@ -387,35 +401,46 @@ class JapaneseAnonymizer:
         self.dictionary.reload()
 
     def _init_presidio(self) -> None:
-        try:
-            from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
-            from presidio_analyzer.nlp_engine import NlpEngineProvider
-            from presidio_analyzer.predefined_recognizers import SpacyRecognizer
-        except ImportError:
-            self._analyzer = None
-            self.engine_mode = "regex+dict_fallback(no_presidio)"
-            return
+        global _SHARED_PRESIDIO_CACHE
+        with _SHARED_PRESIDIO_LOCK:
+            if _SHARED_PRESIDIO_CACHE is not None:
+                self._analyzer, self.engine_mode = _SHARED_PRESIDIO_CACHE
+                return
 
-        try:
-            nlp_config = {
-                "nlp_engine_name": "spacy",
-                "models": [{"lang_code": "ja", "model_name": "ja_core_news_md"}],
-            }
-            provider = NlpEngineProvider(nlp_configuration=nlp_config)
-            nlp_engine = provider.create_engine()
+            try:
+                from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
+                from presidio_analyzer.nlp_engine import NlpEngineProvider
+                from presidio_analyzer.predefined_recognizers import SpacyRecognizer
+            except ImportError as exc:
+                _LOG.warning("Presidio import failed; falling back to regex+dict mode: %s", exc)
+                self._analyzer = None
+                self.engine_mode = "regex+dict_fallback(no_presidio)"
+                return
 
-            registry = RecognizerRegistry(supported_languages=["ja"])
-            registry.add_recognizer(SpacyRecognizer(supported_language="ja"))
+            try:
+                nlp_config = {
+                    "nlp_engine_name": "spacy",
+                    "models": [{"lang_code": "ja", "model_name": "ja_core_news_md"}],
+                }
+                provider = NlpEngineProvider(nlp_configuration=nlp_config)
+                nlp_engine = provider.create_engine()
 
-            self._analyzer = AnalyzerEngine(
-                nlp_engine=nlp_engine,
-                registry=registry,
-                supported_languages=["ja"],
-            )
-            self.engine_mode = "presidio+spacy(ja_core_news_md)+regex+dict"
-        except Exception as exc:
-            self._analyzer = None
-            self.engine_mode = f"regex+dict_fallback({type(exc).__name__})"
+                registry = RecognizerRegistry(supported_languages=["ja"])
+                registry.add_recognizer(SpacyRecognizer(supported_language="ja"))
+
+                analyzer = AnalyzerEngine(
+                    nlp_engine=nlp_engine,
+                    registry=registry,
+                    supported_languages=["ja"],
+                )
+                mode = "presidio+spacy(ja_core_news_md)+regex+dict"
+                _SHARED_PRESIDIO_CACHE = (analyzer, mode)
+                self._analyzer = analyzer
+                self.engine_mode = mode
+            except Exception as exc:
+                _LOG.warning("Presidio/spaCy initialization failed; falling back to regex+dict mode: %s", exc)
+                self._analyzer = None
+                self.engine_mode = f"regex+dict_fallback({type(exc).__name__})"
 
     def _detect_with_regex_and_dict(self, text: str) -> list[SpanMatch]:
         matches: list[SpanMatch] = []
@@ -497,10 +522,17 @@ class JapaneseAnonymizer:
             entity_counts[m.entity_type] = entity_counts.get(m.entity_type, 0) + 1
             replacements.append((m.start, m.end, tag))
 
-        # 後ろから置換してインデックスずれを防ぐ
-        buf = text
-        for start, end, tag in reversed(replacements):
-            buf = buf[:start] + tag + buf[end:]
+        # 前方チャンク結合により O(N + K) で置換済み文字列を構築
+        chunks: list[str] = []
+        cursor = 0
+        for start, end, tag in replacements:
+            if start > cursor:
+                chunks.append(text[cursor:start])
+            chunks.append(tag)
+            cursor = end
+        if cursor < len(text):
+            chunks.append(text[cursor:])
+        buf = "".join(chunks)
 
         return AnonymizeResult(
             original_text=text,

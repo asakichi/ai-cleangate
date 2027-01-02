@@ -13,16 +13,12 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/kiosk/lib-kiosk.sh
+source "$SCRIPT_DIR/lib-kiosk.sh"
+
 POLICY_DIR="/etc/opt/chrome/policies/managed"
 POLICY_FILE="/etc/opt/chrome/policies/managed/cleangate-kiosk.json"
-TMP_POLICY=""
-
-cleanup_tmp_policy() {
-  if [ -n "${TMP_POLICY:-}" ] && [ -f "$TMP_POLICY" ]; then
-    rm -f "$TMP_POLICY"
-  fi
-}
-trap cleanup_tmp_policy EXIT
 
 usage() {
   cat <<'EOF'
@@ -38,13 +34,6 @@ AI CleanGate Google Chrome マネージドポリシー設定スクリプト (set
   sudo bash scripts/kiosk/setup-chrome-policy.sh status
       配置状態と JSON 整合性を表示する。
 EOF
-}
-
-require_root() {
-  if [ "$(id -u)" -ne 0 ]; then
-    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
-    exit 1
-  fi
 }
 
 render_chrome_policy_json() {
@@ -101,14 +90,14 @@ EOF
 
 cmd_enable() {
   require_root
-  TMP_POLICY="$(mktemp)"
-  render_chrome_policy_json > "$TMP_POLICY"
-  python3 -m json.tool "$TMP_POLICY" >/dev/null
+  local tmp_policy
+  kiosk_mktemp tmp_policy
+  render_chrome_policy_json > "$tmp_policy"
+  python3 -m json.tool "$tmp_policy" >/dev/null
 
   install -d -o root -g root -m 0755 "$POLICY_DIR"
-  install -o root -g root -m 0644 "$TMP_POLICY" "$POLICY_FILE"
-  rm -f "$TMP_POLICY"
-  TMP_POLICY=""
+  install -o root -g root -m 0644 "$tmp_policy" "$POLICY_FILE"
+  rm -f "$tmp_policy"
 
   echo "[完了] Google Chrome マネージドポリシーを配置しました: $POLICY_FILE"
 }

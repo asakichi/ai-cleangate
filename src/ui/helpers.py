@@ -24,11 +24,7 @@ from src.bcp_backup import BcpInspectResult
 from src.clock_guard import ClockStatus
 from src.config import (
     SUPPORTED_EXTENSIONS,
-    USB_AUDIT_EXPORT_DIRNAME,
-    USB_BACKUP_EXPORT_DIRNAME,
-    USB_DICT_EXPORT_DIRNAME,
-    USB_ERROR_DIRNAME,
-    USB_OUTPUT_DIRNAME,
+    USB_EXCLUDED_SCAN_DIRS,
     find_usb_mounts,
 )
 from src.dictionary import STANDARD_DICTIONARY_CATEGORY_LABELS
@@ -85,6 +81,8 @@ AUDIT_ACTION_LABELS: dict[str, str] = {
     "MAINTENANCE_MODE_ENTER": "保守モードへ切替",
 }
 
+AUDIT_ACTION_FILTER_OPTIONS: tuple[str, ...] = tuple(AUDIT_ACTION_LABELS.keys())
+
 AUDIT_STATUS_LABELS: dict[str, str] = {
     "PASS": "正常",
     "WARN": "注意",
@@ -117,22 +115,7 @@ DETECTION_PRESETS: tuple[tuple[str, str, float], ...] = (
     ("relaxed", "やや緩め（誤検出を減らす）", 0.70),
 )
 
-_USB_INPUT_EXCLUDED_DIRS: frozenset[str] = frozenset(
-    {
-        USB_OUTPUT_DIRNAME,
-        USB_ERROR_DIRNAME,
-        USB_AUDIT_EXPORT_DIRNAME,
-        USB_DICT_EXPORT_DIRNAME,
-        USB_BACKUP_EXPORT_DIRNAME,
-        "辞書_更新",
-        "UPDATE_DICT",
-        "UPDATE",
-        "04_CleanData",
-        "05_Error_Files",
-        "System Volume Information",
-        "$RECYCLE.BIN",
-    }
-)
+_USB_INPUT_EXCLUDED_DIRS: frozenset[str] = USB_EXCLUDED_SCAN_DIRS
 
 
 def normalize_pin_input(raw: str) -> str:

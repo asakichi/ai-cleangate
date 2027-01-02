@@ -15,6 +15,7 @@ KIOSK_DIR = PROJECT_ROOT / "scripts" / "kiosk"
 BUNDLE_PS1 = PROJECT_ROOT / "scripts" / "cleangate-bundle.ps1"
 
 KIOSK_SHELL_SCRIPTS = [
+    KIOSK_DIR / "lib-kiosk.sh",
     KIOSK_DIR / "setup-kiosk-accounts.sh",
     KIOSK_DIR / "setup-grub-lock.sh",
     KIOSK_DIR / "cleangate-usbguard.sh",
@@ -232,7 +233,12 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert "exec /usr/bin/gnome-session --session=cleangate-kiosk" in gnome_sh
     assert "DesktopNames=cleangate-kiosk;GNOME" in gnome_sh
     assert 'if [ "\\$(/usr/bin/id -un 2>/dev/null || true)" = "${KIOSK_USER}" ]; then' in gnome_sh
-    assert 'TMP_FILES[@]+"${TMP_FILES[@]}"' in gnome_sh
+    # lib-kiosk.sh 共通ライブラリの安全な配列展開・USB検出不変条件
+    lib_sh = (KIOSK_DIR / "lib-kiosk.sh").read_text(encoding="utf-8")
+    assert '_KIOSK_TMP_PATHS[@]+"${_KIOSK_TMP_PATHS[@]}"' in lib_sh
+    assert 'mountpoint -q "$d"' in lib_sh
+    assert 'source "$SCRIPT_DIR/lib-kiosk.sh"' in gnome_sh
+    assert "kiosk_mktemp tmp_mode" in gnome_sh
     assert "restrict_panel_helper_tools" in gnome_sh
     assert "restore_panel_helper_tools" in gnome_sh
     assert "/usr/lib/mozc/mozc_tool" in gnome_sh
@@ -403,9 +409,9 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
                         f"Function local var ${lv} referenced in EXIT trap in {sh_path.name}"
                     )
 
-    # setup-chrome-policy.sh: グローバル TMP_POLICY による安全な EXIT trap ＆ Ctrl+T 詰まり防止ポリシー確認
-    assert "TMP_POLICY=" in chrome_sh
-    assert "cleanup_tmp_policy" in chrome_sh
+    # setup-chrome-policy.sh: lib-kiosk.sh 経由の安全な EXIT trap ＆ Ctrl+T 詰まり防止ポリシー確認
+    assert 'source "$SCRIPT_DIR/lib-kiosk.sh"' in chrome_sh
+    assert "kiosk_mktemp tmp_policy" in chrome_sh
     assert '"NewTabPageLocation": "http://127.0.0.1:8501"' in chrome_sh
     assert '"HomepageLocation": "http://127.0.0.1:8501"' in chrome_sh
     assert '"HomepageIsNewTabPage": false' in chrome_sh
@@ -455,7 +461,7 @@ def test_chrome_policy_systemd_units_and_hardening_invariants() -> None:
     assert "setup-gnome-kiosk.sh\" enable --defer-autologin" in all_sh
     assert "cleanup-legacy-eval.sh\" run --yes" in all_sh
     assert "/usr/local/sbin/cleangate-exit-maintenance" in all_sh
-    assert 'mountpoint -q "$d"' in all_sh
+    assert 'detect_safe_usb_dir "$USB_DIR"' in all_sh
 
     # cleanup-legacy-eval.sh: 安全ガード（Chrome 確認・APT先削除→host-hunspell解除→Snap削除・--autoremove 不使用・root拒否・旧DATA退避）
     clean_sh = (KIOSK_DIR / "cleanup-legacy-eval.sh").read_text(encoding="utf-8")

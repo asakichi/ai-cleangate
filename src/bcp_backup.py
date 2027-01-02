@@ -159,9 +159,15 @@ def _finalize_snapshot_journal(db_path: Path) -> None:
         Path(f"{db_path}{ext}").unlink(missing_ok=True)
 
 
+def _connect_readonly(db_path: Path) -> sqlite3.Connection:
+    """ステージング DB 検証用の読み取り専用 SQLite 接続を開く（不要な WAL/SHM 生成を防止）."""
+    uri = f"{Path(db_path).resolve().as_uri()}?mode=ro"
+    return sqlite3.connect(uri, uri=True, timeout=5.0)
+
+
 def _verify_required_tables(db_path: Path, required_tables: tuple[str, ...]) -> None:
-    """復元前ステージング DB に必須テーブルが存在することを事前検証する."""
-    with closing(sqlite3.connect(str(db_path), timeout=5.0)) as conn:
+    """復元前ステージング DB に必須テーブルが存在することを読み取り専用で事前検証する."""
+    with closing(_connect_readonly(db_path)) as conn:
         existing = {
             str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
@@ -173,7 +179,7 @@ def _verify_required_tables(db_path: Path, required_tables: tuple[str, ...]) -> 
 
 
 def _verify_sqlite_integrity(db_path: Path) -> None:
-    with closing(sqlite3.connect(str(db_path), timeout=5.0)) as conn:
+    with closing(_connect_readonly(db_path)) as conn:
         row = conn.execute("PRAGMA integrity_check;").fetchone()
     if row is None or str(row[0]).strip().lower() != "ok":
         raise ValueError(f"SQLite データベース整合性検査に失敗しました: {Path(db_path).name}")
@@ -188,7 +194,7 @@ def _collect_db_counts(audit_db: Path, dict_db: Path) -> dict[str, int]:
         "active_dictionary_terms": 0,
         "dictionary_packs": 0,
     }
-    with closing(sqlite3.connect(str(audit_db), timeout=5.0)) as aconn:
+    with closing(_connect_readonly(audit_db)) as aconn:
         tables = {
             str(r[0]) for r in aconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
@@ -200,7 +206,7 @@ def _collect_db_counts(audit_db: Path, dict_db: Path) -> dict[str, int]:
         if "audit_logs" in tables:
             counts["audit_logs"] = int(aconn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0])
 
-    with closing(sqlite3.connect(str(dict_db), timeout=5.0)) as dconn:
+    with closing(_connect_readonly(dict_db)) as dconn:
         tables = {
             str(r[0]) for r in dconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
@@ -746,12 +752,20 @@ def _verify_restore_clock_bounds(
     *,
     now_dt: datetime,
     local_release_info: Path | None,
+    restored_trusted_latest_iso: str | None = None,
 ) -> tuple[bool, BcpRestoreResult | None]:
     """復元先端末時刻の下限違反チェックおよび 30 日超経過時の時刻確認要否を判定する."""
-    staged_ref = AuditLogger(staged_audit, enforce_clock_guard=False).get_clock_reference_state()
+    if restored_trusted_latest_iso is None:
+        trusted_latest_ts = AuditLogger(staged_audit, enforce_clock_guard=False).get_clock_reference_state().trusted_latest_ts
+    elif restored_trusted_latest_iso == "":
+        trusted_latest_ts = None
+    else:
+        trusted_latest_ts = parse_iso(restored_trusted_latest_iso)
+        if trusted_latest_ts is None:
+            trusted_latest_ts = AuditLogger(staged_audit, enforce_clock_guard=False).get_clock_reference_state().trusted_latest_ts
     lower_candidates: list[tuple[datetime, str]] = []
-    if staged_ref.trusted_latest_ts is not None:
-        lower_candidates.append((staged_ref.trusted_latest_ts, "バックアップ内の最新監査記録"))
+    if trusted_latest_ts is not None:
+        lower_candidates.append((trusted_latest_ts, "バックアップ内の最新監査記録"))
     created_dt = parse_iso(str(manifest.get("created_at", "")))
     if created_dt is not None:
         lower_candidates.append((created_dt, "バックアップ作成日時"))
@@ -774,8 +788,8 @@ def _verify_restore_clock_bounds(
             )
 
     requires_clock_confirmation = bool(
-        staged_ref.trusted_latest_ts is not None
-        and (now_dt - staged_ref.trusted_latest_ts) > timedelta(days=FUTURE_JUMP_GUARD_DAYS)
+        trusted_latest_ts is not None
+        and (now_dt - trusted_latest_ts) > timedelta(days=FUTURE_JUMP_GUARD_DAYS)
     )
     return requires_clock_confirmation, None
 
@@ -1053,6 +1067,7 @@ def restore_bcp_backup(
             staged.manifest,
             now_dt=now_dt,
             local_release_info=local_release_info,
+            restored_trusted_latest_iso=staged.restored_trusted_latest_iso,
         )
         if clock_err is not None:
             return clock_err

@@ -11,9 +11,12 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import json
+import logging
 from pathlib import Path
 import sqlite3
 from typing import Any, Callable
+
+_LOG = logging.getLogger(__name__)
 
 from src.audit_migration import (
     LEGACY_MARKER,
@@ -478,7 +481,8 @@ class AuditLogger:
             floor_ts, label = self.release_floor_provider()
             if floor_ts is not None:
                 return _now_jst(floor_ts), str(label or "")
-        except Exception:
+        except (OSError, ValueError, TypeError) as exc:
+            _LOG.warning("Failed to resolve release floor timestamp: %s", exc)
             return None, ""
         return None, ""
 
@@ -1007,17 +1011,24 @@ class AuditLogger:
                         cutoff_timestamp=cutoff_iso,
                     )
 
-                # 安全弁②: OS 時計異常（巻き戻し／30日超の未来飛び）時は誤消去を防止してスキップ
+                # 安全弁②: OS 時計異常（巻き戻し／30日超の未来飛び／リリース下限違反）時は誤消去を防止してスキップ
+                pre_ref = _compute_clock_reference_from_rows(rows)
                 if enforce_clock_guard:
-                    ref_state = _compute_clock_reference_from_rows(rows)
-                    clock_anomaly = detect_clock_anomaly(now_dt, ref_state.trusted_latest_ts)
+                    floor_ts, floor_label = self._resolve_release_floor()
+                    clock_anomaly = detect_clock_anomaly(
+                        now_dt,
+                        pre_ref.trusted_latest_ts,
+                        release_floor_ts=floor_ts,
+                        release_floor_label=floor_label,
+                    )
                     if clock_anomaly is not None:
                         anomaly_kind = clock_anomaly[0]
-                        skip_code = (
-                            "clock_rollback_guard"
-                            if anomaly_kind == "rollback"
-                            else "clock_future_jump_guard"
-                        )
+                        if anomaly_kind == "rollback":
+                            skip_code = "clock_rollback_guard"
+                        elif anomaly_kind == "release_floor":
+                            skip_code = "clock_release_floor_guard"
+                        else:
+                            skip_code = "clock_future_jump_guard"
                         conn.execute("COMMIT")
                         return RetentionPruneResult(
                             pruned_count=0,
@@ -1053,7 +1064,6 @@ class AuditLogger:
                     )
 
                 # ローテーションで削除される行に最終点検や最古信頼時刻が含まれる場合も audit_meta へ保全する
-                pre_ref = _compute_clock_reference_from_rows(rows)
                 if pre_ref.latest_check_or_adjust_ts is not None:
                     existing_meta_chk = conn.execute(
                         "SELECT value FROM audit_meta WHERE key = ?",

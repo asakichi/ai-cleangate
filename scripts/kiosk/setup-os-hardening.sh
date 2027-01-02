@@ -18,6 +18,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/kiosk/lib-kiosk.sh
+source "$SCRIPT_DIR/lib-kiosk.sh"
+
 BACKUP_DIR="/etc/cleangate/backups"
 SYSCTL_CONF="/etc/sysctl.d/99-cleangate-kiosk.conf"
 LOGIND_DROPIN_DIR="/etc/systemd/logind.conf.d"
@@ -64,16 +67,9 @@ AI CleanGate OS 堅牢化スクリプト (setup-os-hardening.sh)
 EOF
 }
 
-require_root() {
-  if [ "$(id -u)" -ne 0 ]; then
-    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
-    exit 1
-  fi
-}
-
 apply_sysctl() {
   local tmp
-  tmp="$(mktemp)"
+  kiosk_mktemp tmp
   cat > "$tmp" <<'EOF'
 # AI CleanGate Kiosk Kernel Hardening
 kernel.sysrq = 0
@@ -91,7 +87,7 @@ EOF
 apply_logind() {
   install -d -o root -g root -m 0755 "$LOGIND_DROPIN_DIR"
   local tmp
-  tmp="$(mktemp)"
+  kiosk_mktemp tmp
   cat > "$tmp" <<'EOF'
 # AI CleanGate Kiosk: VT切替・電源ボタン誤動作抑止（ノートPCフタ閉めサスペンドは維持）
 [Login]
@@ -121,14 +117,13 @@ apply_dconf_lockdown() {
   fi
 
   local tmp_cfg tmp_lock
-  tmp_cfg="$(mktemp)"
-  tmp_lock="$(mktemp)"
+  kiosk_mktemp tmp_cfg
+  kiosk_mktemp tmp_lock
 
+  # 共通 local.d には全ユーザー共通の Wayland VT 切替遮断・a11y・画面ロック抑止のみ配置し、
+  # キオスク専用の WM/Shell 操作制限は setup-gnome-kiosk.sh (cleangate-kiosk.d) へ分離して cg-admin 保守操作を非汚染とする
   cat > "$tmp_cfg" <<'EOF'
-# AI CleanGate Kiosk: Wayland VT切替・シェルショートカット・不要 a11y ショートカット無効化
-[org/gnome/mutter]
-overlay-key=''
-
+# AI CleanGate Kiosk: 共通 local.d（Wayland VT切替・不要 a11y・スリープ復帰ロック抑止）
 [org/gnome/mutter/wayland/keybindings]
 switch-to-session-1=@as []
 switch-to-session-2=@as []
@@ -142,20 +137,6 @@ switch-to-session-9=@as []
 switch-to-session-10=@as []
 switch-to-session-11=@as []
 switch-to-session-12=@as []
-
-[org/gnome/desktop/wm/keybindings]
-close=@as []
-minimize=@as []
-switch-applications=@as []
-switch-windows=@as []
-panel-main-menu=@as []
-panel-run-dialog=@as []
-show-desktop=@as []
-
-[org/gnome/shell/keybindings]
-toggle-overview=@as []
-show-screen-recording-ui=@as []
-show-screenshot-ui=@as []
 
 [org/gnome/desktop/a11y/keyboard]
 enable=false
@@ -173,7 +154,6 @@ ubuntu-lock-on-suspend=false
 EOF
 
   cat > "$tmp_lock" <<'EOF'
-/org/gnome/mutter/overlay-key
 /org/gnome/mutter/wayland/keybindings/switch-to-session-1
 /org/gnome/mutter/wayland/keybindings/switch-to-session-2
 /org/gnome/mutter/wayland/keybindings/switch-to-session-3
@@ -186,16 +166,6 @@ EOF
 /org/gnome/mutter/wayland/keybindings/switch-to-session-10
 /org/gnome/mutter/wayland/keybindings/switch-to-session-11
 /org/gnome/mutter/wayland/keybindings/switch-to-session-12
-/org/gnome/desktop/wm/keybindings/close
-/org/gnome/desktop/wm/keybindings/minimize
-/org/gnome/desktop/wm/keybindings/switch-applications
-/org/gnome/desktop/wm/keybindings/switch-windows
-/org/gnome/desktop/wm/keybindings/panel-main-menu
-/org/gnome/desktop/wm/keybindings/panel-run-dialog
-/org/gnome/desktop/wm/keybindings/show-desktop
-/org/gnome/shell/keybindings/toggle-overview
-/org/gnome/shell/keybindings/show-screen-recording-ui
-/org/gnome/shell/keybindings/show-screenshot-ui
 /org/gnome/desktop/a11y/keyboard/enable
 /org/gnome/desktop/a11y/keyboard/stickykeys-enable
 /org/gnome/desktop/a11y/keyboard/slowkeys-enable
@@ -223,7 +193,7 @@ apply_nftables() {
   fi
 
   local tmp
-  tmp="$(mktemp)"
+  kiosk_mktemp tmp
   cat > "$tmp" <<'EOF'
 #!/usr/sbin/nft -f
 # AI CleanGate Kiosk Firewall: loopback (127.0.0.1 / ::1) のみ許可、外部通信を全遮断
@@ -277,7 +247,7 @@ apply_auditd_rules() {
   fi
   install -d -o root -g root -m 0750 /etc/audit/rules.d
   local tmp
-  tmp="$(mktemp)"
+  kiosk_mktemp tmp
   cat > "$tmp" <<'EOF'
 # AI CleanGate Kiosk Audit Rules (ディレクトリ単位監視によりファイル再生成・inode置換後も監視を維持)
 -w /etc/usbguard/ -p wa -k cleangate_usbguard
@@ -323,7 +293,7 @@ cmd_enable() {
   apply_auditd_rules
   if [ -f "$SCRIPT_DIR/../cleangate-airgap.sh" ]; then
     local tmp_ag
-    tmp_ag="$(mktemp)"
+    kiosk_mktemp tmp_ag
     tr -d '\r' < "$SCRIPT_DIR/../cleangate-airgap.sh" > "$tmp_ag"
     install -o root -g root -m 0755 "$tmp_ag" /usr/local/sbin/cleangate-airgap
     rm -f "$tmp_ag"

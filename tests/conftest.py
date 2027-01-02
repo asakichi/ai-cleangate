@@ -10,11 +10,30 @@ from pathlib import Path
 
 import pytest
 
+import src.auth as auth_mod
 from src.audit_log import AuditLogger
 from src.auth import AuthStore
 from src.common import JST
 from src.config import DataPaths
+import src.crypto_archive as crypto_archive_mod
 from src.dictionary import LocalDictionary
+
+# テスト実行高速化用の軽量 KDF コスト（本番定数自体は production_kdf マーカー付きテストで独立検証する）
+_TEST_FAST_SCRYPT_N = 1024
+_TEST_FAST_PBKDF2_ITERATIONS = 1000
+
+
+@pytest.fixture(autouse=True)
+def _fast_kdf_for_tests(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """通常テストの scrypt / PBKDF2 計算を高速化する（production_kdf マーカー付与時は本番定数を維持）."""
+    if request.node.get_closest_marker("production_kdf") is not None:
+        return
+    monkeypatch.setattr(auth_mod, "SCRYPT_N", _TEST_FAST_SCRYPT_N)
+    monkeypatch.setattr(auth_mod, "PBKDF2_ITERATIONS", _TEST_FAST_PBKDF2_ITERATIONS)
+    monkeypatch.setattr(crypto_archive_mod, "SCRYPT_N", _TEST_FAST_SCRYPT_N)
 
 
 @dataclass(frozen=True)

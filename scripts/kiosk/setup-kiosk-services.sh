@@ -14,6 +14,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/kiosk/lib-kiosk.sh
+source "$SCRIPT_DIR/lib-kiosk.sh"
 PRIVD_DEST_DIR="/usr/local/libexec/cleangate-privd"
 PRIVD_DEST="$PRIVD_DEST_DIR/cleangate-privd.py"
 PRIVD_UNIT="/etc/systemd/system/cleangate-privd.service"
@@ -36,13 +38,6 @@ AI CleanGate systemd サービス構築スクリプト (setup-kiosk-services.sh)
 EOF
 }
 
-require_root() {
-  if [ "$(id -u)" -ne 0 ]; then
-    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
-    exit 1
-  fi
-}
-
 cmd_enable() {
   require_root
 
@@ -63,7 +58,7 @@ cmd_enable() {
   echo "[1/4] cleangate-privd 本体 ($PRIVD_DEST) を配置しています..."
   install -d -o root -g root -m 0755 "$PRIVD_DEST_DIR"
   local tmp_py
-  tmp_py="$(mktemp)"
+  kiosk_mktemp tmp_py
   tr -d '\r' < "$SCRIPT_DIR/cleangate-privd.py" > "$tmp_py"
   install -o root -g root -m 0755 "$tmp_py" "$PRIVD_DEST"
   rm -f "$tmp_py"
@@ -71,7 +66,7 @@ cmd_enable() {
   # 既存の時刻校正スクリプトも配置されていなければ配置
   if [ ! -x /usr/local/sbin/cleangate-set-time ] && [ -f "$SCRIPT_DIR/../cleangate-set-time.sh" ]; then
     local tmp_clk
-    tmp_clk="$(mktemp)"
+    kiosk_mktemp tmp_clk
     tr -d '\r' < "$SCRIPT_DIR/../cleangate-set-time.sh" > "$tmp_clk"
     install -o root -g root -m 0755 "$tmp_clk" /usr/local/sbin/cleangate-set-time
     rm -f "$tmp_clk"

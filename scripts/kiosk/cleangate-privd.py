@@ -15,6 +15,7 @@ Unix ドメインソケット経由で最小限の特権操作 5 種のみを安
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -207,8 +208,8 @@ def detect_bootkey_presence(
                         role = "unknown"
                     memo = _sanitize_memo(entry.get("memo"))
                     active_slots.append({"serial": serial, "role": role, "memo": memo})
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            _audit_log("WARN", f"bootkey ledger unreadable or malformed ({bootkey_ledger_path}): {exc}")
 
     connected_serials: set[str] = set()
     if sysfs_usb_dir.is_dir():
@@ -332,6 +333,7 @@ class PrivilegedDispatcher:
         self.disk_by_label_dir = Path(disk_by_label_dir)
         self.runner = runner
         self.deferred_delay_sec = max(0.0, float(deferred_delay_sec))
+        self._usb_lock = threading.Lock()
 
     def handle_raw_request(self, raw_bytes: bytes, *, peer_uid: int | None = None, peer_pid: int | None = None) -> DispatchOutcome:
         """受信バイト列を検証し、ディスパッチ結果を返す."""
@@ -401,7 +403,10 @@ class PrivilegedDispatcher:
             detail = (res.stderr or res.stdout or f"exit={res.returncode}").strip()
             _audit_log("ERROR", f"action=set_time fallback failed rc={res.returncode}")
             return DispatchOutcome({"ok": False, "message": f"OS 時刻の更新に失敗しました: {detail}"})
-        self.runner(["hwclock", "--systohc"], 10.0)
+        hw_res = self.runner(["hwclock", "--systohc"], 10.0)
+        if hw_res.returncode != 0:
+            hw_detail = (hw_res.stderr or hw_res.stdout or f"exit={hw_res.returncode}").strip()
+            _audit_log("WARN", f"action=set_time hwclock sync failed rc={hw_res.returncode} detail={hw_detail[:160]}")
         return DispatchOutcome({"ok": True, "message": f"OS 時刻を {validated} へ更新しました。"})
 
     def _resolve_parent_block_device(self, device: str) -> str | None:
@@ -417,6 +422,16 @@ class PrivilegedDispatcher:
         return device
 
     def _handle_eject_usb(
+        self,
+        payload: dict[str, Any],
+        *,
+        peer_uid: int | None,
+        peer_pid: int | None,
+    ) -> DispatchOutcome:
+        with self._usb_lock:
+            return self._handle_eject_usb_locked(payload, peer_uid=peer_uid, peer_pid=peer_pid)
+
+    def _handle_eject_usb_locked(
         self,
         payload: dict[str, Any],
         *,
@@ -594,6 +609,9 @@ class PrivdServer:
         self.peer_cred_fn = peer_cred_fn
         self._stop_event = threading.Event()
         self._sock: socket.socket | None = None
+        self._deferred_lock = threading.Lock()
+        self._deferred_threads: list[threading.Thread] = []
+        self._max_workers = 4
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -603,6 +621,18 @@ class PrivdServer:
                 sock.close()
             except OSError:
                 pass
+
+    def join_deferred(self, *, timeout: float = 5.0) -> None:
+        """起動済みの遅延実行スレッド（power / enter_maintenance）の完了を有限時間で待機する."""
+        with self._deferred_lock:
+            threads = list(self._deferred_threads)
+            self._deferred_threads = [t for t in threads if t.is_alive()]
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        for t in threads:
+            rem = max(0.0, deadline - time.monotonic())
+            if rem <= 0.0:
+                break
+            t.join(timeout=rem)
 
     def _prepare_socket(self) -> socket.socket:
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
@@ -657,8 +687,11 @@ class PrivdServer:
                 pass
 
         if deferred_fn is not None:
-            t = threading.Thread(target=deferred_fn, daemon=True)
-            t.start()
+            t = threading.Thread(target=deferred_fn, daemon=False)
+            with self._deferred_lock:
+                self._deferred_threads = [th for th in self._deferred_threads if th.is_alive()]
+                self._deferred_threads.append(t)
+                t.start()
 
     @staticmethod
     def _send_json(conn: socket.socket, obj: dict[str, Any]) -> None:
@@ -674,17 +707,19 @@ class PrivdServer:
             "INFO",
             f"listening on {self.socket_path} (allowed_uid={self.allowed_uid}, allowed_gid={self.allowed_gid})",
         )
+        # 長時間操作（eject_usb 等）が短時間照会（check_bootkey_status）を詰まらせないよう有界ワーカーで処理
         try:
-            while not self._stop_event.is_set():
-                try:
-                    conn, _ = self._sock.accept()
-                except socket.timeout:
-                    continue
-                except OSError:
-                    if self._stop_event.is_set():
-                        break
-                    raise
-                self._handle_client(conn)
+            with ThreadPoolExecutor(max_workers=self._max_workers, thread_name_prefix="privd-worker") as pool:
+                while not self._stop_event.is_set():
+                    try:
+                        conn, _ = self._sock.accept()
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        if self._stop_event.is_set():
+                            break
+                        raise
+                    pool.submit(self._handle_client, conn)
         finally:
             try:
                 self._sock.close()
@@ -695,6 +730,7 @@ class PrivdServer:
                     self.socket_path.unlink()
             except OSError:
                 pass
+            self.join_deferred(timeout=5.0)
             _audit_log("INFO", "stopped cleanly")
 
 

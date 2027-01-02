@@ -8,11 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-APP_VERSION = "1.44"
-APP_BUILD_NUMBER = "2027010209"
-BUILD_TIMESTAMP = "2027-01-02 14:43 JST"
-_BUILD_AT_LINE_RE = re.compile(r"^\s*Built\s+At\s*:\s*(.+?)\s*$", re.IGNORECASE)
-_BUILD_NO_LINE_RE = re.compile(r"^\s*Build\s+No\s*:\s*([0-9]{10})\s*$", re.IGNORECASE)
+APP_VERSION = "1.45"
+APP_BUILD_NUMBER = "2027010210"
+BUILD_TIMESTAMP = "2027-01-02 15:25 JST"
 
 # プロジェクトルート（src/ の親ディレクトリ）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -42,6 +40,28 @@ USB_AUDIT_EXPORT_DIRNAME = "監査ログ_出力"
 USB_DICT_EXPORT_DIRNAME = "辞書_出力"
 USB_BACKUP_EXPORT_DIRNAME = "バックアップ_出力"
 
+# USB 入力ファイル探索・元ファイル自動削除で常に除外するシステム／出力フォルダ名（SSOT）
+USB_EXCLUDED_SCAN_DIRS: frozenset[str] = frozenset(
+    {
+        USB_OUTPUT_DIRNAME,
+        USB_ERROR_DIRNAME,
+        USB_AUDIT_EXPORT_DIRNAME,
+        USB_DICT_EXPORT_DIRNAME,
+        USB_BACKUP_EXPORT_DIRNAME,
+        "辞書_更新",
+        "UPDATE_DICT",
+        "UPDATE",
+        "04_CleanData",
+        "05_Error_Files",
+        "System Volume Information",
+        "$RECYCLE.BIN",
+    }
+)
+
+# オフライン時刻校正の許容年範囲（SSOT）
+VALID_CLOCK_YEAR_MIN = 2020
+VALID_CLOCK_YEAR_MAX = 2099
+
 # 暗号化バックアップ・任意暗号化辞書のパスフレーズ長規定（案A①: 最低 12 文字以上）
 MIN_PASSPHRASE_LENGTH = 12
 MAX_PASSPHRASE_LENGTH = 256
@@ -57,7 +77,14 @@ CLOCK_REMINDER_DAYS = 30
 CLOCK_LARGE_ROLLBACK_SECONDS = 60
 CLOCK_LARGE_DELTA_SECONDS = 86400
 CLOCK_HELPER_PATH = Path("/usr/local/sbin/cleangate-set-time")
-PRIVD_SOCKET_PATH = Path(os.environ.get("CLEANGATE_PRIVD_SOCKET", "/run/cleangate-privd/control.sock"))
+_DEFAULT_PRIVD_SOCKET_STR = "/run/cleangate-privd/control.sock"
+PRIVD_SOCKET_PATH = Path(os.environ.get("CLEANGATE_PRIVD_SOCKET", _DEFAULT_PRIVD_SOCKET_STR))
+
+
+def get_privd_socket_path() -> Path:
+    """特権ヘルパーソケットパスを環境変数 CLEANGATE_PRIVD_SOCKET から動的解決する."""
+    override = os.environ.get("CLEANGATE_PRIVD_SOCKET", "").strip()
+    return Path(override) if override else Path(_DEFAULT_PRIVD_SOCKET_STR)
 KIOSK_USB_MOUNT_BASE = Path("/run/cleangate-usb")
 RELEASE_INFO_FILENAME = "RELEASE_INFO.txt"
 LOCAL_RELEASE_INFO_PATH = PROJECT_ROOT / RELEASE_INFO_FILENAME
@@ -135,31 +162,37 @@ LEGACY_AUDIT_DB_PATH = DEFAULT_PATHS.legacy_audit_db
 DICTIONARY_DB_PATH = DEFAULT_PATHS.dictionary_db
 
 
+def read_release_info_field(
+    release_info_path: Path,
+    field_name: str,
+) -> str | None:
+    """RELEASE_INFO.txt から指定フィールド（例: 'Built At', 'Build No'）の値を取得する（SSOT）."""
+    path = Path(release_info_path)
+    if not path.is_file():
+        return None
+    pattern = re.compile(rf"^\s*{re.escape(field_name)}\s*:\s*(.+?)\s*$", re.IGNORECASE)
+    try:
+        content = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    for line in content.splitlines():
+        m = pattern.match(line)
+        if m and m.group(1).strip():
+            return m.group(1).strip()
+    return None
+
+
 def get_build_timestamp(release_info_path: Path = LOCAL_RELEASE_INFO_PATH) -> str:
     """ローカル控え RELEASE_INFO.txt の Built At を動的取得し、未存在時は既定 BUILD_TIMESTAMP を返す."""
-    path = Path(release_info_path)
-    if path.is_file():
-        try:
-            for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
-                m = _BUILD_AT_LINE_RE.match(line)
-                if m and m.group(1).strip():
-                    return m.group(1).strip()
-        except OSError:
-            pass
-    return BUILD_TIMESTAMP
+    val = read_release_info_field(release_info_path, "Built At")
+    return val if val else BUILD_TIMESTAMP
 
 
 def get_build_number(release_info_path: Path = LOCAL_RELEASE_INFO_PATH) -> str:
     """ローカル控え RELEASE_INFO.txt の Build No（YYYYMMDD+2桁）を動的取得し、未存在時は APP_BUILD_NUMBER を返す."""
-    path = Path(release_info_path)
-    if path.is_file():
-        try:
-            for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
-                m = _BUILD_NO_LINE_RE.match(line)
-                if m and m.group(1).strip():
-                    return m.group(1).strip()
-        except OSError:
-            pass
+    val = read_release_info_field(release_info_path, "Build No")
+    if val and re.fullmatch(r"[0-9]{10}", val):
+        return val
     return APP_BUILD_NUMBER
 
 

@@ -472,7 +472,12 @@ cmd_enroll() {
   local non_interactive=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --label) custom_label="${2:-}"; shift 2 ;;
+      --label)
+        if [ $# -lt 2 ]; then
+          echo "[ERROR] オプション --label には引数値が必要です。" >&2
+          exit 1
+        fi
+        custom_label="$2"; shift 2 ;;
       --non-interactive) non_interactive=1; shift ;;
       *) echo "[ERROR] 不明なオプション: $1" >&2; exit 1 ;;
     esac

@@ -14,6 +14,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/kiosk/lib-kiosk.sh
+source "$SCRIPT_DIR/lib-kiosk.sh"
 LOG_DIR="/var/log/cleangate-kiosk-setup"
 TS="$(date +%Y%m%d_%H%M%S)"
 LOG_FILE="$LOG_DIR/kiosk_setup_${TS}.log"
@@ -74,13 +76,6 @@ AI CleanGate キオスク統合セットアップ (setup-kiosk-all.sh)
 EOF
 }
 
-require_root() {
-  if [ "$(id -u)" -ne 0 ]; then
-    echo "[ERROR] root 権限が必要です。sudo を付けて実行してください。" >&2
-    exit 1
-  fi
-}
-
 setup_logging() {
   mkdir -p "$LOG_DIR"
   chmod 0700 "$LOG_DIR"
@@ -89,20 +84,7 @@ setup_logging() {
 
 export_log_to_usb() {
   local target=""
-  if [ -n "$USB_DIR" ] && [ -d "$USB_DIR" ] && [ -w "$USB_DIR" ]; then
-    target="$USB_DIR"
-  else
-    for base in /run/cleangate-usb "/run/media/${SUDO_USER:-${USER:-root}}" "/media/${SUDO_USER:-${USER:-root}}"; do
-      if [ -d "$base" ]; then
-        for d in "$base"/*; do
-          if [ -d "$d" ] && [ -w "$d" ] && [ "$(basename "$d")" != "CG_BOOTKEY" ] && mountpoint -q "$d" 2>/dev/null; then
-            target="$d"
-            break 2
-          fi
-        done
-      fi
-    done
-  fi
+  target="$(detect_safe_usb_dir "$USB_DIR" || true)"
   if [ -n "$target" ]; then
     mkdir -p "$target/KIOSK_SETUP_REPORT"
     cp -f "$LOG_FILE" "$target/KIOSK_SETUP_REPORT/" 2>/dev/null || true
@@ -138,7 +120,7 @@ cmd_preflight() {
 cmd_install() {
   require_root
   setup_logging
-  trap 'export_log_to_usb' EXIT
+  trap 'export_log_to_usb; _kiosk_cleanup_tmp' EXIT
 
   echo "========================================================================"
   echo " AI CleanGate キオスク統合セットアップ (Stage 1) - $(date '+%Y-%m-%d %H:%M:%S %z')"
@@ -218,7 +200,7 @@ cmd_install() {
 cmd_finalize_lockdown() {
   require_root
   setup_logging
-  trap 'export_log_to_usb' EXIT
+  trap 'export_log_to_usb; _kiosk_cleanup_tmp' EXIT
 
   echo "========================================================================"
   echo " AI CleanGate キオスク最終ロックダウン (Stage 2) - $(date '+%Y-%m-%d %H:%M:%S %z')"
@@ -298,13 +280,13 @@ shift || true
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --source-dir) SOURCE_DIR="${2:-}"; shift 2 ;;
+    --source-dir) require_opt_arg "$1" "$#"; SOURCE_DIR="$2"; shift 2 ;;
     --skip-grub) SKIP_GRUB=1; shift ;;
     --skip-usbguard) SKIP_USBGUARD=1; shift ;;
     --allow-internal-hid) ALLOW_INTERNAL_HID=1; shift ;;
     --disable-ollama) DISABLE_OLLAMA=1; shift ;;
     --skip-cleanup) SKIP_CLEANUP=1; shift ;;
-    --usb-dir) USB_DIR="${2:-}"; shift 2 ;;
+    --usb-dir) require_opt_arg "$1" "$#"; USB_DIR="$2"; shift 2 ;;
     --yes) ASSUME_YES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[ERROR] 不明なオプション: $1" >&2; usage; exit 1 ;;
