@@ -290,12 +290,12 @@ def test_get_build_timestamp_and_audit_facade_and_bundle_whitelist(
 
 
 def test_narrow_field_columns_centered_and_dict_tab_unrestricted() -> None:
-    """幅狭化対象タブの入力列が中央配置（左右対称 48%）であり、地元辞書タブ用の幅制限定数が存在しないこと."""
+    """管理モーダル内フォーム列が左右対称中央配置（76%）であり、地元辞書タブ用の幅制限定数が存在しないこと."""
     assert len(NARROW_FIELD_COLUMNS) == 3
     left, center, right = NARROW_FIELD_COLUMNS
     assert left == right
     assert abs((left + center + right) - 10.0) < 1e-9
-    assert center == 4.8
+    assert center == 7.6
     assert not hasattr(ui_helpers_mod, "DICT_TAB_COLUMNS")
 
 
@@ -1082,12 +1082,13 @@ def test_ui_accessibility_contrast_and_form_safety() -> None:
         tab_src = (root / "src" / "ui" / "settings_tabs" / tab_name).read_text(encoding="utf-8")
         assert "clear_on_submit=True" not in tab_src, f"Unexpected clear_on_submit=True in {tab_name}"
 
-    # 3. detail_dialog の一括置換が st.text_area 生成後の直接代入ではなく予約キー経由かつ高さ 360px 統一であること
+    # 3. detail_dialog の一括置換が st.text_area 生成後の直接代入ではなく予約キー経由かつ高さ 300px 統一であること
     detail_src = (root / "src" / "ui" / "detail_dialog.py").read_text(encoding="utf-8")
     bulk_section = detail_src.split('key=f"bulk_mask_btn_{item_id}"', 1)[1].split("recheck_btn_", 1)[0]
     assert 'st.session_state[f"_pending_edit_text_{item_id}"] = new_text' in bulk_section
     assert "st.session_state[edit_key] = new_text" not in bulk_section
-    assert "height=360," in detail_src
+    assert "height=300," in detail_src
+    assert "height=360," not in detail_src
     assert "height=330," not in detail_src
 
     # 4. CSS デザイントークン衛生・レスポンシブ・ターゲットサイズ・静的インラインstyle排除の回帰検証
@@ -1145,3 +1146,15 @@ def test_ui_accessibility_contrast_and_form_safety() -> None:
     maint_src = (root / "src" / "ui" / "settings_tabs" / "maintenance_tab.py").read_text(encoding="utf-8")
     assert "admin_maintenance_mode_form" in maint_src
     assert 'has_permission(current_user.role, "manage_maintenance")' in maint_src
+    assert maint_src.count("disabled=not priv_ok") >= 3
+
+    # 7. 全画面幅・左ペインReact Ariaラジオ非表示・WCAG 2.2 2.5.8 ターゲットサイズ・辞書0件リセット・キーボード操作
+    assert "max-width: 1040px !important;" in MINIMAL_CSS
+    assert "max-width: 100% !important;" in MINIMAL_CSS
+    assert 'label[data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"])' in MINIMAL_CSS
+    assert '[role="dialog"] button[aria-label="Close"]' in MINIMAL_CSS
+    assert '[data-testid="stTextInput"] button[aria-pressed]' in MINIMAL_CSS
+    assert "dict_clear_search_btn" in dict_src
+    jump_src = (root / "src" / "ui" / "warning_jump.py").read_text(encoding="utf-8")
+    assert "__cgWarnJumpKeyListenerInstalled" in jump_src
+    assert "ArrowDown" in jump_src and "ArrowUp" in jump_src

@@ -197,7 +197,7 @@ def render_detail_pane(
             )
             edited_text = st.text_area(
                 "匿名化後テキスト",
-                height=360,
+                height=300,
                 key=edit_key,
                 label_visibility="collapsed",
                 on_change=_on_edit_text_change,

@@ -517,7 +517,7 @@ def render_top_bar(
     topbar_row_slot = st.empty()
     with topbar_row_slot.container():
         if current_user is not None:
-            u_info, u_actions = st.columns([2.6, 7.4], vertical_alignment="center")
+            u_info, u_actions = st.columns([2.4, 7.6], vertical_alignment="center")
             with u_info:
                 st.markdown(
                     f'<div class="cg-userbar-wrap">{render_operator_pill(current_user.display_name, current_user.role)}</div>',
@@ -755,7 +755,7 @@ def render_list_screen(
             filter_mode = "all"
             st.session_state["list_filter_mode"] = "all"
 
-    # ワイド確認画面マーカー（minimal.css の :has(.cg-review-workspace) で 1360px へ拡張）
+    # ワイド確認画面マーカー（minimal.css の :has(.cg-review-workspace) でウィンドウ全幅 max-width: 100% へ拡張）
     st.markdown('<div class="cg-review-workspace"></div>', unsafe_allow_html=True)
 
     with st.container(border=True):
@@ -771,7 +771,7 @@ def render_list_screen(
             unsafe_allow_html=True,
         )
 
-        pane_left, pane_right = st.columns([2.9, 7.1], gap="large")
+        pane_left, pane_right = st.columns([2.4, 7.6], gap="medium")
 
         with pane_left:
             st.markdown('<div class="cg-pane-section-title">ファイル一覧</div>', unsafe_allow_html=True)
@@ -795,7 +795,7 @@ def render_list_screen(
 
             if displayed_ids and selected_id is not None:
                 st.session_state["pane_file_radio"] = selected_id
-                with st.container(height=540, border=False):
+                with st.container(height=460, border=False):
                     st.markdown('<div class="cg-pane-list-scope"></div>', unsafe_allow_html=True)
                     st.radio(
                         "確認するファイル",

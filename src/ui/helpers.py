@@ -39,8 +39,8 @@ UPLOAD_TYPES = sorted(ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS)
 USB_PICKER_MAX_FILES = 1000
 USB_ALL_FOLDERS_KEY = "__ALL__"
 
-# 設定モーダル内の入力フィールド幅比率（ログイン画面 48% 幅と統一・中央配置）
-NARROW_FIELD_COLUMNS: tuple[float, float, float] = (2.6, 4.8, 2.6)
+# 管理・保守モーダル内の入力フィールド幅比率（左右対称 76% 幅・中央配置）
+NARROW_FIELD_COLUMNS: tuple[float, float, float] = (1.2, 7.6, 1.2)
 
 # 地元辞書カテゴリの平易な日本語ラベル（DB 内部キーを一般ユーザーへ直接露出しない）
 DICT_CATEGORY_LABELS: dict[str, str] = dict(STANDARD_DICTIONARY_CATEGORY_LABELS)

@@ -52,15 +52,21 @@ def render_user_management_tab(
         add_nonce = int(st.session_state.get("user_add_form_nonce", 0))
         with st.form(f"admin_add_user_form_{add_nonce}", clear_on_submit=False):
             st.markdown("**新規ユーザーの追加**")
-            new_id = st.text_input("ユーザー ID（半角英数字・必須）", placeholder="例：emp001")
-            new_name = st.text_input("氏名（必須）", placeholder="例：山田 太郎")
+            u_c1, u_c2 = st.columns(2)
+            with u_c1:
+                new_id = st.text_input("ユーザー ID（半角英数字・必須）", placeholder="例：emp001")
+            with u_c2:
+                new_name = st.text_input("氏名（必須）", placeholder="例：山田 太郎")
             new_role = st.selectbox(
                 "権限（必須）",
                 options=["operator", "admin"],
                 format_func=lambda r: ROLE_LABELS[r],
             )
-            new_pin = st.text_input("初期 PIN（4〜6桁数字・必須）", type="password", max_chars=6, autocomplete="off")
-            new_pin_confirm = st.text_input("初期 PIN（確認・必須）", type="password", max_chars=6, autocomplete="off")
+            p_c1, p_c2 = st.columns(2)
+            with p_c1:
+                new_pin = st.text_input("初期 PIN（4〜6桁数字・必須）", type="password", max_chars=6, autocomplete="off")
+            with p_c2:
+                new_pin_confirm = st.text_input("初期 PIN（確認・必須）", type="password", max_chars=6, autocomplete="off")
             if st.form_submit_button("ユーザーを追加", type="primary"):
                 norm_id = normalize_id_input(new_id)
                 norm_pin = normalize_pin_input(new_pin)
@@ -105,8 +111,11 @@ def render_user_management_tab(
                         if u.operator_id == oid
                     ),
                 )
-                reset_pin_val = st.text_input("新しい PIN（4〜6桁数字・必須）", type="password", max_chars=6, autocomplete="off")
-                reset_pin_confirm = st.text_input("新しい PIN（確認・必須）", type="password", max_chars=6, autocomplete="off")
+                rp_c1, rp_c2 = st.columns(2)
+                with rp_c1:
+                    reset_pin_val = st.text_input("新しい PIN（4〜6桁数字・必須）", type="password", max_chars=6, autocomplete="off")
+                with rp_c2:
+                    reset_pin_confirm = st.text_input("新しい PIN（確認・必須）", type="password", max_chars=6, autocomplete="off")
                 if st.form_submit_button("PIN を再設定"):
                     norm_rp = normalize_pin_input(reset_pin_val)
                     norm_rpc = normalize_pin_input(reset_pin_confirm)

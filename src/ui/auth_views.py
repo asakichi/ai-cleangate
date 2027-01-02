@@ -120,16 +120,19 @@ def render_initial_setup_screen(auth_store: AuthStore, logger: AuditLogger) -> N
 
         with tab_new:
             with st.form("initial_admin_setup_form", clear_on_submit=False):
-                st.text_input(
-                    "管理者 ID（半角英数字・必須）",
-                    placeholder="例：admin01",
-                    key="init_setup_admin_id",
-                )
-                st.text_input(
-                    "管理者氏名（必須）",
-                    placeholder="例：管理 太郎",
-                    key="init_setup_admin_name",
-                )
+                id_col, name_col = st.columns(2)
+                with id_col:
+                    st.text_input(
+                        "管理者 ID（半角英数字・必須）",
+                        placeholder="例：admin01",
+                        key="init_setup_admin_id",
+                    )
+                with name_col:
+                    st.text_input(
+                        "管理者氏名（必須）",
+                        placeholder="例：管理 太郎",
+                        key="init_setup_admin_name",
+                    )
                 c1, c2 = st.columns(2)
                 with c1:
                     st.text_input(

@@ -337,6 +337,16 @@ assert list(dict_cat_sb.options)[:8] == list(DICT_CATEGORY_LABELS.values()), (
 # 通常（隠しフラグファイル未配置）ではカスタム種類追加 UI は管理者にも非表示であること
 assert not any(ti.key == "dict_cat_label_0" for ti in at.text_input)
 
+# 地元辞書の検索 0 件時はリセットボタンが表示され、ワンクリックで条件をクリアできること
+at.text_input(key="dict_search_kw").input("存在しない検索語XYZ")
+at.run(timeout=60)
+assert not at.exception
+assert at.button(key="dict_clear_search_btn") is not None
+at.button(key="dict_clear_search_btn").click()
+at.run(timeout=60)
+assert not at.exception
+assert at.text_input(key="dict_search_kw").value == ""
+
 # 隠しフラグファイル（ファイル存在＋JSON フラグ true）配置時のみ管理者へ表示され、追加が即反映されること
 custom_flag_path = Path(os.environ["CLEANGATE_CUSTOM_CATEGORIES_FLAG_PATH"])
 custom_flag_path.write_text('{"allow_custom_dictionary_categories": true}\n', encoding="utf-8")
@@ -402,9 +412,11 @@ assert len(at.slider) == 0, f"Unexpected slider widgets: {at.slider}"
 idle_sb = next((sb for sb in at.selectbox if "自動ロック" in sb.label), None)
 assert idle_sb is not None and "3分（既定）" in list(idle_sb.options)
 assert not any("細かい数値で検出基準を指定" in cb.label for cb in at.checkbox)
-# 端末保守タブに保守モード切替フォームが存在すること
+# 端末保守タブに保守モード切替フォームが存在し、非キオスク稼働時は入力欄ごと無効化されていること
 assert at.checkbox(key="maint_confirm_chk") is not None
+assert at.checkbox(key="maint_confirm_chk").disabled is True
 assert at.text_input(key="maint_admin_pin") is not None
+assert at.text_input(key="maint_admin_pin").disabled is True
 assert any(ta.label == "確認メモ（任意）" for ta in at.text_area)
 assert not any(b.key in {"clock_adj_hour_up", "clock_adj_min_up"} for b in at.button)
 

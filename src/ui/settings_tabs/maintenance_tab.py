@@ -50,15 +50,15 @@ def render_maintenance_tab(
         "専用端末画面を終了し、保守管理者（cg-admin）のログイン画面へ切り替えます。"
         "オフライン更新や承認 USB の追加登録を行うときに使用してください。"
     )
-    if not priv_ok:
-        st.caption("※専用端末モード（Ubuntu 本番・評価機）の稼働中のみ利用できます。")
-
     _, m_col, _ = st.columns(NARROW_FIELD_COLUMNS)
     with m_col:
+        if not priv_ok:
+            st.info("専用端末モード（Ubuntu 本番・評価機）の稼働中のみ利用できます。現在のモードでは入力・実行が無効です。")
         with st.form("admin_maintenance_mode_form", clear_on_submit=False):
             maint_confirmed = st.checkbox(
                 "未保存の作業がないことを確認し、保守モードへ切り替えます",
                 key="maint_confirm_chk",
+                disabled=not priv_ok,
             )
             maint_pin = st.text_input(
                 "管理者 PIN 再確認（4〜6桁数字・必須）",
@@ -66,6 +66,7 @@ def render_maintenance_tab(
                 max_chars=6,
                 autocomplete="off",
                 key="maint_admin_pin",
+                disabled=not priv_ok,
             )
             maint_submitted = st.form_submit_button(
                 "🔧 保守モードへ切り替える",

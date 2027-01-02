@@ -327,14 +327,19 @@ def render_warning_jump_bar(
         nav_html = (
             '<button type="button" class="cg-jump-nav-btn cg-jump-nav-btn-primary" '
             'data-cg-jump-action="goto" data-cg-jump-idx="0" '
+            'title="要確認箇所と原文の位置へ移動（Alt+↓ / Alt+J）" '
             'aria-label="要確認箇所と原文の位置へ移動">📍 要確認箇所へ移動</button>'
         )
     else:
         nav_html = (
             '<button type="button" class="cg-jump-nav-btn" '
-            'data-cg-jump-action="prev" aria-label="前の要確認箇所へ移動">◀ 前の箇所</button>'
+            'data-cg-jump-action="prev" '
+            'title="前の要確認箇所へ移動（Alt+↑ / Alt+K）" '
+            'aria-label="前の要確認箇所へ移動">◀ 前の箇所</button>'
             '<button type="button" class="cg-jump-nav-btn cg-jump-nav-btn-primary" '
-            'data-cg-jump-action="next" aria-label="次の要確認箇所へ移動">次の箇所 ▶</button>'
+            'data-cg-jump-action="next" '
+            'title="次の要確認箇所へ移動（Alt+↓ / Alt+J）" '
+            'aria-label="次の要確認箇所へ移動">次の箇所 ▶</button>'
         )
 
     return (
@@ -692,6 +697,28 @@ def build_warning_jump_script(
         "          var oIdx = parseInt(origMark.getAttribute('data-cg-orig-warn-idx') || '0', 10);"
         "          if (!isNaN(oIdx)) {"
         "            parentWin.__cgWarnJumpTo(oIdx, { smooth: true, focusEditor: true });"
+        "          }"
+        "        }"
+        "      }, false);"
+        "    }"
+        ""
+        "    if (!parentWin.__cgWarnJumpKeyListenerInstalled) {"
+        "      parentWin.__cgWarnJumpKeyListenerInstalled = true;"
+        "      doc.addEventListener('keydown', function (ev) {"
+        "        if (!ev.altKey || ev.ctrlKey || ev.metaKey) return;"
+        "        if (doc.querySelector('[role=\"dialog\"]')) return;"
+        "        var curState = parentWin.__cgWarnJumpState;"
+        "        if (!curState || !curState.targets || curState.targets.length === 0) return;"
+        "        var activeBar = doc.querySelector('[data-cg-jump-bar=\"1\"]');"
+        "        if (!activeBar || activeBar.getAttribute('data-cg-item-id') !== curState.itemId) return;"
+        "        var k = String(ev.key || '');"
+        "        if (k === 'ArrowDown' || k === 'j' || k === 'J') {"
+        "          if (parentWin.__cgWarnJumpTo(curState.currentIndex + 1, { smooth: true, focusEditor: curState.editMode })) {"
+        "            ev.preventDefault();"
+        "          }"
+        "        } else if (k === 'ArrowUp' || k === 'k' || k === 'K') {"
+        "          if (parentWin.__cgWarnJumpTo(curState.currentIndex - 1, { smooth: true, focusEditor: curState.editMode })) {"
+        "            ev.preventDefault();"
         "          }"
         "        }"
         "      }, false);"

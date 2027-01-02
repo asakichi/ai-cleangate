@@ -578,16 +578,20 @@ def render_dictionary_settings_tab(
     st.divider()
     total_terms = sum(len(terms) for terms in categories.values())
     st.markdown(f"**登録済みの語句一覧（全 {total_terms} 件）**")
+    if st.session_state.pop("_pending_clear_dict_search", False):
+        st.session_state["dict_search_kw"] = ""
     search_kw = st.text_input(
         "登録済み語句を検索",
         placeholder="例：市役所 / 駅（空欄ですべて表示）",
         key="dict_search_kw",
     ).strip()
+    total_matched = 0
     for cat in display_cat_options:
         terms = categories.get(cat, [])
         if not terms:
             continue
         filtered = [t for t in terms if (not search_kw) or (search_kw.lower() in t.lower())]
+        total_matched += len(filtered)
         cat_label = cat_label_fn(cat)
         expanded_default = bool(search_kw) and bool(filtered)
         with st.expander(f"{cat_label}（{len(filtered)}件）", expanded=expanded_default):
@@ -595,6 +599,12 @@ def render_dictionary_settings_tab(
                 render_chips(filtered, icon="🏷️")
             else:
                 st.caption("該当する語句はありません。")
+
+    if search_kw and total_matched == 0:
+        st.info(f"「{search_kw}」に一致する登録語句は見つかりませんでした。")
+        if st.button("検索条件をクリアしてすべて表示", key="dict_clear_search_btn"):
+            st.session_state["_pending_clear_dict_search"] = True
+            st.rerun()
 
     non_empty_cats = [cat for cat in display_cat_options if categories.get(cat)]
     if non_empty_cats:

@@ -119,7 +119,7 @@ def render_clock_settings_tab(
 
     now_jst = datetime.now(JST)
     default_adj_date = resolve_safe_clock_input_date(now_jst.date(), clock_status)
-    _, d_col, h_col, m_col, s_col, _ = st.columns([2.1, 2.2, 1.2, 1.2, 1.2, 2.1])
+    _, d_col, h_col, m_col, s_col, _ = st.columns([1.2, 2.8, 1.6, 1.6, 1.6, 1.2])
     with d_col:
         target_date = st.date_input(
             "日付",
