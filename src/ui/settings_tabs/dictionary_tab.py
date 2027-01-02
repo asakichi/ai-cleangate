@@ -38,6 +38,7 @@ from src.pipeline import (
 )
 from src.ui.helpers import (
     build_dict_category_options,
+    dataframe_stretch_kwargs,
     format_dict_category_label,
     normalize_pin_input,
     operator_kwargs,
@@ -247,7 +248,7 @@ def _render_dict_custom_import_section(
                 for c in ("imported_at", "pack_name", "pack_type", "version", "added_count", "skipped_count", "imported_by")
                 if c in p_df.columns
             ]
-            st.dataframe(p_df[p_cols], use_container_width=True, hide_index=True)
+            st.dataframe(p_df[p_cols], hide_index=True, **dataframe_stretch_kwargs())
 
 
 def _render_custom_categories_section(

@@ -13,6 +13,7 @@ from src.common import JST
 from src.config import USB_AUDIT_EXPORT_DIRNAME
 from src.ui.helpers import (
     AUDIT_COLUMN_LABELS,
+    dataframe_stretch_kwargs,
     format_audit_action_label,
     format_audit_status_label,
     operator_kwargs,
@@ -225,7 +226,7 @@ def render_audit_log_tab(logger: AuditLogger, current_user: AuthUser) -> None:
         wanted = base_cols + (tech_cols if show_tech else ())
         cols = [c for c in wanted if c in df.columns]
         disp_df = df[cols].rename(columns=AUDIT_COLUMN_LABELS)
-        st.dataframe(disp_df, use_container_width=True, hide_index=True)
+        st.dataframe(disp_df, hide_index=True, **dataframe_stretch_kwargs())
     else:
         if action_filter != "ALL":
             st.info(f"「{format_audit_action_label(action_filter)}」の記録は見つかりませんでした。")

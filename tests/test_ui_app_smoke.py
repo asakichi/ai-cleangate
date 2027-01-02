@@ -417,6 +417,21 @@ assert at.checkbox(key="maint_confirm_chk") is not None
 assert at.checkbox(key="maint_confirm_chk").disabled is True
 assert at.text_input(key="maint_admin_pin") is not None
 assert at.text_input(key="maint_admin_pin").disabled is True
+# キオスク稼働中（cleangate-privd 利用可能時）は保守モード切替入力欄が有効化されること
+import src.ui.settings_tabs.maintenance_tab as _maint_tab_mod
+_orig_maint_privd = _maint_tab_mod.is_privd_available
+try:
+    _maint_tab_mod.is_privd_available = lambda socket_path=None: True
+    at.run(timeout=60)
+    assert not at.exception
+    assert at.checkbox(key="maint_confirm_chk").disabled is False
+    assert at.text_input(key="maint_admin_pin").disabled is False
+finally:
+    _maint_tab_mod.is_privd_available = _orig_maint_privd
+at.run(timeout=60)
+assert not at.exception
+assert at.checkbox(key="maint_confirm_chk").disabled is True
+assert at.text_input(key="maint_admin_pin").disabled is True
 assert any(ta.label == "確認メモ（任意）" for ta in at.text_area)
 assert not any(b.key in {"clock_adj_hour_up", "clock_adj_min_up"} for b in at.button)
 
@@ -537,6 +552,8 @@ def test_streamlit_app_ui_smoke_isolated_lifecycle(tmp_path: Path) -> None:
     env["CLEANGATE_DATA_DIR"] = str(tmp_data)
     env["CLEANGATE_USB_ROOT"] = str(tmp_usb)
     env["CLEANGATE_CUSTOM_CATEGORIES_FLAG_PATH"] = str(tmp_path / ".custom_dict_categories")
+    # 実機 Ubuntu（cleangate-privd 稼働中・root 実行等）でも本番ソケットへ接続せず完全隔離する
+    env["CLEANGATE_PRIVD_SOCKET"] = str(tmp_path / "nonexistent-privd.sock")
     env["PYTHONUTF8"] = "1"
 
     proc = subprocess.run(
@@ -553,6 +570,12 @@ def test_streamlit_app_ui_smoke_isolated_lifecycle(tmp_path: Path) -> None:
         f"AppTest smoke failed (code={proc.returncode})\n"
         f"--- STDOUT ---\n{proc.stdout}\n"
         f"--- STDERR ---\n{proc.stderr}"
+    )
+    assert "use_container_width" not in proc.stderr, (
+        f"Unexpected deprecated use_container_width warning in stderr:\n{proc.stderr}"
+    )
+    assert "st.components.v1.html" not in proc.stderr, (
+        f"Unexpected deprecated st.components.v1.html warning in stderr:\n{proc.stderr}"
     )
     assert "UI_APPTEST_SMOKE_OK" in proc.stdout
     assert (tmp_data / "db" / "audit.db").is_file()

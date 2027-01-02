@@ -28,8 +28,10 @@ from src.ui.helpers import (
     NARROW_FIELD_COLUMNS,
     build_download_payload,
     container_align_kwargs,
+    dataframe_stretch_kwargs,
     item_status,
     operator_kwargs,
+    render_hidden_html_script,
     resolve_safe_clock_input_date,
     sanitize_uploaded_filename,
     sort_items,
@@ -339,6 +341,58 @@ def test_no_stretched_buttons_across_all_ui_screens() -> None:
         assert container_align_kwargs(horizontal=True, horizontal_alignment="right") == {}
     finally:
         ui_helpers_mod.st.container = orig_container  # type: ignore[assignment]
+
+    # dataframe_stretch_kwargs / render_hidden_html_script の新旧 Streamlit 互換と直接非推奨呼出 0 件を検証
+    assert dataframe_stretch_kwargs() in ({"width": "stretch"}, {"use_container_width": True})
+    orig_dataframe = ui_helpers_mod.st.dataframe
+    try:
+        ui_helpers_mod.st.dataframe = lambda data=None, width="stretch", *, use_container_width=None: None  # type: ignore[assignment]
+        assert dataframe_stretch_kwargs() == {"width": "stretch"}
+        ui_helpers_mod.st.dataframe = lambda data=None, width=None, *, use_container_width=False: None  # type: ignore[assignment]
+        assert dataframe_stretch_kwargs() == {"use_container_width": True}
+    finally:
+        ui_helpers_mod.st.dataframe = orig_dataframe  # type: ignore[assignment]
+
+    _MISSING = object()
+    recorded_iframe: list[tuple[str, dict[str, object]]] = []
+    orig_iframe = getattr(ui_helpers_mod.st, "iframe", _MISSING)
+    try:
+        def _fake_iframe(src: str, *, width="stretch", height="content", tab_index=None, alt=None) -> None:
+            recorded_iframe.append((src, {"width": width, "height": height, "tab_index": tab_index, "alt": alt}))
+
+        ui_helpers_mod.st.iframe = _fake_iframe  # type: ignore[attr-defined]
+        render_hidden_html_script("<script>1</script>", title="要確認箇所ジャンプ連動")
+        assert recorded_iframe == [
+            ("<script>1</script>", {"width": 1, "height": 1, "tab_index": -1, "alt": "要確認箇所ジャンプ連動"})
+        ]
+    finally:
+        if orig_iframe is _MISSING:
+            delattr(ui_helpers_mod.st, "iframe")
+        else:
+            ui_helpers_mod.st.iframe = orig_iframe  # type: ignore[attr-defined]
+
+    import streamlit.components.v1 as st_components_v1
+
+    recorded_legacy: list[tuple[str, int, bool]] = []
+    orig_comp_html = st_components_v1.html
+    try:
+        ui_helpers_mod.st.iframe = None  # type: ignore[attr-defined]
+        st_components_v1.html = lambda html_doc, height=0, scrolling=False: recorded_legacy.append((html_doc, height, scrolling))  # type: ignore[assignment]
+        render_hidden_html_script("<script>2</script>", title="fallback")
+        assert recorded_legacy == [("<script>2</script>", 0, False)]
+    finally:
+        st_components_v1.html = orig_comp_html  # type: ignore[assignment]
+        if orig_iframe is _MISSING:
+            delattr(ui_helpers_mod.st, "iframe")
+        else:
+            ui_helpers_mod.st.iframe = orig_iframe  # type: ignore[attr-defined]
+
+    for path in files:
+        if path == root / "src" / "ui" / "helpers.py":
+            continue
+        txt = path.read_text(encoding="utf-8")
+        assert "use_container_width=" not in txt, f"Deprecated use_container_width found in {path}"
+        assert "components.html(" not in txt, f"Deprecated components.html found in {path}"
 
 
 def test_official_brand_logo_assets_and_rendering(tmp_path: Path) -> None:
@@ -1155,6 +1209,9 @@ def test_ui_accessibility_contrast_and_form_safety() -> None:
     assert '[role="dialog"] button[aria-label="Close"]' in MINIMAL_CSS
     assert '[data-testid="stTextInput"] button[aria-pressed]' in MINIMAL_CSS
     assert "dict_clear_search_btn" in dict_src
+    assert 'iframe[title="要確認箇所ジャンプ連動"]' in MINIMAL_CSS
     jump_src = (root / "src" / "ui" / "warning_jump.py").read_text(encoding="utf-8")
     assert "__cgWarnJumpKeyListenerInstalled" in jump_src
+    assert "__cgWarnJumpClickHandler" in jump_src and "__cgWarnJumpKeyHandler" in jump_src
+    assert "removeEventListener" in jump_src
     assert "ArrowDown" in jump_src and "ArrowUp" in jump_src

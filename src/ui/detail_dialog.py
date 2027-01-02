@@ -7,7 +7,6 @@ import time
 from typing import Any, Sequence
 
 import streamlit as st
-import streamlit.components.v1 as components
 
 from src.anonymizer import JapaneseAnonymizer
 from src.audit_log import AuditLogger, ClockAnomalyError
@@ -20,6 +19,7 @@ from src.ui.helpers import (
     find_pending_item,
     item_status,
     operator_kwargs,
+    render_hidden_html_script,
 )
 from src.ui.session import close_detail_dialog, dialog_kwargs
 from src.ui.warning_jump import (
@@ -242,15 +242,14 @@ def render_detail_pane(
         if warn_count > 20:
             st.caption(f"…ほか {warn_count - 20} 件（上の「次の箇所 ▶」で全件へ移動できます）")
 
-        components.html(
+        render_hidden_html_script(
             build_warning_jump_script(
                 item_id,
                 jump_targets,
                 edit_mode=edit_mode,
                 auto_jump_first=True,
             ),
-            height=0,
-            scrolling=False,
+            title="要確認箇所ジャンプ連動",
         )
 
         if edit_mode:

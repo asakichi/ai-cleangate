@@ -1261,10 +1261,20 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
 [data-testid="stMultiSelect"] [data-baseweb="select"] {
     cursor: pointer;
 }
-iframe[height="0"] {
+iframe[height="0"],
+iframe[title="要確認箇所ジャンプ連動"] {
     display: block;
+    width: 0 !important;
     height: 0 !important;
     border: 0 !important;
+    pointer-events: none;
+}
+[data-testid="stElementContainer"]:has(iframe[title="要確認箇所ジャンプ連動"]) {
+    height: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
 }
 textarea {
     font-size: var(--cg-text-base) !important;

@@ -433,6 +433,34 @@ def container_align_kwargs(
     return kwargs
 
 
+def dataframe_stretch_kwargs() -> dict[str, Any]:
+    """Streamlit バージョン差を吸収しつつ st.dataframe の全幅表示引数を組み立てる."""
+    params = inspect.signature(st.dataframe).parameters
+    width_param = params.get("width")
+    if width_param is not None and width_param.default == "stretch":
+        return {"width": "stretch"}
+    return {"use_container_width": True}
+
+
+def render_hidden_html_script(html_doc: str, *, title: str = "補助スクリプト") -> None:
+    """非表示の連動スクリプト HTML を Streamlit バージョン差を吸収して埋め込む."""
+    iframe_fn = getattr(st, "iframe", None)
+    if callable(iframe_fn):
+        params = inspect.signature(iframe_fn).parameters
+        kwargs: dict[str, Any] = {"height": 1}
+        if "width" in params:
+            kwargs["width"] = 1
+        if "tab_index" in params:
+            kwargs["tab_index"] = -1
+        if "alt" in params:
+            kwargs["alt"] = title
+        iframe_fn(html_doc, **kwargs)
+        return
+    import streamlit.components.v1 as components
+
+    components.html(html_doc, height=0, scrolling=False)
+
+
 def operator_kwargs(user: AuthUser) -> dict[str, str]:
     """AuthUser を各サービス呼び出し用の operator_* キーワード引数辞書へ変換する."""
     return user.to_context().as_kwargs()

@@ -12,6 +12,7 @@ from src.auth import ROLE_LABELS, AuthStore, AuthUser, has_permission
 from src.ui.helpers import (
     NARROW_FIELD_COLUMNS,
     container_align_kwargs,
+    dataframe_stretch_kwargs,
     normalize_id_input,
     normalize_pin_input,
     operator_kwargs,
@@ -41,7 +42,7 @@ def render_user_management_tab(
         for u in all_users
     ]
     st.markdown("**登録済みユーザー一覧**")
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(rows), hide_index=True, **dataframe_stretch_kwargs())
 
     st.divider()
     with st.expander("一般ユーザーと管理者の役割・権限の違いを見る", expanded=False):
